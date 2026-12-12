@@ -1,174 +1,297 @@
 package my.muslimmaps.car
 
-import android.app.Presentation
 import android.content.Intent
-import android.hardware.display.DisplayManager
-import android.hardware.display.VirtualDisplay
 import android.os.Handler
 import android.os.Looper
-import androidx.car.app.AppManager
+import androidx.car.app.CarContext
+import androidx.car.app.CarToast
 import androidx.car.app.Screen
-import androidx.car.app.SurfaceCallback
-import androidx.car.app.SurfaceContainer
-import androidx.car.app.navigation.NavigationManager
-import androidx.car.app.navigation.NavigationManagerCallback
 import androidx.car.app.model.Action
 import androidx.car.app.model.ActionStrip
+import androidx.car.app.model.CarColor
+import androidx.car.app.model.CarText
+import androidx.car.app.model.DateTimeWithZone
+import androidx.car.app.model.Distance
+import androidx.car.app.navigation.NavigationManager
+import androidx.car.app.navigation.NavigationManagerCallback
+import androidx.car.app.navigation.model.Maneuver
 import androidx.car.app.navigation.model.NavigationTemplate
 import androidx.car.app.navigation.model.RoutingInfo
 import androidx.car.app.navigation.model.Step
-import androidx.car.app.model.Distance
-import androidx.car.app.navigation.model.Maneuver
+import androidx.car.app.navigation.model.TravelEstimate
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import my.muslimmaps.navigation.GuidanceSnapshot
 import my.muslimmaps.navigation.GuidanceState
 import my.muslimmaps.navigation.NavigationTrackingService
-import my.muslimmaps.navigation.RoutePoint
-import org.maplibre.android.camera.CameraUpdateFactory
-import org.maplibre.android.geometry.LatLng
-import org.maplibre.android.maps.MapLibreMap
-import org.maplibre.android.maps.MapView
-import org.maplibre.android.maps.Style
-import org.maplibre.android.style.layers.CircleLayer
-import org.maplibre.android.style.layers.LineLayer
-import org.maplibre.android.style.layers.PropertyFactory.circleColor
-import org.maplibre.android.style.layers.PropertyFactory.circleRadius
-import org.maplibre.android.style.layers.PropertyFactory.lineColor
-import org.maplibre.android.style.layers.PropertyFactory.lineWidth
-import org.maplibre.android.style.sources.GeoJsonSource
-import org.maplibre.geojson.Feature
-import org.maplibre.geojson.FeatureCollection
-import org.maplibre.geojson.LineString
-import org.maplibre.geojson.Point
+import java.util.TimeZone
+import java.util.concurrent.TimeUnit
 
-/** Android Auto turn card and a MapLibre route surface. */
-internal class MuslimMapsCarScreen(carContext: androidx.car.app.CarContext) : Screen(carContext), SurfaceCallback {
-    private var virtualDisplay: VirtualDisplay? = null
-    private var presentation: Presentation? = null
-    private var mapView: MapView? = null
-    private var carMap: MapLibreMap? = null
+/**
+ * Skrin navigasi utama Android Auto untuk LaluMana.
+ * Mematuhi kekangan ActionsConstraints.ACTIONS_CONSTRAINTS_NAVIGATION (maks 4 butang, maks 1 tajuk teks).
+ */
+internal class MuslimMapsCarScreen(carContext: CarContext) : Screen(carContext) {
+    private val mapRenderer = CarMapRenderer(carContext)
     private var navReported = false
     private var snapshot = GuidanceState.snapshot
     private val mainHandler = Handler(Looper.getMainLooper())
     private val navManager by lazy { carContext.getCarService(NavigationManager::class.java) }
+
     private val observer: (GuidanceSnapshot) -> Unit = { update ->
         snapshot = update
         mainHandler.post {
-            if (update.active && !navReported) { navManager.navigationStarted(); navReported = true }
-            else if (!update.active && navReported) { navManager.navigationEnded(); navReported = false }
-            renderCarMap(update)
+            if (update.active && !navReported) {
+                navManager.navigationStarted()
+                navReported = true
+            } else if (!update.active && navReported) {
+                navManager.navigationEnded()
+                navReported = false
+            }
+            mapRenderer.renderSnapshot(update)
             invalidate()
         }
     }
 
     init {
         lifecycle.addObserver(object : DefaultLifecycleObserver {
+            override fun onCreate(owner: LifecycleOwner) {
+                mapRenderer.attach()
+            }
+
             override fun onStart(owner: LifecycleOwner) {
+                mapRenderer.startPassiveLocationIfPermitted()
+                mapRenderer.clearMosquePins()
                 navManager.setNavigationManagerCallback(object : NavigationManagerCallback {
                     override fun onStopNavigation() {
-                        GuidanceState.stop()
-                        carContext.stopService(Intent(carContext, NavigationTrackingService::class.java))
+                        stopNavigation()
+                    }
+
+                    override fun onAutoDriveEnabled() {
+                        CarToast.makeText(carContext, "Auto-drive aktif", CarToast.LENGTH_SHORT).show()
                     }
                 })
-                carContext.getCarService(AppManager::class.java).setSurfaceCallback(this@MuslimMapsCarScreen)
                 GuidanceState.observe(observer)
             }
+
             override fun onStop(owner: LifecycleOwner) {
-                carContext.getCarService(AppManager::class.java).setSurfaceCallback(null)
                 GuidanceState.remove(observer)
-                if (navReported) { navManager.navigationEnded(); navReported = false }
+                if (navReported && !GuidanceState.snapshot.active) {
+                    navManager.navigationEnded()
+                    navReported = false
+                }
+                navManager.clearNavigationManagerCallback()
             }
-            override fun onDestroy(owner: LifecycleOwner) { destroyMapSurface() }
+
+            override fun onDestroy(owner: LifecycleOwner) {
+                if (navReported) {
+                    navManager.navigationEnded()
+                    navReported = false
+                }
+                mapRenderer.detachAndDestroy()
+            }
         })
     }
 
     override fun onGetTemplate(): NavigationTemplate {
+        // NavigationTemplate membenarkan maksimum 4 tindakan dan HANYA 1 tindakan bertajuk teks (custom title).
+        val actionStripBuilder = ActionStrip.Builder()
+        if (!snapshot.active) {
+            // Mod memandu bebas: "Masjid" (1 teks), Waktu Solat (ikon), Suara (ikon)
+            actionStripBuilder.addAction(
+                Action.Builder()
+                    .setTitle("Masjid")
+                    .setOnClickListener {
+                        screenManager.push(NearbyMosquesCarScreen(carContext, mapRenderer))
+                    }
+                    .build()
+            )
+            actionStripBuilder.addAction(
+                Action.Builder()
+                    .setIcon(CarIconFactory.prayerClockIcon)
+                    .setOnClickListener {
+                        screenManager.push(PrayerTimesCarScreen(carContext, mapRenderer))
+                    }
+                    .build()
+            )
+            actionStripBuilder.addAction(buildVoiceToggleAction())
+        } else {
+            // Mod navigasi aktif: Masjid (ikon), Waktu Solat (ikon), Suara (ikon), "Tamat" (1 teks merah)
+            actionStripBuilder.addAction(
+                Action.Builder()
+                    .setIcon(CarIconFactory.mosqueIcon)
+                    .setOnClickListener {
+                        screenManager.push(NearbyMosquesCarScreen(carContext, mapRenderer))
+                    }
+                    .build()
+            )
+            actionStripBuilder.addAction(
+                Action.Builder()
+                    .setIcon(CarIconFactory.prayerClockIcon)
+                    .setOnClickListener {
+                        screenManager.push(PrayerTimesCarScreen(carContext, mapRenderer))
+                    }
+                    .build()
+            )
+            actionStripBuilder.addAction(buildVoiceToggleAction())
+            actionStripBuilder.addAction(
+                Action.Builder()
+                    .setTitle("Tamat")
+                    .setBackgroundColor(CarColor.RED)
+                    .setOnClickListener { stopNavigation() }
+                    .build()
+            )
+        }
+
         val builder = NavigationTemplate.Builder()
-            .setActionStrip(ActionStrip.Builder()
-                .addAction(Action.APP_ICON)
-                .addAction(Action.Builder().setTitle("End").setOnClickListener {
-                    GuidanceState.stop()
-                    carContext.stopService(Intent(carContext, NavigationTrackingService::class.java))
-                }.build()).build())
-            .setMapActionStrip(ActionStrip.Builder().addAction(Action.PAN).build())
+            .setActionStrip(actionStripBuilder.build())
+
+        if (carContext.carAppApiLevel >= 2) {
+            val mapActionStrip = ActionStrip.Builder()
+                .addAction(Action.PAN)
+                .addAction(
+                    Action.Builder()
+                        .setIcon(CarIconFactory.symbolIcon("+"))
+                        .setOnClickListener { mapRenderer.adjustZoom(1.0) }
+                        .build()
+                )
+                .addAction(
+                    Action.Builder()
+                        .setIcon(CarIconFactory.symbolIcon("−"))
+                        .setOnClickListener { mapRenderer.adjustZoom(-1.0) }
+                        .build()
+                )
+                .apply {
+                    if (mapRenderer.isPanMode) {
+                        addAction(
+                            Action.Builder()
+                                .setIcon(CarIconFactory.symbolIcon("◎"))
+                                .setOnClickListener {
+                                    mapRenderer.isPanMode = false
+                                    mapRenderer.renderSnapshot(snapshot)
+                                    invalidate()
+                                }
+                                .build()
+                        )
+                    }
+                }
+                .build()
+
+            builder.setMapActionStrip(mapActionStrip)
+            builder.setPanModeListener { inPan ->
+                mapRenderer.isPanMode = inPan
+                if (!inPan) mapRenderer.renderSnapshot(snapshot)
+                invalidate()
+            }
+        }
+
         val route = snapshot.route
         if (snapshot.active && route != null && route.steps.isNotEmpty()) {
             val i = snapshot.stepIndex.coerceIn(route.steps.indices)
             val current = route.steps[i]
-            val step = Step.Builder().setCue(current.instruction).apply {
-                current.road.takeIf(String::isNotBlank)?.let(::setRoad)
-                setManeuver(Maneuver.Builder(carManeuver(current.maneuver)).build())
-            }.build()
+            val maneuverType = carManeuver(current.maneuver)
+
+            val step = Step.Builder()
+                .setCue(current.instruction.ifBlank { "Continue straight" })
+                .setManeuver(
+                    Maneuver.Builder(maneuverType)
+                        .setIcon(CarIconFactory.maneuverIcon(maneuverType))
+                        .build()
+                )
+                .apply {
+                    current.road.takeIf(String::isNotBlank)?.let(::setRoad)
+                }
+                .build()
+
             val info = RoutingInfo.Builder()
-                .setCurrentStep(step, Distance.create(snapshot.distanceToNextMeters.toDouble().coerceAtLeast(0.0), Distance.UNIT_METERS))
+                .setCurrentStep(step, formatCarDistance(snapshot.distanceToNextMeters.toDouble()))
+
             route.steps.getOrNull(i + 1)?.let { next ->
-                info.setNextStep(Step.Builder().setCue(next.instruction).build())
+                val nextType = carManeuver(next.maneuver)
+                info.setNextStep(
+                    Step.Builder()
+                        .setCue(next.instruction.ifBlank { "Next turn" })
+                        .setManeuver(
+                            Maneuver.Builder(nextType)
+                                .setIcon(CarIconFactory.maneuverIcon(nextType))
+                                .build()
+                        )
+                        .build()
+                )
             }
             builder.setNavigationInfo(info.build())
+
+            val remMeters = if (snapshot.remainingDistanceMeters > 0.0) {
+                snapshot.remainingDistanceMeters
+            } else {
+                route.distanceMeters
+            }
+            val remSeconds = if (snapshot.remainingDurationSeconds > 0L) {
+                snapshot.remainingDurationSeconds
+            } else {
+                route.durationSeconds.toLong()
+            }
+
+            if (remMeters > 0.0) {
+                val etaMillis = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(remSeconds.coerceAtLeast(0L))
+                val estimateBuilder = TravelEstimate.Builder(
+                    formatCarDistance(remMeters),
+                    DateTimeWithZone.create(etaMillis, TimeZone.getDefault())
+                )
+                    .setRemainingTimeSeconds(remSeconds.coerceAtLeast(0L))
+                    .setRemainingTimeColor(CarColor.GREEN)
+
+                // setTripText memerlukan Car API Level 5+
+                if (carContext.carAppApiLevel >= 5 && route.destinationName.isNotBlank()) {
+                    estimateBuilder.setTripText(CarText.create(route.destinationName))
+                }
+                builder.setDestinationTravelEstimate(estimateBuilder.build())
+            }
         }
         return builder.build()
     }
 
-    override fun onSurfaceAvailable(surfaceContainer: SurfaceContainer) {
-        destroyMapSurface()
-        val out = surfaceContainer.surface ?: return
-        if (surfaceContainer.width <= 0 || surfaceContainer.height <= 0 || surfaceContainer.dpi <= 0) return
-        val dm = carContext.getSystemService(DisplayManager::class.java) ?: return
-        val display = dm.createVirtualDisplay("LaluMana-Map", surfaceContainer.width, surfaceContainer.height, surfaceContainer.dpi, out, DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY) ?: return
-        virtualDisplay = display
-        val screen = Presentation(carContext, display.display)
-        presentation = screen
-        val view = MapView(carContext)
-        mapView = view
-        view.onCreate(null); view.onStart(); view.onResume()
-        screen.setContentView(view)
-        screen.show()
-        view.getMapAsync { map ->
-            carMap = map
-            map.setStyle(Style.Builder().fromUri("https://tiles.openfreemap.org/styles/liberty")) { style ->
-                style.addSource(GeoJsonSource("car-route", FeatureCollection.fromFeatures(emptyArray())))
-                style.addLayer(LineLayer("car-route-line", "car-route").withProperties(lineColor("#1769AA"), lineWidth(7f)))
-                style.addSource(GeoJsonSource("car-position", FeatureCollection.fromFeatures(emptyArray())))
-                style.addLayer(CircleLayer("car-position-dot", "car-position").withProperties(circleColor("#D84315"), circleRadius(8f)))
-                renderCarMap(snapshot)
+    private fun buildVoiceToggleAction(): Action =
+        Action.Builder()
+            .setIcon(if (snapshot.voiceMuted) CarIconFactory.voiceMutedIcon else CarIconFactory.voiceOnIcon)
+            .setOnClickListener {
+                GuidanceState.toggleVoiceMute()
+                val msg = if (GuidanceState.snapshot.voiceMuted) "Suara dimatikan" else "Suara diaktifkan"
+                CarToast.makeText(carContext, msg, CarToast.LENGTH_SHORT).show()
+            }
+            .build()
+
+    private fun stopNavigation() {
+        GuidanceState.stop()
+        carContext.stopService(Intent(carContext, NavigationTrackingService::class.java))
+    }
+
+    private fun formatCarDistance(meters: Double): Distance {
+        val safe = meters.coerceAtLeast(0.0)
+        return when {
+            safe >= 10_000.0 -> Distance.create(safe / 1000.0, Distance.UNIT_KILOMETERS)
+            safe >= 1_000.0 -> Distance.create(safe / 1000.0, Distance.UNIT_KILOMETERS_P1)
+            else -> {
+                val rounded = ((safe / 10.0).toInt() * 10).coerceAtLeast(10).toDouble()
+                Distance.create(rounded, Distance.UNIT_METERS)
             }
         }
     }
 
-    override fun onSurfaceDestroyed(surfaceContainer: SurfaceContainer) {
-        destroyMapSurface()
-        surfaceContainer.surface?.release()
-    }
-
-    override fun onScroll(distanceX: Float, distanceY: Float) { /* Keep navigation map centered for driver safety. */ }
-    override fun onScale(focusX: Float, focusY: Float, scaleFactor: Float) { carMap?.animateCamera(CameraUpdateFactory.zoomBy(scaleFactor.toDouble() - 1.0)) }
-
-    private fun renderCarMap(state: GuidanceSnapshot) {
-        val map = carMap ?: return
-        val style = map.style ?: return
-        val route = state.route?.geometry.orEmpty()
-        val line = if (route.size >= 2) Feature.fromGeometry(LineString.fromLngLats(route.map { Point.fromLngLat(it.longitude, it.latitude) })) else null
-        style.getSourceAs<GeoJsonSource>("car-route")?.setGeoJson(line?.let(FeatureCollection::fromFeature) ?: FeatureCollection.fromFeatures(emptyArray()))
-        state.currentLocation?.let { pos ->
-            style.getSourceAs<GeoJsonSource>("car-position")?.setGeoJson(Feature.fromGeometry(Point.fromLngLat(pos.longitude, pos.latitude)))
-            map.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(pos.latitude, pos.longitude), 16.0))
-        } ?: route.firstOrNull()?.let { map.moveCamera(CameraUpdateFactory.newLatLngZoom(LatLng(it.latitude, it.longitude), 13.0)) }
-    }
-
-    private fun destroyMapSurface() {
-        mapView?.onPause(); mapView?.onStop(); mapView?.onDestroy()
-        mapView = null; carMap = null
-        presentation?.dismiss(); presentation = null
-        virtualDisplay?.release(); virtualDisplay = null
-    }
-
-    private fun carManeuver(modifier: String): Int = when (modifier) {
-        "left", "slight left" -> Maneuver.TYPE_TURN_NORMAL_LEFT
+    private fun carManeuver(modifier: String): Int = when (modifier.lowercase().trim()) {
+        "slight left" -> Maneuver.TYPE_TURN_SLIGHT_LEFT
+        "left" -> Maneuver.TYPE_TURN_NORMAL_LEFT
         "sharp left" -> Maneuver.TYPE_TURN_SHARP_LEFT
-        "right", "slight right" -> Maneuver.TYPE_TURN_NORMAL_RIGHT
+        "slight right" -> Maneuver.TYPE_TURN_SLIGHT_RIGHT
+        "right" -> Maneuver.TYPE_TURN_NORMAL_RIGHT
         "sharp right" -> Maneuver.TYPE_TURN_SHARP_RIGHT
-        "uturn" -> Maneuver.TYPE_U_TURN_LEFT
+        "uturn", "u-turn" -> Maneuver.TYPE_U_TURN_RIGHT
+        "roundabout", "rotary" -> Maneuver.TYPE_ROUNDABOUT_ENTER_CW
+        "off ramp right" -> Maneuver.TYPE_OFF_RAMP_SLIGHT_RIGHT
+        "off ramp", "off ramp left" -> Maneuver.TYPE_OFF_RAMP_SLIGHT_LEFT
+        "merge" -> Maneuver.TYPE_MERGE_SIDE_UNSPECIFIED
+        "arrive", "destination" -> Maneuver.TYPE_DESTINATION
+        "depart" -> Maneuver.TYPE_DEPART
         else -> Maneuver.TYPE_STRAIGHT
     }
 }

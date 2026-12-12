@@ -1,4 +1,7 @@
-# Navigation SDK for Android 8.1.0 workaround for issue 586824094.
-# Replace these rules when the Navigation SDK version changes.
--keep class com.google.android.libraries.navigation.internal.anr.av { *; }
--keepnames class * extends com.google.android.libraries.navigation.internal.anr.ba
+# MapLibre Native & GeoJSON (JNI + Gson reflection safety for release builds)
+-keep class org.maplibre.android.** { *; }
+-keep class org.maplibre.geojson.** { *; }
+-dontwarn org.maplibre.**
+
+# AndroidX Car App Library protocol models
+-keep class androidx.car.app.** { *; }

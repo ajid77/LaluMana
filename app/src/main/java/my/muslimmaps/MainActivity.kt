@@ -4,21 +4,46 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.location.Location
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Looper
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -26,95 +51,681 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.google.android.gms.location.*
 import com.google.android.gms.tasks.CancellationTokenSource
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import my.muslimmaps.mosque.NearbyPrayerPlace
 import my.muslimmaps.mosque.NearbyPrayerPlacesRepository
-import my.muslimmaps.navigation.MapTrafficPin
-import my.muslimmaps.navigation.NavigationDestination
-import my.muslimmaps.navigation.RoutePlan
-import my.muslimmaps.navigation.RoutePoint
-import my.muslimmaps.navigation.RouteStep
-import my.muslimmaps.navigation.OsrmRoutingRepository
 import my.muslimmaps.navigation.GuidanceSnapshot
 import my.muslimmaps.navigation.GuidanceState
+import my.muslimmaps.navigation.MapTrafficPin
+import my.muslimmaps.navigation.NavigationDestination
+import my.muslimmaps.navigation.NavigationTrackingService
 import my.muslimmaps.navigation.OpenMapPanel
+import my.muslimmaps.navigation.OsrmRoutingRepository
+import my.muslimmaps.navigation.RoutePlan
+import my.muslimmaps.navigation.RoutePoint
 import my.muslimmaps.prayer.*
-import my.muslimmaps.qibla.QiblaCard
-import org.maplibre.android.camera.CameraUpdateFactory
-import org.maplibre.android.geometry.LatLng
-import org.maplibre.android.maps.MapLibreMap
+import my.muslimmaps.qibla.QiblaCompassOverlay
 import org.json.JSONArray
 import org.json.JSONObject
+import org.maplibre.android.camera.CameraPosition
+import org.maplibre.android.camera.CameraUpdateFactory
+import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.geometry.LatLngBounds
+import org.maplibre.android.maps.MapLibreMap
 import java.net.HttpURLConnection
-import java.net.URLEncoder
 import java.net.URL
+import java.net.URLDecoder
+import java.net.URLEncoder
 import java.time.Duration
-import java.time.LocalDate
-import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
-import java.util.Date
-import java.text.DateFormat
+import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 private const val TRAFFIC_PREFS = "community_traffic"
 private const val REPORTS_KEY = "reports_json"
-private val MALAYSIA_ZONE: ZoneId = ZoneId.of("Asia/Kuala_Lumpur")
+private val MALAYSIA_ZONE: ZoneId = PrayerScheduleHelper.MALAYSIA_ZONE
+private val reverseAreaCache = ConcurrentHashMap<String, String>()
 
 data class LocalTrafficReport(
-    val id: String, val type: String, val latitude: Double, val longitude: Double,
-    val createdAt: Long, val expiresAt: Long,
+    val id: String,
+    val type: String,
+    val latitude: Double,
+    val longitude: Double,
+    val createdAt: Long,
+    val expiresAt: Long,
 )
 
-class MainActivity : ComponentActivity() {
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        setContent { MaterialTheme { LaluManaHome() } }
+private data class PlaceSuggestion(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val latitude: Double,
+    val longitude: Double,
+    val distanceMeters: Double? = null,
+    val isMosque: Boolean = false,
+    val osmType: String? = null,
+    val osmId: Long? = null,
+    val categoryLabel: String? = null,
+    val fullAddress: String? = null,
+    val openingHours: String? = null,
+    val phone: String? = null,
+    val website: String? = null,
+)
+
+private data class SelectedPlaceInfo(
+    val title: String,
+    val categoryLabel: String,
+    val fullAddress: String,
+    val latitude: Double,
+    val longitude: Double,
+    val osmType: String? = null,
+    val osmId: Long? = null,
+    val operatorOrBrand: String? = null,
+    val facilitiesSummary: String? = null,
+    val levelInfo: String? = null,
+    val openingHours: String? = null,
+    val phone: String? = null,
+    val website: String? = null,
+    val descriptionNote: String? = null,
+    val loadingDetails: Boolean = false,
+)
+
+private data class PrayerInterceptForecast(
+    val prayerName: String,
+    val prayerClock: String,
+    val prayerDateTime: ZonedDateTime?,
+    val zoneCode: String,
+    val minutesUntilPrayer: Long,
+    val arrivesBeforePrayer: Boolean,
+    val estimatedAreaLabel: String,
+    val interceptPoint: RoutePoint,
+    val nearbyMosques: List<NearbyPrayerPlace>,
+    val loading: Boolean = false,
+)
+
+private object AppVectorIcons {
+    val search: ImageVector by lazy {
+        ImageVector.Builder(name = "Search", defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)
+            .path(stroke = SolidColor(Color(0xFF49454F)), strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round) {
+                moveTo(15.5f, 14f)
+                horizontalLineToRelative(-0.79f)
+                lineToRelative(-0.28f, -0.27f)
+                curveTo(15.41f, 12.59f, 16f, 11.11f, 16f, 9.5f)
+                curveTo(16f, 5.91f, 13.09f, 3f, 9.5f, 3f)
+                reflectiveCurveTo(3f, 5.91f, 3f, 9.5f)
+                reflectiveCurveTo(5.91f, 16f, 9.5f, 16f)
+                curveToRelative(1.61f, 0f, 3.09f, -0.59f, 4.23f, -1.57f)
+                lineToRelative(0.27f, 0.28f)
+                verticalLineToRelative(0.79f)
+                lineToRelative(5f, 4.99f)
+                lineTo(20.49f, 19f)
+                lineToRelative(-4.99f, -5f)
+                close()
+            }
+            .path(stroke = SolidColor(Color(0xFF49454F)), strokeLineWidth = 2f) {
+                moveTo(9.5f, 14f)
+                curveToRelative(-2.49f, 0f, -4.5f, -2.01f, -4.5f, -4.5f)
+                reflectiveCurveTo(7.01f, 5f, 9.5f, 5f)
+                reflectiveCurveTo(14f, 7.01f, 14f, 9.5f)
+                reflectiveCurveTo(11.99f, 14f, 9.5f, 14f)
+                close()
+            }
+            .build()
+    }
+
+    val backArrow: ImageVector by lazy {
+        ImageVector.Builder(name = "Back", defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)
+            .path(stroke = SolidColor(Color(0xFF1D1B20)), strokeLineWidth = 2.2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(19f, 12f)
+                lineTo(5f, 12f)
+                moveTo(11f, 6f)
+                lineTo(5f, 12f)
+                lineTo(11f, 18f)
+            }
+            .build()
+    }
+
+    val closeX: ImageVector by lazy {
+        ImageVector.Builder(name = "Close", defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)
+            .path(stroke = SolidColor(Color(0xFF49454F)), strokeLineWidth = 2.2f, strokeLineCap = StrokeCap.Round) {
+                moveTo(6f, 6f)
+                lineTo(18f, 18f)
+                moveTo(18f, 6f)
+                lineTo(6f, 18f)
+            }
+            .build()
+    }
+
+    val mosque: ImageVector by lazy {
+        ImageVector.Builder(name = "Mosque", defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)
+            .path(fill = SolidColor(Color(0xFF065F46))) {
+                moveTo(12f, 2.5f)
+                lineTo(10.8f, 5.2f)
+                curveTo(8.2f, 6.1f, 6.5f, 8.2f, 6.5f, 10.8f)
+                verticalLineTo(12f)
+                horizontalLineTo(17.5f)
+                verticalLineTo(10.8f)
+                curveTo(17.5f, 8.2f, 15.8f, 6.1f, 13.2f, 5.2f)
+                close()
+                moveTo(4f, 13f)
+                horizontalLineTo(20f)
+                verticalLineTo(20.5f)
+                horizontalLineTo(4f)
+                close()
+                moveTo(20.5f, 5f)
+                lineTo(19f, 8f)
+                verticalLineTo(12f)
+                horizontalLineTo(22f)
+                verticalLineTo(8f)
+                close()
+            }
+            .build()
+    }
+
+    val pin: ImageVector by lazy {
+        ImageVector.Builder(name = "Pin", defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)
+            .path(fill = SolidColor(Color(0xFFD32F2F))) {
+                moveTo(12f, 2f)
+                curveTo(8.13f, 2f, 5f, 5.13f, 5f, 9f)
+                curveToRelative(0f, 5.25f, 7f, 13f, 7f, 13f)
+                reflectiveCurveToRelative(7f, -7.75f, 7f, -13f)
+                curveToRelative(0f, -3.87f, -3.13f, -7f, -7f, -7f)
+                close()
+            }
+            .path(fill = SolidColor(Color.White)) {
+                moveTo(12f, 11.5f)
+                curveToRelative(-1.38f, 0f, -2.5f, -1.12f, -2.5f, -2.5f)
+                reflectiveCurveToRelative(1.12f, -2.5f, 2.5f, -2.5f)
+                reflectiveCurveToRelative(2.5f, 1.12f, 2.5f, 2.5f)
+                reflectiveCurveToRelative(-1.12f, 2.5f, -2.5f, 2.5f)
+                close()
+            }
+            .build()
+    }
+
+    val reportFlag: ImageVector by lazy {
+        ImageVector.Builder(name = "Report", defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)
+            .path(stroke = SolidColor(Color.White), strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(5f, 4f)
+                verticalLineTo(20f)
+                moveTo(5f, 5f)
+                horizontalLineTo(18f)
+                lineTo(15.5f, 9.5f)
+                lineTo(18f, 14f)
+                horizontalLineTo(5f)
+            }
+            .build()
+    }
+
+    val volumeOn: ImageVector by lazy {
+        ImageVector.Builder(name = "VolumeOn", defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)
+            .path(fill = SolidColor(Color(0xFF1769AA))) {
+                moveTo(4f, 9.5f)
+                horizontalLineTo(8f)
+                lineTo(13f, 5f)
+                verticalLineTo(19f)
+                lineTo(8f, 14.5f)
+                horizontalLineTo(4f)
+                close()
+            }
+            .path(stroke = SolidColor(Color(0xFF1769AA)), strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round) {
+                moveTo(16.5f, 8.5f)
+                curveToRelative(1.3f, 1.8f, 1.3f, 5.2f, 0f, 7f)
+                moveTo(19.5f, 6f)
+                curveToRelative(2.1f, 3f, 2.1f, 9f, 0f, 12f)
+            }
+            .build()
+    }
+
+    val volumeMuted: ImageVector by lazy {
+        ImageVector.Builder(name = "VolumeMuted", defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)
+            .path(fill = SolidColor(Color(0xFFC62828))) {
+                moveTo(4f, 9.5f)
+                horizontalLineTo(8f)
+                lineTo(13f, 5f)
+                verticalLineTo(19f)
+                lineTo(8f, 14.5f)
+                horizontalLineTo(4f)
+                close()
+            }
+            .path(stroke = SolidColor(Color(0xFFC62828)), strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round) {
+                moveTo(16f, 9.5f)
+                lineTo(21f, 14.5f)
+                moveTo(21f, 9.5f)
+                lineTo(16f, 14.5f)
+            }
+            .build()
+    }
+
+    val moonStar: ImageVector by lazy {
+        ImageVector.Builder(name = "MoonStar", defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)
+            .path(fill = SolidColor(Color(0xFF065F46))) {
+                moveTo(14.5f, 3.2f)
+                curveTo(9.4f, 3.2f, 5.2f, 7.4f, 5.2f, 12.5f)
+                curveTo(5.2f, 17.6f, 9.4f, 21.8f, 14.5f, 21.8f)
+                curveTo(16.8f, 21.8f, 18.9f, 21.0f, 20.5f, 19.6f)
+                curveTo(16.2f, 19.9f, 12.4f, 16.6f, 12.4f, 12.2f)
+                curveTo(12.4f, 8.1f, 15.5f, 4.7f, 19.5f, 4.2f)
+                curveTo(18.0f, 3.5f, 16.3f, 3.2f, 14.5f, 3.2f)
+                close()
+                moveTo(18.5f, 7.0f)
+                lineTo(19.3f, 9.1f)
+                lineTo(21.5f, 9.2f)
+                lineTo(19.8f, 10.6f)
+                lineTo(20.4f, 12.7f)
+                lineTo(18.5f, 11.5f)
+                lineTo(16.6f, 12.7f)
+                lineTo(17.2f, 10.6f)
+                lineTo(15.5f, 9.2f)
+                lineTo(17.7f, 9.1f)
+                close()
+            }
+            .build()
+    }
+
+    val clock: ImageVector by lazy {
+        ImageVector.Builder(name = "Clock", defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)
+            .path(
+                stroke = SolidColor(Color(0xFF1F2937)),
+                strokeLineWidth = 2.2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(12f, 3f)
+                curveTo(7.03f, 3f, 3f, 7.03f, 3f, 12f)
+                reflectiveCurveTo(7.03f, 21f, 12f, 21f)
+                reflectiveCurveTo(21f, 16.97f, 21f, 12f)
+                reflectiveCurveTo(16.97f, 3f, 12f, 3f)
+                close()
+                moveTo(12f, 7f)
+                verticalLineTo(12f)
+                lineTo(15.5f, 14.2f)
+            }
+            .build()
+    }
+
+    private fun buildTurnVector(name: String, block: androidx.compose.ui.graphics.vector.PathBuilder.() -> Unit): ImageVector =
+        ImageVector.Builder(name = name, defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)
+            .path(
+                stroke = SolidColor(Color(0xFF15803D)),
+                strokeLineWidth = 2.8f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+                pathBuilder = block,
+            )
+            .build()
+
+    val arrowStraight: ImageVector by lazy {
+        buildTurnVector("ArrowStraight") {
+            moveTo(12f, 20f)
+            lineTo(12f, 4f)
+            moveTo(6.5f, 9.5f)
+            lineTo(12f, 4f)
+            lineTo(17.5f, 9.5f)
+        }
+    }
+
+    val arrowRight: ImageVector by lazy {
+        buildTurnVector("ArrowRight") {
+            moveTo(7f, 20f)
+            lineTo(7f, 10f)
+            lineTo(19f, 10f)
+            moveTo(14f, 5f)
+            lineTo(19f, 10f)
+            lineTo(14f, 15f)
+        }
+    }
+
+    val arrowSlightRight: ImageVector by lazy {
+        buildTurnVector("ArrowSlightRight") {
+            moveTo(8f, 20f)
+            lineTo(8f, 13f)
+            lineTo(17.5f, 5f)
+            moveTo(11.5f, 5f)
+            lineTo(17.5f, 5f)
+            lineTo(17.5f, 11f)
+        }
+    }
+
+    val arrowSharpRight: ImageVector by lazy {
+        buildTurnVector("ArrowSharpRight") {
+            moveTo(7f, 20f)
+            lineTo(7f, 6f)
+            lineTo(18f, 16.5f)
+            moveTo(18f, 10.5f)
+            lineTo(18f, 16.5f)
+            lineTo(12f, 16.5f)
+        }
+    }
+
+    val arrowLeft: ImageVector by lazy {
+        buildTurnVector("ArrowLeft") {
+            moveTo(17f, 20f)
+            lineTo(17f, 10f)
+            lineTo(5f, 10f)
+            moveTo(10f, 5f)
+            lineTo(5f, 10f)
+            lineTo(10f, 15f)
+        }
+    }
+
+    val arrowSlightLeft: ImageVector by lazy {
+        buildTurnVector("ArrowSlightLeft") {
+            moveTo(16f, 20f)
+            lineTo(16f, 13f)
+            lineTo(6.5f, 5f)
+            moveTo(12.5f, 5f)
+            lineTo(6.5f, 5f)
+            lineTo(6.5f, 11f)
+        }
+    }
+
+    val arrowSharpLeft: ImageVector by lazy {
+        buildTurnVector("ArrowSharpLeft") {
+            moveTo(17f, 20f)
+            lineTo(17f, 6f)
+            lineTo(6f, 16.5f)
+            moveTo(6f, 10.5f)
+            lineTo(6f, 16.5f)
+            lineTo(12f, 16.5f)
+        }
+    }
+
+    val arrowUTurn: ImageVector by lazy {
+        buildTurnVector("ArrowUTurn") {
+            // U-turn Malaysia (pemanduan kiri -> pusing balik ke sebelah kanan)
+            moveTo(7f, 20f)
+            lineTo(7f, 9f)
+            curveTo(7f, 4.5f, 16.5f, 4.5f, 16.5f, 9f)
+            lineTo(16.5f, 17.5f)
+            moveTo(12.5f, 13.5f)
+            lineTo(16.5f, 17.5f)
+            lineTo(20.5f, 13.5f)
+        }
+    }
+
+    val arrowRoundabout: ImageVector by lazy {
+        buildTurnVector("ArrowRoundabout") {
+            moveTo(12f, 21f)
+            lineTo(12f, 16f)
+            moveTo(17f, 11f)
+            curveTo(17f, 8.24f, 14.76f, 6f, 12f, 6f)
+            curveTo(9.24f, 6f, 7f, 8.24f, 7f, 11f)
+            curveTo(7f, 13.76f, 9.24f, 16f, 12f, 16f)
+            curveTo(14.76f, 16f, 17f, 13.76f, 17f, 11f)
+            moveTo(12f, 6f)
+            lineTo(12f, 2.5f)
+            moveTo(9f, 5f)
+            lineTo(12f, 2.5f)
+            lineTo(15f, 5f)
+        }
+    }
+
+    val arrowDestination: ImageVector by lazy {
+        buildTurnVector("ArrowDestination") {
+            moveTo(6f, 21f)
+            lineTo(6f, 4f)
+            lineTo(18f, 8f)
+            lineTo(6f, 12.5f)
+        }
+    }
+
+    fun maneuverArrowFor(maneuver: String?, instruction: String?): ImageVector {
+        val m = maneuver.orEmpty().lowercase().trim()
+        val inst = instruction.orEmpty().lowercase()
+        return when {
+            m == "uturn" || m == "u-turn" || inst.contains("u-turn") -> arrowUTurn
+            m.contains("roundabout") || m.contains("rotary") || inst.contains("roundabout") -> arrowRoundabout
+            m == "arrive" || m == "destination" || inst.startsWith("arrive") -> arrowDestination
+            m == "sharp right" || inst.contains("sharp right") -> arrowSharpRight
+            m == "slight right" || m == "off ramp right" || inst.contains("slight right") -> arrowSlightRight
+            m == "right" || inst.contains("turn right") || inst.contains("exit right") -> arrowRight
+            m == "sharp left" || inst.contains("sharp left") -> arrowSharpLeft
+            m == "slight left" || m == "off ramp left" || m == "off ramp" || inst.contains("slight left") -> arrowSlightLeft
+            m == "left" || inst.contains("turn left") || inst.contains("exit left") -> arrowLeft
+            else -> arrowStraight
+        }
     }
 }
 
+class MainActivity : ComponentActivity() {
+    private var incomingGeoTarget by mutableStateOf<NavigationDestination?>(null)
+    private var incomingGeoQuery by mutableStateOf<String?>(null)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        handleGeoIntent(intent)
+        setContent {
+            MaterialTheme {
+                LaluManaHome(
+                    externalTarget = incomingGeoTarget,
+                    externalQuery = incomingGeoQuery,
+                    onExternalConsumed = {
+                        incomingGeoTarget = null
+                        incomingGeoQuery = null
+                    },
+                )
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleGeoIntent(intent)
+    }
+
+    private fun handleGeoIntent(intent: Intent?) {
+        val uri = intent?.data ?: return
+        if (!uri.scheme.equals("geo", ignoreCase = true)) return
+        parseGeoUri(uri)?.let { (dest, q) ->
+            incomingGeoTarget = dest
+            incomingGeoQuery = q
+        }
+    }
+}
+
+private fun parseGeoUri(uri: Uri): Pair<NavigationDestination?, String?>? {
+    val ssp = uri.schemeSpecificPart ?: return null
+    val coordsPart = ssp.substringBefore("?")
+    val queryPart = ssp.substringAfter("?", "")
+    val qParam = queryPart.split("&")
+        .firstOrNull { it.startsWith("q=", ignoreCase = true) }
+        ?.substringAfter("=")
+        ?.let { runCatching { URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) }
+        ?.trim()
+
+    if (!qParam.isNullOrBlank()) {
+        val label = qParam.substringAfter("(", "").substringBefore(")").trim()
+        val coordCandidate = qParam.substringBefore("(").trim()
+        val parts = coordCandidate.split(",")
+        if (parts.size >= 2) {
+            val lat = parts[0].trim().toDoubleOrNull()
+            val lon = parts[1].trim().toDoubleOrNull()
+            if (lat != null && lon != null && (lat != 0.0 || lon != 0.0)) {
+                return NavigationDestination(label.ifBlank { "Lokasi Geo" }, lat, lon) to null
+            }
+        }
+        return null to qParam
+    }
+
+    val latLon = coordsPart.split(",")
+    if (latLon.size >= 2) {
+        val lat = latLon[0].trim().toDoubleOrNull()
+        val lon = latLon[1].trim().toDoubleOrNull()
+        if (lat != null && lon != null && (lat != 0.0 || lon != 0.0)) {
+            return NavigationDestination("Pin Geo", lat, lon) to null
+        }
+    }
+    return null
+}
+
 @Composable
-private fun LaluManaHome() {
+private fun LaluManaHome(
+    externalTarget: NavigationDestination? = null,
+    externalQuery: String? = null,
+    onExternalConsumed: () -> Unit = {},
+) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
+    val focusManager = LocalFocusManager.current
+    val density = LocalDensity.current
     val scope = rememberCoroutineScope()
+
     val zones = remember { JakimZoneCatalog.read(context) }
     val zoneResolver = remember { JakimZoneResolver(context) }
     val mosqueRepo = remember { NearbyPrayerPlacesRepository(context) }
     val prayerRepo = remember { JakimPrayerTimesRepository(context.applicationContext) }
+    val routingRepo = remember { OsrmRoutingRepository() }
     val prefs = remember { context.getSharedPreferences("user_settings", Context.MODE_PRIVATE) }
+
     var permission by remember { mutableStateOf(hasLocation(context)) }
     var location by remember { mutableStateOf(lastLocation(context)) }
+    var lastResolvedContextPoint by remember { mutableStateOf<Pair<Double, Double>?>(null) }
     var selectedZone by remember { mutableStateOf<JakimZone?>(null) }
     var mosqueList by remember { mutableStateOf<List<NearbyPrayerPlace>>(emptyList()) }
     var reports by remember { mutableStateOf(readReports(context)) }
     var map by remember { mutableStateOf<MapLibreMap?>(null) }
+
     var destination by remember { mutableStateOf<NavigationDestination?>(null) }
+    var selectedPlaceInfo by remember { mutableStateOf<SelectedPlaceInfo?>(null) }
+    var lastSearchResults by remember { mutableStateOf<List<PlaceSuggestion>>(emptyList()) }
+    var previewSilentRoute by remember { mutableStateOf<RoutePlan?>(null) }
+    var prayerForecast by remember { mutableStateOf<PrayerInterceptForecast?>(null) }
+
     var routeAlternatives by remember { mutableStateOf<List<RoutePlan>>(emptyList()) }
     var selectedRouteIndex by remember { mutableIntStateOf(-1) }
-    var route by remember { mutableStateOf<RoutePlan?>(null) }
+    var route by remember { mutableStateOf<RoutePlan?>(GuidanceState.snapshot.route) }
     var routeLoading by remember { mutableStateOf(false) }
     var routeError by remember { mutableStateOf<String?>(null) }
-    var navigating by remember { mutableStateOf(false) }
-    var stepIndex by remember { mutableIntStateOf(0) }
+    var navigating by remember { mutableStateOf(GuidanceState.snapshot.active) }
+    var confirmEndNavDialog by remember { mutableStateOf(false) }
+    var stepIndex by remember { mutableIntStateOf(GuidanceState.snapshot.stepIndex) }
     var guidanceSnapshot by remember { mutableStateOf(GuidanceState.snapshot) }
+
     var query by remember { mutableStateOf("") }
-    var searching by remember { mutableStateOf(false) }
+    var mosqueOnlyFilter by remember { mutableStateOf(false) }
+    var suggestions by remember { mutableStateOf<List<PlaceSuggestion>>(emptyList()) }
+    var showSuggestions by remember { mutableStateOf(false) }
+    var searchingSuggestions by remember { mutableStateOf(false) }
+    var suppressSuggestionFetch by remember { mutableStateOf(false) }
+
     var message by remember { mutableStateOf<String?>(null) }
     var reportMenu by remember { mutableStateOf(false) }
-    var reportPoint by remember { mutableStateOf<Pair<Double, Double>?>(null) }
+    var droppedReportPoint by remember { mutableStateOf<Pair<Double, Double>?>(null) }
     var now by remember { mutableStateOf(ZonedDateTime.now(MALAYSIA_ZONE)) }
-    LaunchedEffect(Unit) { while (true) { now = ZonedDateTime.now(MALAYSIA_ZONE); delay(1000) } }
+
+    val topMapPaddingPx = remember(density) { with(density) { 170.dp.toPx().toDouble() } }
+    val previewBottomPaddingPx = remember(density) { with(density) { 215.dp.toPx().toDouble() } }
+
+    fun focusMapOnPin(lat: Double, lon: Double, zoomLevel: Double = 16.5) {
+        val pos = CameraPosition.Builder()
+            .target(LatLng(lat, lon))
+            .zoom(zoomLevel)
+            .tilt(0.0)
+            .bearing(0.0)
+            .padding(0.0, topMapPaddingPx, 0.0, previewBottomPaddingPx)
+            .build()
+        map?.animateCamera(CameraUpdateFactory.newCameraPosition(pos), 650)
+    }
+
+    fun returnToMainMenu() {
+        showSuggestions = false
+        focusManager.clearFocus()
+        suppressSuggestionFetch = true
+        query = ""
+        mosqueOnlyFilter = false
+        suggestions = emptyList()
+        lastSearchResults = emptyList()
+        destination = null
+        selectedPlaceInfo = null
+        previewSilentRoute = null
+        prayerForecast = null
+        droppedReportPoint = null
+        routeAlternatives = emptyList()
+        selectedRouteIndex = -1
+        route = null
+        routeError = null
+        routeLoading = false
+        message = null
+        location?.let { fix ->
+            val pos = CameraPosition.Builder()
+                .target(LatLng(fix.latitude, fix.longitude))
+                .zoom(15.2)
+                .tilt(0.0)
+                .bearing(0.0)
+                .padding(0.0, 0.0, 0.0, 0.0)
+                .build()
+            map?.animateCamera(CameraUpdateFactory.newCameraPosition(pos), 550)
+        }
+    }
+
+    BackHandler(enabled = navigating) {
+        confirmEndNavDialog = true
+    }
+
+    BackHandler(enabled = !navigating && (showSuggestions || destination != null)) {
+        when {
+            showSuggestions -> {
+                showSuggestions = false
+                focusManager.clearFocus()
+            }
+            routeAlternatives.isNotEmpty() -> {
+                routeAlternatives = emptyList()
+                selectedRouteIndex = -1
+                route = null
+                routeError = null
+                message = null
+                destination?.let { focusMapOnPin(it.latitude, it.longitude) }
+            }
+            destination != null -> {
+                returnToMainMenu()
+            }
+        }
+    }
+
+    LaunchedEffect(navigating) {
+        while (true) {
+            now = ZonedDateTime.now(MALAYSIA_ZONE)
+            delay(if (navigating) 1_000L else 15_000L)
+        }
+    }
+
     DisposableEffect(Unit) {
         val observer: (GuidanceSnapshot) -> Unit = { state ->
             guidanceSnapshot = state
             navigating = state.active
             stepIndex = state.stepIndex
+            if (state.active) {
+                showSuggestions = false
+            } else {
+                confirmEndNavDialog = false
+            }
+            if (state.route != null) {
+                route = state.route
+                if (state.active) {
+                    destination = NavigationDestination(
+                        state.route.destinationName,
+                        state.route.destination.latitude,
+                        state.route.destination.longitude,
+                    )
+                    if (routeAlternatives.none { it === state.route }) {
+                        routeAlternatives = listOf(state.route)
+                        selectedRouteIndex = 0
+                    }
+                }
+            }
         }
         GuidanceState.observe(observer)
         onDispose { GuidanceState.remove(observer) }
     }
+
     LaunchedEffect(reports) { saveReports(context, reports) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -123,20 +734,42 @@ private fun LaluManaHome() {
         }
     }
 
-    val requestPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+    val requestPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
         permission = hasLocation(context)
     }
-    LaunchedEffect(Unit) { if (!permission) requestPermission.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) }
+
+    LaunchedEffect(Unit) {
+        val perms = buildList {
+            if (!permission) {
+                add(Manifest.permission.ACCESS_FINE_LOCATION)
+                add(Manifest.permission.ACCESS_COARSE_LOCATION)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+        if (perms.isNotEmpty()) requestPermission.launch(perms.toTypedArray())
+    }
+
     LaunchedEffect(permission, owner, navigating) {
         if (!permission) return@LaunchedEffect
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             val client = LocationServices.getFusedLocationProviderClient(context)
             runCatching {
                 client.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, CancellationTokenSource().token)
-                    .addOnSuccessListener { fix -> if (fix != null && (location == null || fix.time >= location!!.time)) location = fix }
+                    .addOnSuccessListener { fix ->
+                        if (fix != null && (location == null || fix.time >= location!!.time)) location = fix
+                    }
             }
             val callback = object : LocationCallback() {
-                override fun onLocationResult(result: LocationResult) { result.lastLocation?.let { location = it } }
+                override fun onLocationResult(result: LocationResult) {
+                    result.lastLocation?.let { location = it }
+                }
             }
             val interval = if (navigating) 2000L else 5000L
             val minimumDistance = if (navigating) 5f else 20f
@@ -145,253 +778,2138 @@ private fun LaluManaHome() {
                 .setMinUpdateDistanceMeters(minimumDistance)
                 .build()
             runCatching { client.requestLocationUpdates(req, callback, Looper.getMainLooper()) }
-            try { kotlinx.coroutines.awaitCancellation() } finally { client.removeLocationUpdates(callback) }
+            try {
+                kotlinx.coroutines.awaitCancellation()
+            } finally {
+                client.removeLocationUpdates(callback)
+            }
         }
     }
-    LaunchedEffect(location?.latitude, location?.longitude) {
-        val fix = location ?: return@LaunchedEffect
-        selectedZone = withContext(Dispatchers.Default) { zoneResolver.findZone(fix.latitude, fix.longitude, zones) }
-        selectedZone?.let { prefs.edit().putBoolean("auto_jakim_zone", true).putString("jakim_zone", it.code).apply() }
-        runCatching { mosqueRepo.findNearby(fix) }.onSuccess { mosqueList = it }
-        reportPoint = fix.latitude to fix.longitude
+
+    val activeLat = guidanceSnapshot.currentLocation?.latitude ?: location?.latitude
+    val activeLon = guidanceSnapshot.currentLocation?.longitude ?: location?.longitude
+    LaunchedEffect(activeLat, activeLon) {
+        val lat = activeLat ?: return@LaunchedEffect
+        val lon = activeLon ?: return@LaunchedEffect
+        val lastPt = lastResolvedContextPoint
+        val movedEnough = lastPt == null ||
+            haversineMeters(RoutePoint(lastPt.first, lastPt.second), RoutePoint(lat, lon)) >= 500f
+
+        if (!movedEnough && selectedZone != null) return@LaunchedEffect
+        lastResolvedContextPoint = lat to lon
+
+        val resolvedZone = withContext(Dispatchers.Default) {
+            zoneResolver.findZone(lat, lon, zones)
+        }
+        if (resolvedZone != null) {
+            selectedZone = resolvedZone
+            prefs.edit().putBoolean("auto_jakim_zone", true).putString("jakim_zone", resolvedZone.code).apply()
+        }
+        val fixForMosques = Location("active").apply {
+            latitude = lat
+            longitude = lon
+        }
+        runCatching { mosqueRepo.findNearby(fixForMosques) }.onSuccess { mosqueList = it }
     }
-    val date = now.toLocalDate()
-    val today by produceState<Result<LoadedPrayerDay>?>(null, selectedZone?.code, date) {
-        value = selectedZone?.let { runCatching { prayerRepo.today(it, date) } }
+
+    // Kira waktu solat seterusnya & masjid berdekatan sepanjang laluan apabila navigasi dimulai
+    val activePlanForForecast: RoutePlan? = if (navigating) route else null
+    val minuteTick = now.toEpochSecond() / 60L
+    val driverGridKey = remember(activeLat, activeLon) {
+        if (activeLat != null && activeLon != null) {
+            String.format(Locale.US, "%.2f,%.2f", activeLat, activeLon)
+        } else ""
     }
-    val tomorrow by produceState<Result<LoadedPrayerDay>?>(null, selectedZone?.code, date.plusDays(1)) {
-        value = selectedZone?.let { runCatching { prayerRepo.today(it, date.plusDays(1)) } }
+
+    LaunchedEffect(
+        navigating,
+        activePlanForForecast,
+        driverGridKey,
+        minuteTick,
+    ) {
+        val plan = activePlanForForecast
+        if (!navigating || plan == null) {
+            prayerForecast = null
+            return@LaunchedEffect
+        }
+        val dLat = activeLat ?: return@LaunchedEffect
+        val dLon = activeLon ?: return@LaunchedEffect
+        val driverPt = RoutePoint(dLat, dLon)
+        val target = NavigationDestination(plan.destinationName, plan.destination.latitude, plan.destination.longitude)
+
+        if (prayerForecast == null) {
+            prayerForecast = PrayerInterceptForecast(
+                prayerName = "",
+                prayerClock = "",
+                prayerDateTime = null,
+                zoneCode = "",
+                minutesUntilPrayer = 0L,
+                arrivesBeforePrayer = false,
+                estimatedAreaLabel = target.name,
+                interceptPoint = RoutePoint(target.latitude, target.longitude),
+                nearbyMosques = emptyList(),
+                loading = true,
+            )
+        }
+
+        val computed = runCatching {
+            computePrayerInterceptForecast(
+                driverOrigin = driverPt,
+                target = target,
+                plan = plan,
+                liveRemainingSeconds = guidanceSnapshot.remainingDurationSeconds,
+                nowZdt = now,
+                zones = zones,
+                zoneResolver = zoneResolver,
+                prayerRepo = prayerRepo,
+                mosqueRepo = mosqueRepo,
+            )
+        }.getOrNull()
+
+        if (navigating && computed != null) {
+            prayerForecast = computed
+        }
     }
-    val upcomingPrayer = today?.getOrNull()?.let { nextPrayerTime(it.day, tomorrow?.getOrNull()?.day, date, now) }
+
+    fun buildNearbyMosqueSuggestions(keyword: String): List<PlaceSuggestion> {
+        val kw = keyword.trim()
+        val filtered = if (kw.isEmpty()) {
+            mosqueList
+        } else {
+            mosqueList.filter { it.name.contains(kw, ignoreCase = true) }
+        }
+        return filtered.take(8).map { place ->
+            val rawType = place.id.substringBefore("/", "").lowercase()
+            val rawOsmId = place.id.substringAfter("/", "").toLongOrNull()
+            PlaceSuggestion(
+                id = "mosque_${place.id}",
+                title = place.name,
+                subtitle = "Masjid / Surau berdekatan",
+                latitude = place.latitude,
+                longitude = place.longitude,
+                distanceMeters = place.distanceMeters.toDouble(),
+                isMosque = true,
+                osmType = rawType.takeIf { it in listOf("node", "way", "relation") },
+                osmId = rawOsmId,
+                categoryLabel = "Masjid / Tempat Ibadat",
+            )
+        }
+    }
+
+    // Carian cadangan destinasi secara langsung (atau masjid berdekatan apabila mod masjid diaktifkan)
+    LaunchedEffect(query, mosqueOnlyFilter, mosqueList) {
+        if (suppressSuggestionFetch) return@LaunchedEffect
+        val trimmed = query.trim()
+
+        if (mosqueOnlyFilter) {
+            val localMosques = buildNearbyMosqueSuggestions(trimmed)
+            if (localMosques.isNotEmpty()) {
+                suggestions = localMosques
+                lastSearchResults = localMosques
+                showSuggestions = true
+            }
+
+            if (trimmed.length >= 2) {
+                delay(300)
+                searchingSuggestions = true
+                val searchTerm = if (trimmed.contains("masjid", ignoreCase = true) ||
+                    trimmed.contains("surau", ignoreCase = true)
+                ) trimmed else "masjid $trimmed"
+                val remoteMosques = runCatching {
+                    withContext(Dispatchers.IO) {
+                        fetchAutocompleteSuggestions(searchTerm, location).filter { it.isMosque }
+                    }
+                }.getOrDefault(emptyList())
+                val merged = mergeSuggestions(localMosques, remoteMosques)
+                suggestions = merged
+                if (merged.isNotEmpty()) lastSearchResults = merged
+                showSuggestions = merged.isNotEmpty()
+                searchingSuggestions = false
+            } else {
+                searchingSuggestions = false
+                if (localMosques.isEmpty() && location != null) {
+                    searchingSuggestions = true
+                    val fetched = runCatching {
+                        withContext(Dispatchers.IO) {
+                            mosqueRepo.findNearby(location!!)
+                        }
+                    }.getOrDefault(emptyList())
+                    if (fetched.isNotEmpty()) {
+                        mosqueList = fetched
+                        val mapped = buildNearbyMosqueSuggestions(trimmed)
+                        suggestions = mapped
+                        lastSearchResults = mapped
+                        showSuggestions = mapped.isNotEmpty()
+                    }
+                    searchingSuggestions = false
+                }
+            }
+            return@LaunchedEffect
+        }
+
+        if (trimmed.length < 2) {
+            suggestions = emptyList()
+            showSuggestions = false
+            searchingSuggestions = false
+            return@LaunchedEffect
+        }
+
+        val localMosqueMatches = buildNearbyMosqueSuggestions(trimmed).take(4)
+        if (localMosqueMatches.isNotEmpty()) {
+            suggestions = localMosqueMatches
+            lastSearchResults = localMosqueMatches
+            showSuggestions = true
+        }
+
+        delay(350)
+        searchingSuggestions = true
+        val remoteMatches = runCatching {
+            withContext(Dispatchers.IO) {
+                fetchAutocompleteSuggestions(trimmed, location)
+            }
+        }.getOrDefault(emptyList())
+
+        val combined = mergeSuggestions(localMosqueMatches, remoteMatches)
+        suggestions = combined
+        if (combined.isNotEmpty()) {
+            lastSearchResults = combined
+        }
+        showSuggestions = combined.isNotEmpty()
+        searchingSuggestions = false
+    }
+
+    fun previewDestinationOnMap(
+        title: String,
+        lat: Double,
+        lon: Double,
+        initialCategory: String = "Lokasi Pilihan",
+        initialAddress: String = "",
+        osmType: String? = null,
+        osmId: Long? = null,
+        openingHours: String? = null,
+        phone: String? = null,
+        website: String? = null,
+        fetchMoreDetails: Boolean = true,
+    ) {
+        showSuggestions = false
+        focusManager.clearFocus()
+        routeAlternatives = emptyList()
+        selectedRouteIndex = -1
+        route = null
+        previewSilentRoute = null
+        prayerForecast = null
+        routeError = null
+        message = null
+
+        val target = NavigationDestination(title, lat, lon)
+        destination = target
+        droppedReportPoint = lat to lon
+        selectedPlaceInfo = SelectedPlaceInfo(
+            title = title,
+            categoryLabel = initialCategory,
+            fullAddress = initialAddress,
+            latitude = lat,
+            longitude = lon,
+            osmType = osmType,
+            osmId = osmId,
+            openingHours = openingHours,
+            phone = phone,
+            website = website,
+            loadingDetails = fetchMoreDetails,
+        )
+        focusMapOnPin(lat, lon, zoomLevel = 16.5)
+
+        if (fetchMoreDetails) {
+            scope.launch {
+                val enriched = runCatching {
+                    withContext(Dispatchers.IO) {
+                        fetchOpenMapPlaceDetails(
+                            fallbackTitle = title,
+                            lat = lat,
+                            lon = lon,
+                            osmType = osmType,
+                            osmId = osmId,
+                        )
+                    }
+                }.getOrNull()
+
+                val currentDest = destination
+                if (currentDest != null &&
+                    kotlin.math.abs(currentDest.latitude - lat) < 1e-5 &&
+                    kotlin.math.abs(currentDest.longitude - lon) < 1e-5
+                ) {
+                    if (enriched != null) {
+                        val refinedTitle = if (title == "Pin Pilihan" || title == "Pin Geo") {
+                            enriched.title
+                        } else {
+                            title
+                        }
+                        destination = NavigationDestination(refinedTitle, lat, lon)
+                        selectedPlaceInfo = enriched.copy(
+                            title = refinedTitle,
+                            categoryLabel = enriched.categoryLabel.ifBlank { initialCategory },
+                            fullAddress = enriched.fullAddress.ifBlank { initialAddress },
+                            openingHours = enriched.openingHours ?: openingHours,
+                            phone = enriched.phone ?: phone,
+                            website = enriched.website ?: website,
+                            loadingDetails = false,
+                        )
+                    } else {
+                        selectedPlaceInfo = selectedPlaceInfo?.copy(loadingDetails = false)
+                    }
+                }
+            }
+        }
+    }
+
+    fun selectSuggestionForPreview(item: PlaceSuggestion) {
+        suppressSuggestionFetch = true
+        query = item.title
+        previewDestinationOnMap(
+            title = item.title,
+            lat = item.latitude,
+            lon = item.longitude,
+            initialCategory = item.categoryLabel ?: if (item.isMosque) "Masjid / Tempat Ibadat" else "Lokasi OpenStreetMap",
+            initialAddress = item.fullAddress ?: item.subtitle,
+            osmType = item.osmType,
+            osmId = item.osmId,
+            openingHours = item.openingHours,
+            phone = item.phone,
+            website = item.website,
+            fetchMoreDetails = true,
+        )
+    }
 
     suspend fun fetchRoutes(target: NavigationDestination): Pair<RoutePoint, List<RoutePlan>> {
-        val fix = location ?: error("Waiting for your current GPS location")
+        val fix = location ?: error("Menunggu isyarat GPS semasa anda")
         val origin = RoutePoint(fix.latitude, fix.longitude)
         val end = RoutePoint(target.latitude, target.longitude)
-        val alternatives = withContext(Dispatchers.IO) { OsrmRoutingRepository().routes(origin, end, target.name) }
+        val alternatives = withContext(Dispatchers.IO) { routingRepo.routes(origin, end, target.name) }
         return origin to alternatives
     }
 
     fun applyRouteOptions(origin: RoutePoint, options: List<RoutePlan>) {
-        if (options.isEmpty()) error("The routing service returned no route options")
+        if (options.isEmpty()) error("Tiada laluan pemanduan ditemui ke lokasi ini")
         routeAlternatives = options
         selectedRouteIndex = -1
         route = null
         map?.let { ready ->
-            val bounds = org.maplibre.android.geometry.LatLngBounds.Builder().apply {
+            val bounds = LatLngBounds.Builder().apply {
                 include(LatLng(origin.latitude, origin.longitude))
                 options.flatMap { it.geometry }.forEach { include(LatLng(it.latitude, it.longitude)) }
             }.build()
-            ready.animateCamera(CameraUpdateFactory.newLatLngBounds(bounds, 56))
+            val topPad = topMapPaddingPx.toInt()
+            val bottomPad = previewBottomPaddingPx.toInt()
+            runCatching {
+                ready.animateCamera(CameraUpdateFactory.newLatLngBounds(bounds, 56, topPad, 56, bottomPad), 650)
+            }
         }
-        message = "${options.size} route option${if (options.size == 1) "" else "s"} · choose one to continue"
+        message = "${options.size} pilihan laluan | ketik laluan untuk mula memandu"
     }
 
-    fun searchAndPlan() {
+    fun confirmAndPlanRoutes(target: NavigationDestination) {
         scope.launch {
-            searching = true
+            destination = target
             routeLoading = true
             routeError = null
             message = null
             try {
-                val result = withContext(Dispatchers.IO) { searchOpenMap(query) }
-                val target = NavigationDestination(result.third.substringBefore(","), result.first, result.second)
-                destination = target
                 val (origin, options) = fetchRoutes(target)
                 applyRouteOptions(origin, options)
             } catch (error: Exception) {
-                routeError = "Search or route failed: ${error.message.orEmpty()}"
+                val fallback = previewSilentRoute
+                val fix = location
+                if (fallback != null && fix != null) {
+                    applyRouteOptions(RoutePoint(fix.latitude, fix.longitude), listOf(fallback))
+                } else {
+                    routeError = error.message ?: "Gagal mengira pilihan laluan"
+                }
             } finally {
-                searching = false
                 routeLoading = false
+            }
+        }
+    }
+
+    fun submitDirectSearch(searchText: String = query) {
+        val trimmed = searchText.trim()
+        if (trimmed.isBlank() && !mosqueOnlyFilter) return
+        if (suggestions.isNotEmpty()) {
+            selectSuggestionForPreview(suggestions.first())
+            return
+        }
+        focusManager.clearFocus()
+        showSuggestions = false
+        scope.launch {
+            searchingSuggestions = true
+            routeError = null
+            message = null
+            try {
+                val effectiveQuery = if (mosqueOnlyFilter && trimmed.isEmpty()) "masjid berdekatan" else trimmed
+                val results = withContext(Dispatchers.IO) { fetchAutocompleteSuggestions(effectiveQuery, location) }
+                val listToUse = if (mosqueOnlyFilter) results.filter { it.isMosque }.ifEmpty { results } else results
+                if (listToUse.isEmpty()) error("Tiada lokasi ditemui untuk '$effectiveQuery'")
+                suggestions = listToUse
+                lastSearchResults = listToUse
+                selectSuggestionForPreview(listToUse.first())
+            } catch (error: Exception) {
+                routeError = "Carian gagal: ${error.message.orEmpty()}"
+            } finally {
+                searchingSuggestions = false
+            }
+        }
+    }
+
+    LaunchedEffect(externalTarget, externalQuery, location != null) {
+        if (location == null) return@LaunchedEffect
+        when {
+            externalTarget != null -> {
+                previewDestinationOnMap(
+                    title = externalTarget.name,
+                    lat = externalTarget.latitude,
+                    lon = externalTarget.longitude,
+                )
+                onExternalConsumed()
+            }
+            !externalQuery.isNullOrBlank() -> {
+                suppressSuggestionFetch = true
+                query = externalQuery
+                submitDirectSearch(externalQuery)
+                onExternalConsumed()
             }
         }
     }
 
     fun beginNavigation(plan: RoutePlan, optionIndex: Int) {
         if (!hasLocation(context)) return
+        showSuggestions = false
+        focusManager.clearFocus()
         route = plan
         selectedRouteIndex = optionIndex
-        stepIndex = plan.steps.indices.firstOrNull { it > 0 } ?: 0
-        navigating = true
-        GuidanceState.publish(GuidanceSnapshot(plan, true, stepIndex, location?.let { RoutePoint(it.latitude, it.longitude) }, 0f))
-        ContextCompat.startForegroundService(context, Intent(context, my.muslimmaps.navigation.NavigationTrackingService::class.java))
+        val origin = location?.let { RoutePoint(it.latitude, it.longitude) }
+        GuidanceState.start(plan, origin)
+        ContextCompat.startForegroundService(context, Intent(context, NavigationTrackingService::class.java))
+    }
+
+    val activeCompassLocation = remember(guidanceSnapshot.currentLocation, location) {
+        guidanceSnapshot.currentLocation?.let { pt ->
+            Location("active").apply {
+                latitude = pt.latitude
+                longitude = pt.longitude
+                location?.altitude?.let { altitude = it }
+            }
+        } ?: location
+    }
+
+    val combinedMosquePins = remember(mosqueList, prayerForecast?.nearbyMosques) {
+        val extra = prayerForecast?.nearbyMosques.orEmpty()
+        (mosqueList + extra).distinctBy { it.id }
     }
 
     Box(Modifier.fillMaxSize()) {
         OpenMapPanel(
-            modifier = Modifier.fillMaxSize(), currentLocation = location,
+            modifier = Modifier.fillMaxSize(),
+            currentLocation = location,
             trafficPins = reports.map { MapTrafficPin(it.id, it.latitude, it.longitude) },
+            mosquePins = combinedMosquePins,
+            selectedDestinationPin = destination,
             routeAlternatives = routeAlternatives,
             selectedRouteIndex = selectedRouteIndex,
             navigationActive = navigating,
             navigationLocation = guidanceSnapshot.currentLocation,
+            navigationBearing = guidanceSnapshot.bearingDegrees,
             onLongPress = { lat, lon ->
-                reportPoint = lat to lon
-                destination = NavigationDestination("Dropped pin", lat, lon)
-                route = null
-                routeAlternatives = emptyList()
-                selectedRouteIndex = -1
-                routeError = null
-                message = "Destination pin set. Tap Get route to plan a drive."
+                previewDestinationOnMap(
+                    title = "Pin Pilihan",
+                    lat = lat,
+                    lon = lon,
+                    initialCategory = "Pin Peta Manual",
+                    initialAddress = String.format(Locale.US, "%.5f, %.5f", lat, lon),
+                    fetchMoreDetails = true,
+                )
             },
             onMapReady = { map = it },
         )
-        if (navigating && route != null) {
-            val turn = route?.steps?.getOrNull(stepIndex)
-            Surface(
-                Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal = 12.dp, vertical = 36.dp),
-                shape = MaterialTheme.shapes.large,
-                color = MaterialTheme.colorScheme.primaryContainer,
-                tonalElevation = 8.dp,
+
+        // Blok Atas Kiri: Kompas Kiblat di atas, diikuti Search Bar di bawahnya (dengan teks boleh wrap)
+        if (!navigating) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .statusBarsPadding()
+                    .padding(start = 12.dp, end = 12.dp, top = 12.dp)
+                    .fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Column(Modifier.padding(horizontal = 18.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text(
-                        if (guidanceSnapshot.distanceToNextMeters > 0) formatDistance(guidanceSnapshot.distanceToNextMeters.toDouble()) else "Next turn",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    Text(turn?.instruction ?: "Follow the highlighted route", style = MaterialTheme.typography.headlineSmall)
-                    Text("To ${destination?.name ?: route?.destinationName.orEmpty()} · ${formatDuration(route?.durationSeconds ?: 0.0)} remaining estimate", style = MaterialTheme.typography.bodySmall)
+                QiblaCompassOverlay(location = activeCompassLocation)
+
+                // Search Bar di bawah Kompas Qiblat (menyokong wrap teks & butang pilihan carian Masjid berdekatan)
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 4.dp,
+                    shadowElevation = 6.dp,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (destination != null) {
+                                Surface(
+                                    onClick = { returnToMainMenu() },
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    modifier = Modifier.size(30.dp),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = AppVectorIcons.backArrow,
+                                            contentDescription = "Kembali ke menu utama",
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                }
+                            } else {
+                                Icon(
+                                    imageVector = AppVectorIcons.search,
+                                    contentDescription = "Cari destinasi",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier.weight(1f),
+                                contentAlignment = Alignment.CenterStart,
+                            ) {
+                                if (query.isEmpty()) {
+                                    val hintText = if (mosqueOnlyFilter) {
+                                        "Cari lokasi masjid atau surau berdekatan dengan anda..."
+                                    } else if (location == null) {
+                                        "Sedang mengesan lokasi GPS anda sebelum mencari destinasi..."
+                                    } else {
+                                        "Ke mana anda ingin tuju? Taip nama tempat atau masjid..."
+                                    }
+                                    Text(
+                                        text = hintText,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        lineHeight = 16.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        softWrap = true,
+                                        maxLines = 2,
+                                    )
+                                }
+                                BasicTextField(
+                                    value = query,
+                                    onValueChange = { next ->
+                                        suppressSuggestionFetch = false
+                                        query = next
+                                    },
+                                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        lineHeight = 18.sp,
+                                    ),
+                                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                    keyboardActions = KeyboardActions(onSearch = { submitDirectSearch(query) }),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+
+                            if (searchingSuggestions) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                            }
+
+                            if (query.isNotEmpty()) {
+                                Surface(
+                                    onClick = {
+                                        suppressSuggestionFetch = true
+                                        query = ""
+                                        if (!mosqueOnlyFilter) {
+                                            suggestions = emptyList()
+                                            showSuggestions = false
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    modifier = Modifier.size(28.dp),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = AppVectorIcons.closeX,
+                                            contentDescription = "Padam carian",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Satu-satunya pilihan pintasan di search bar: mencari lokasi masjid berdekatan
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            FilterChip(
+                                selected = mosqueOnlyFilter,
+                                onClick = {
+                                    val nextState = !mosqueOnlyFilter
+                                    mosqueOnlyFilter = nextState
+                                    suppressSuggestionFetch = false
+                                    if (nextState) {
+                                        val local = buildNearbyMosqueSuggestions(query)
+                                        if (local.isNotEmpty()) {
+                                            suggestions = local
+                                            lastSearchResults = local
+                                            showSuggestions = true
+                                        }
+                                    } else if (query.trim().length < 2) {
+                                        suggestions = emptyList()
+                                        showSuggestions = false
+                                    }
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = AppVectorIcons.mosque,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        text = "Masjid berdekatan",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        softWrap = true,
+                                    )
+                                },
+                            )
+                        }
+                    }
                 }
-            }
-            Button(
-                onClick = {
-                    navigating = false
-                    GuidanceState.stop()
-                    context.stopService(Intent(context, my.muslimmaps.navigation.NavigationTrackingService::class.java))
-                },
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp),
-            ) { Text("End navigation") }
-        }
-        if (!navigating) Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth().heightIn(max = 430.dp), shape = MaterialTheme.shapes.extraLarge, tonalElevation = 6.dp) {
-            Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                    Column { Text("LaluMana", style = MaterialTheme.typography.titleLarge); Text("OpenStreetMap · Malaysia", style = MaterialTheme.typography.bodySmall) }
-                    Text(
-                        upcomingPrayer?.let { "Next ${it.first} · ${it.second.toLocalTime()}" } ?: "Detecting prayer time…",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    Box {
-                        Button(onClick = { reportMenu = true }) { Text("＋ Report") }
-                        DropdownMenu(expanded = reportMenu, onDismissRequest = { reportMenu = false }) {
-                            listOf("Traffic jam", "Crash", "Flood", "Road hazard", "Road closure").forEach { type ->
-                                DropdownMenuItem(text = { Text(type) }, onClick = {
-                                    val point = reportPoint ?: location?.let { it.latitude to it.longitude }
-                                    if (point != null) {
-                                        val ttl = if (type == "Traffic jam") 30 * 60_000L else 4 * 60 * 60_000L
-                                        reports = (reports.filter { it.expiresAt > System.currentTimeMillis() } + LocalTrafficReport(java.util.UUID.randomUUID().toString(), type, point.first, point.second, System.currentTimeMillis(), System.currentTimeMillis() + ttl))
-                                        message = "$type reported at the selected point (saved on this device)"
-                                    } else message = "Waiting for a GPS fix or long-press a map location first"
-                                    reportMenu = false
-                                })
+
+                // Senarai pilihan destinasi yang boleh discroll sejurus pengguna menaip atau memilih Masjid berdekatan
+                if (showSuggestions && suggestions.isNotEmpty()) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 250.dp),
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 6.dp,
+                        shadowElevation = 10.dp,
+                    ) {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(vertical = 4.dp),
+                        ) {
+                            itemsIndexed(suggestions, key = { _, item -> item.id }) { index, item ->
+                                Surface(
+                                    onClick = { selectSuggestionForPreview(item) },
+                                    color = Color.Transparent,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (item.isMosque) AppVectorIcons.mosque else AppVectorIcons.pin,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = item.title,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                softWrap = true,
+                                            )
+                                            val distText = item.distanceMeters?.let { formatDistance(it) }
+                                            val fullSub = listOfNotNull(
+                                                item.subtitle.takeIf { it.isNotBlank() },
+                                                distText,
+                                            ).joinToString(" | ")
+                                            if (fullSub.isNotBlank()) {
+                                                Text(
+                                                    text = fullSub,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    softWrap = true,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                if (index < suggestions.lastIndex) {
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(start = 44.dp, end = 14.dp),
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                                    )
+                                }
                             }
                         }
                     }
                 }
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        modifier = Modifier.weight(1f),
-                        label = { Text("Where to?") },
-                        placeholder = { Text("Enter destination") },
-                        supportingText = { Text(if (location == null) "Getting your location…" else "Starting from your current location") },
-                        singleLine = true,
-                    )
-                    Button(enabled = query.isNotBlank() && location != null && !searching, onClick = ::searchAndPlan) {
-                        Text(if (searching) "…" else "Go")
+            }
+        }
+
+        // Semasa Navigasi Aktif: Banner Peach bermula di kiri + Simbol Anak Panah Hijau, Kompas Kiblat di bawahnya, dan butang bulat "X" di bawah kanan
+        if (navigating && route != null) {
+            val activeRoute = route!!
+            val turn = activeRoute.steps.getOrNull(stepIndex.coerceIn(activeRoute.steps.indices))
+            val remDurSec = if (guidanceSnapshot.remainingDurationSeconds > 0L) {
+                guidanceSnapshot.remainingDurationSeconds.toDouble()
+            } else {
+                activeRoute.durationSeconds
+            }
+            val remDistMeters = if (guidanceSnapshot.remainingDistanceMeters > 0.0) {
+                guidanceSnapshot.remainingDistanceMeters
+            } else {
+                activeRoute.distanceMeters
+            }
+            val distLabel = if (guidanceSnapshot.distanceToNextMeters > 0) {
+                formatDistance(guidanceSnapshot.distanceToNextMeters.toDouble())
+            } else {
+                "0 m"
+            }
+            val arrowIcon = AppVectorIcons.maneuverArrowFor(turn?.maneuver, turn?.instruction)
+            val peachBg = Color(0xFFFFDFC4)
+            val peachBorder = Color(0xFFF3B88C)
+            val arrowGreen = Color(0xFF15803D)
+            val darkInk = Color(0xFF1F2937)
+
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .statusBarsPadding()
+                    .padding(top = 8.dp, start = 12.dp, end = 12.dp),
+                horizontalAlignment = Alignment.Start,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                // Banner navigasi bermula di kiri, latar belakang Peach & Simbol Anak Panah Hijau (menggantikan teks "Turn right")
+                Surface(
+                    modifier = Modifier.widthIn(min = 215.dp, max = 350.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    color = peachBg,
+                    border = BorderStroke(1.dp, peachBorder),
+                    shadowElevation = 6.dp,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        // Simbol Anak Panah Hijau yang besar & jelas untuk perhatian segera pemandu
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color.White.copy(alpha = 0.65f),
+                            modifier = Modifier.size(42.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = arrowIcon,
+                                    contentDescription = "Arah belokan seterusnya",
+                                    tint = arrowGreen,
+                                    modifier = Modifier.size(28.dp),
+                                )
+                            }
+                        }
+
+                        Column(
+                            modifier = Modifier.weight(1f, fill = false),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = distLabel,
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = darkInk,
+                                )
+                                val roadLabel = turn?.road?.takeIf { it.isNotBlank() }
+                                if (roadLabel != null) {
+                                    Text(
+                                        text = "|",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = darkInk.copy(alpha = 0.45f),
+                                    )
+                                    Text(
+                                        text = roadLabel,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = arrowGreen,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "${activeRoute.destinationName} | ${formatDuration(remDurSec)} (${formatDistance(remDistMeters)})",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = darkInk.copy(alpha = 0.82f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+
+                        Surface(
+                            onClick = { GuidanceState.toggleVoiceMute() },
+                            shape = RoundedCornerShape(15.dp),
+                            color = Color.White.copy(alpha = 0.78f),
+                            modifier = Modifier.size(30.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (guidanceSnapshot.voiceMuted) AppVectorIcons.volumeMuted else AppVectorIcons.volumeOn,
+                                    contentDescription = if (guidanceSnapshot.voiceMuted) "Suara dimatikan" else "Suara aktif",
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
                     }
                 }
-                destination?.let { target ->
-                    Text("Route to ${target.name}", style = MaterialTheme.typography.titleSmall, maxLines = 1)
-                    if (routeLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
-                    if (routeAlternatives.isEmpty() && !routeLoading) {
-                        Button(enabled = location != null, onClick = {
-                            scope.launch {
-                                routeLoading = true; routeError = null
-                                try {
-                                    val (origin, options) = fetchRoutes(target)
-                                    applyRouteOptions(origin, options)
-                                } catch (error: Exception) { routeError = error.message ?: "Could not find route alternatives" }
-                                finally { routeLoading = false }
-                            }
-                        }) { Text("Find route options") }
-                    }
-                    routeAlternatives.forEachIndexed { index, option ->
-                        Card(
+
+                // Kompas Kiblat + Info Waktu Solat di bawah banner kiri (tidak pernah bertindih dalam potret mahupun landskap)
+                Row(
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    QiblaCompassOverlay(location = activeCompassLocation)
+                    PrayerInterceptTextOverlay(
+                        forecast = prayerForecast,
+                        now = now,
+                    )
+                }
+            }
+
+            // Simbol bulat "X" di posisi bawah kanan untuk menamatkan navigasi
+            Surface(
+                onClick = { confirmEndNavDialog = true },
+                shape = RoundedCornerShape(27.dp),
+                color = Color(0xFFD32F2F),
+                shadowElevation = 8.dp,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .navigationBarsPadding()
+                    .padding(end = 18.dp, bottom = 20.dp)
+                    .size(54.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = AppVectorIcons.closeX,
+                        contentDescription = "Tamatkan navigasi",
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
+
+            // Dialog pengesahan apabila butang bulat "X" diklik
+            if (confirmEndNavDialog) {
+                AlertDialog(
+                    onDismissRequest = { confirmEndNavDialog = false },
+                    title = {
+                        Text(
+                            text = "Adakah anda pasti?",
+                            fontWeight = FontWeight.Bold,
+                        )
+                    },
+                    text = {
+                        Text("Tamatkan navigasi ke ${activeRoute.destinationName}?")
+                    },
+                    confirmButton = {
+                        Button(
                             onClick = {
-                                selectedRouteIndex = index
-                                route = option
-                                beginNavigation(option, index)
+                                confirmEndNavDialog = false
+                                GuidanceState.stop()
+                                context.stopService(Intent(context, NavigationTrackingService::class.java))
                             },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD32F2F)),
+                        ) {
+                            Text("Ya")
+                        }
+                    },
+                    dismissButton = {
+                        OutlinedButton(onClick = { confirmEndNavDialog = false }) {
+                            Text("Batal")
+                        }
+                    },
+                )
+            }
+        }
+
+        // Panel Bawah: [1] Pengesahan Pin Lokasi (Data OpenStreetMap) ATAU [2] Main Menu Ringkas
+        if (!navigating) {
+            val activeTarget = destination
+            if (activeTarget != null) {
+                val info = selectedPlaceInfo
+                val straightDistance = location?.let {
+                    haversineMeters(
+                        RoutePoint(it.latitude, it.longitude),
+                        RoutePoint(activeTarget.latitude, activeTarget.longitude),
+                    ).toDouble()
+                }
+
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .heightIn(max = 350.dp),
+                    shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                    tonalElevation = 8.dp,
+                    shadowElevation = 10.dp,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .navigationBarsPadding()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedButton(
+                                onClick = { returnToMainMenu() },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.height(34.dp),
+                            ) {
+                                Icon(
+                                    imageVector = AppVectorIcons.backArrow,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text("Menu Utama", style = MaterialTheme.typography.labelMedium)
+                            }
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (routeAlternatives.isNotEmpty()) {
+                                    TextButton(
+                                        onClick = {
+                                            routeAlternatives = emptyList()
+                                            selectedRouteIndex = -1
+                                            route = null
+                                            focusMapOnPin(activeTarget.latitude, activeTarget.longitude)
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.height(34.dp),
+                                    ) {
+                                        Text("Lihat Pin", style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                                if (lastSearchResults.size > 1) {
+                                    FilledTonalButton(
+                                        onClick = {
+                                            suggestions = lastSearchResults
+                                            showSuggestions = true
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                        modifier = Modifier.height(34.dp),
+                                    ) {
+                                        Text(
+                                            "Pilihan Lain (${lastSearchResults.size})",
+                                            style = MaterialTheme.typography.labelMedium,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Card(
                             colors = CardDefaults.cardColors(
-                                containerColor = if (selectedRouteIndex == index) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
                             ),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f)) {
-                                    Text("Route ${index + 1}${if (index == 0) " · Recommended" else ""}", style = MaterialTheme.typography.titleSmall)
-                                    Text("${formatDuration(option.durationSeconds)} · ${formatDistance(option.distanceMeters)} · ${option.steps.size} turns", style = MaterialTheme.typography.bodySmall)
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = AppVectorIcons.pin,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Text(
+                                            text = info?.title ?: activeTarget.name,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            softWrap = true,
+                                        )
+                                    }
+                                    if (info?.loadingDetails == true) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp,
+                                        )
+                                    }
                                 }
-                                if (selectedRouteIndex == index) Text("Selected", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
+
+                                val metaParts = buildList {
+                                    info?.categoryLabel?.takeIf { it.isNotBlank() }?.let { add(it) }
+                                    straightDistance?.let { add("${formatDistance(it)} dari anda") }
+                                    add(String.format(Locale.US, "%.5f, %.5f", activeTarget.latitude, activeTarget.longitude))
+                                }
+                                Text(
+                                    text = metaParts.joinToString(" | "),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    softWrap = true,
+                                )
+
+                                info?.operatorOrBrand?.takeIf { it.isNotBlank() }?.let { op ->
+                                    Text(
+                                        text = op,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Medium,
+                                        softWrap = true,
+                                    )
+                                }
+
+                                info?.fullAddress?.takeIf { it.isNotBlank() }?.let { addr ->
+                                    Text(
+                                        text = addr,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        softWrap = true,
+                                    )
+                                }
+
+                                info?.levelInfo?.takeIf { it.isNotBlank() }?.let { lvl ->
+                                    Text(
+                                        text = lvl,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        softWrap = true,
+                                    )
+                                }
+
+                                info?.facilitiesSummary?.takeIf { it.isNotBlank() }?.let { fac ->
+                                    Text(
+                                        text = "Kemudahan: $fac",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        softWrap = true,
+                                    )
+                                }
+
+                                info?.openingHours?.takeIf { it.isNotBlank() }?.let { hours ->
+                                    Text(
+                                        text = "Waktu operasi: $hours",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        softWrap = true,
+                                    )
+                                }
+
+                                info?.phone?.takeIf { it.isNotBlank() }?.let { tel ->
+                                    Text(
+                                        text = "Telefon: $tel",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        softWrap = true,
+                                    )
+                                }
+
+                                info?.website?.takeIf { it.isNotBlank() }?.let { site ->
+                                    Text(
+                                        text = "Web: $site",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+
+                                info?.descriptionNote?.takeIf { it.isNotBlank() }?.let { desc ->
+                                    Text(
+                                        text = desc,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        softWrap = true,
+                                    )
+                                }
+
+                                val osmRefLabel = if (!info?.osmType.isNullOrBlank() && (info?.osmId ?: 0L) > 0L) {
+                                    "OpenStreetMap (${info!!.osmType} #${info.osmId})"
+                                } else {
+                                    "OpenStreetMap Malaysia"
+                                }
+                                Text(
+                                    text = osmRefLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                                )
                             }
                         }
-                    }
-                    routeError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                }
-                message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                Text("Community traffic reports · ${reports.count { it.expiresAt > System.currentTimeMillis() }} active · stored on this device")
-                QiblaCard(location)
-                Card { Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Masjid & surau nearby", style = MaterialTheme.typography.titleMedium)
-                    if (mosqueList.isEmpty()) Text("Finding mapped prayer places…")
-                    mosqueList.take(5).forEach { place ->
-                        TextButton(onClick = { map?.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(place.latitude, place.longitude), 16.0)) }) {
-                            Text("${place.name} · ${if (place.distanceMeters < 1000) "${place.distanceMeters} m" else "%.1f km".format(place.distanceMeters / 1000.0)}")
+
+                        if (routeLoading) {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                         }
+
+                        if (routeAlternatives.isEmpty() && !routeLoading) {
+                            Button(
+                                enabled = location != null,
+                                onClick = { confirmAndPlanRoutes(activeTarget) },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Sahkan Lokasi & Cari Laluan")
+                            }
+                        }
+
+                        routeAlternatives.forEachIndexed { index, option ->
+                            Card(
+                                onClick = { beginNavigation(option, index) },
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (selectedRouteIndex == index) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant
+                                    },
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            "Route ${index + 1}${if (index == 0) " | Disyorkan" else ""}",
+                                            style = MaterialTheme.typography.titleSmall,
+                                        )
+                                        Text(
+                                            "${formatDuration(option.durationSeconds)} | ${formatDistance(option.distanceMeters)} | ${option.steps.size} belokan",
+                                            style = MaterialTheme.typography.bodySmall,
+                                        )
+                                    }
+                                    Text(
+                                        "Mula",
+                                        color = MaterialTheme.colorScheme.primary,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
+                        }
+
+                        routeError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                        message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                     }
-                } }
-                if (today?.isFailure == true) Text("JAKIM time unavailable · ${today?.exceptionOrNull()?.localizedMessage.orEmpty()}", style = MaterialTheme.typography.labelSmall)
-                Text("Map © OpenStreetMap contributors · map tiles by OpenFreeMap. Traffic reports are local to this phone until LaluMana sync is added.", style = MaterialTheme.typography.bodySmall)
+                }
+            } else {
+                // [2] MAIN MENU RINGKAS (tanpa senarai tempat solat berdekatan)
+                val activeReportsCount = reports.count { it.expiresAt > System.currentTimeMillis() }
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth(),
+                    shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                    tonalElevation = 6.dp,
+                    shadowElevation = 8.dp,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .navigationBarsPadding()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column {
+                                Text(
+                                    text = "LaluMana?",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    text = "Navigasi & Info Laluan Malaysia",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+
+                            Box {
+                                Button(
+                                    onClick = { reportMenu = true },
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = AppVectorIcons.reportFlag,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Report", style = MaterialTheme.typography.labelLarge)
+                                }
+                                DropdownMenu(expanded = reportMenu, onDismissRequest = { reportMenu = false }) {
+                                    listOf("Traffic jam", "Crash", "Flood", "Road hazard", "Road closure").forEach { type ->
+                                        DropdownMenuItem(
+                                            text = { Text(type) },
+                                            onClick = {
+                                                val point = droppedReportPoint ?: location?.let { it.latitude to it.longitude }
+                                                if (point != null) {
+                                                    val ttl = if (type == "Traffic jam") 30 * 60_000L else 4 * 60 * 60_000L
+                                                    val nowMs = System.currentTimeMillis()
+                                                    reports = reports.filter { it.expiresAt > nowMs } +
+                                                        LocalTrafficReport(UUID.randomUUID().toString(), type, point.first, point.second, nowMs, nowMs + ttl)
+                                                    droppedReportPoint = null
+                                                    message = "$type reported"
+                                                } else {
+                                                    message = "Menunggu GPS atau tekan lama pada peta"
+                                                }
+                                                reportMenu = false
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "Laporan trafik aktif: $activeReportsCount",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            Text(
+                                text = "Tekan lama peta untuk pin",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+
+                        message?.let { msg ->
+                            Text(
+                                text = msg,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+
+                        Text(
+                            text = "Peta OpenStreetMap | Jubin OpenFreeMap",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                        )
+                    }
+                }
             }
         }
     }
 }
 
-private fun searchOpenMap(query: String): Triple<Double, Double, String> {
+@Composable
+private fun PrayerInterceptTextOverlay(
+    forecast: PrayerInterceptForecast?,
+    now: ZonedDateTime,
+) {
+    val halo = Shadow(color = Color.White, offset = Offset.Zero, blurRadius = 11f)
+
+    if (forecast == null || forecast.loading) {
+        Row(
+            modifier = Modifier.padding(top = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = AppVectorIcons.moonStar,
+                contentDescription = null,
+                tint = Color(0xFF065F46),
+                modifier = Modifier.size(15.dp),
+            )
+            Text(
+                text = "Mengira waktu solat & lokasi masjid...",
+                color = Color(0xFF065F46),
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = FontWeight.Bold,
+                    shadow = halo,
+                ),
+                softWrap = true,
+            )
+        }
+        return
+    }
+
+    val remainingSeconds = forecast.prayerDateTime?.let {
+        Duration.between(now, it).seconds.coerceAtLeast(0L)
+    } ?: (forecast.minutesUntilPrayer * 60L).coerceAtLeast(0L)
+
+    val hours = remainingSeconds / 3600L
+    val minutes = (remainingSeconds % 3600L) / 60L
+    val seconds = remainingSeconds % 60L
+    val etaHms = String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+
+    val statusColor = when {
+        remainingSeconds <= 900L -> Color(0xFFB71C1C)  // <= 15 minit
+        remainingSeconds <= 2100L -> Color(0xFFB45309) // <= 35 minit
+        else -> Color(0xFF065F46)
+    }
+
+    val nearestMosque = forecast.nearbyMosques.firstOrNull()
+    val mosqueLocationText = when {
+        nearestMosque != null && forecast.estimatedAreaLabel.isNotBlank() &&
+            !nearestMosque.name.contains(forecast.estimatedAreaLabel, ignoreCase = true) ->
+            "${nearestMosque.name}, ${forecast.estimatedAreaLabel}"
+        nearestMosque != null ->
+            nearestMosque.name
+        forecast.estimatedAreaLabel.isNotBlank() ->
+            "Sekitar ${forecast.estimatedAreaLabel}"
+        else ->
+            "Mencari masjid berdekatan..."
+    }
+
+    Column(
+        modifier = Modifier.padding(top = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        // Baris 1: Icon Bulan Bintang : Waktu solat seterusnya
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = AppVectorIcons.moonStar,
+                contentDescription = "Waktu solat seterusnya",
+                tint = statusColor,
+                modifier = Modifier.size(15.dp),
+            )
+            Text(
+                text = ": ${forecast.prayerName} ${forecast.prayerClock}",
+                color = statusColor,
+                fontSize = 12.5.sp,
+                lineHeight = 15.sp,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = FontWeight.Bold,
+                    shadow = halo,
+                ),
+                softWrap = true,
+            )
+        }
+
+        // Baris 2: Icon Jam : ETA masa dalam format H:mm:ss solat seterusnya
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = AppVectorIcons.clock,
+                contentDescription = "ETA solat seterusnya",
+                tint = statusColor,
+                modifier = Modifier.size(15.dp),
+            )
+            Text(
+                text = ": $etaHms",
+                color = statusColor,
+                fontSize = 12.5.sp,
+                lineHeight = 15.sp,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = FontWeight.Bold,
+                    shadow = halo,
+                ),
+                softWrap = true,
+            )
+        }
+
+        // Baris 3: Icon Masjid : Nama Lokasi Masjid berdekatan ketika Solat seterusnya masuk waktu
+        Row(
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = AppVectorIcons.mosque,
+                contentDescription = "Masjid berdekatan ketika masuk waktu",
+                tint = Color(0xFF1E3A8A),
+                modifier = Modifier
+                    .padding(top = 1.dp)
+                    .size(15.dp),
+            )
+            Text(
+                text = ": $mosqueLocationText",
+                color = Color(0xFF1E3A8A),
+                fontSize = 12.sp,
+                lineHeight = 15.sp,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.Bold,
+                    shadow = halo,
+                ),
+                softWrap = true,
+            )
+        }
+    }
+}
+
+private suspend fun computePrayerInterceptForecast(
+    driverOrigin: RoutePoint,
+    target: NavigationDestination,
+    plan: RoutePlan?,
+    liveRemainingSeconds: Long,
+    nowZdt: ZonedDateTime,
+    zones: List<JakimZone>,
+    zoneResolver: JakimZoneResolver,
+    prayerRepo: JakimPrayerTimesRepository,
+    mosqueRepo: NearbyPrayerPlacesRepository,
+): PrayerInterceptForecast? {
+    val targetPt = RoutePoint(target.latitude, target.longitude)
+    val date = nowZdt.toLocalDate()
+
+    suspend fun resolveUpcomingAt(pt: RoutePoint): Triple<JakimZone, String, ZonedDateTime>? {
+        val z = withContext(Dispatchers.Default) {
+            zoneResolver.findZone(pt.latitude, pt.longitude, zones)
+        } ?: zones.firstOrNull() ?: return null
+        val todayDay = runCatching { prayerRepo.today(z, date).day }.getOrNull() ?: return null
+        val tomorrowDay = runCatching { prayerRepo.today(z, date.plusDays(1)).day }.getOrNull()
+        val next = PrayerScheduleHelper.nextPrayerTime(todayDay, tomorrowDay, date, nowZdt) ?: return null
+        return Triple(z, next.first, next.second)
+    }
+
+    val originPrayer = resolveUpcomingAt(driverOrigin) ?: return null
+    val initialSecondsUntilPrayer = Duration.between(nowZdt, originPrayer.third).seconds.coerceAtLeast(0L)
+
+    val nearestGeomIdx = if (plan != null && plan.geometry.isNotEmpty()) {
+        plan.geometry.indices.minByOrNull { idx -> haversineMeters(driverOrigin, plan.geometry[idx]) } ?: 0
+    } else 0
+
+    val remainingRouteMeters = if (plan != null && plan.geometry.size >= 2) {
+        remainingPolylineDistance(driverOrigin, plan.geometry, nearestGeomIdx)
+    } else {
+        (haversineMeters(driverOrigin, targetPt) * 1.32f).toDouble()
+    }
+
+    val totalTravelSeconds = when {
+        liveRemainingSeconds > 0L -> liveRemainingSeconds
+        plan != null && plan.distanceMeters > 1.0 ->
+            (plan.durationSeconds * (remainingRouteMeters / plan.distanceMeters)).toLong().coerceAtLeast(1L)
+        plan != null && plan.durationSeconds > 0.0 -> plan.durationSeconds.toLong()
+        else -> (remainingRouteMeters / 19.5).toLong().coerceAtLeast(1L)
+    }
+
+    val destPrayer = resolveUpcomingAt(targetPt) ?: originPrayer
+    val destSecondsUntilPrayer = Duration.between(nowZdt, destPrayer.third).seconds.coerceAtLeast(0L)
+
+    val arrivesBeforePrayer = initialSecondsUntilPrayer >= totalTravelSeconds &&
+        destSecondsUntilPrayer >= totalTravelSeconds
+
+    val finalZone: JakimZone
+    val finalPrayerName: String
+    val finalPrayerTime: ZonedDateTime
+    val finalInterceptPoint: RoutePoint
+    val areaLabel: String
+
+    if (arrivesBeforePrayer) {
+        finalZone = destPrayer.first
+        finalPrayerName = destPrayer.second
+        finalPrayerTime = destPrayer.third
+        finalInterceptPoint = targetPt
+        areaLabel = target.name
+    } else {
+        val firstPassPoint = interpolatePointAlongRoute(
+            driverOrigin = driverOrigin,
+            targetPt = targetPt,
+            plan = plan,
+            nearestGeomIdx = nearestGeomIdx,
+            remainingMeters = remainingRouteMeters,
+            secondsIntoDrive = initialSecondsUntilPrayer,
+            totalTravelSeconds = totalTravelSeconds,
+        )
+        val midPrayer = resolveUpcomingAt(firstPassPoint) ?: originPrayer
+        val midSecondsUntilPrayer = Duration.between(nowZdt, midPrayer.third).seconds.coerceAtLeast(0L)
+
+        if (midSecondsUntilPrayer >= totalTravelSeconds) {
+            finalZone = destPrayer.first
+            finalPrayerName = destPrayer.second
+            finalPrayerTime = destPrayer.third
+            finalInterceptPoint = targetPt
+            areaLabel = target.name
+        } else {
+            finalZone = midPrayer.first
+            finalPrayerName = midPrayer.second
+            finalPrayerTime = midPrayer.third
+            finalInterceptPoint = interpolatePointAlongRoute(
+                driverOrigin = driverOrigin,
+                targetPt = targetPt,
+                plan = plan,
+                nearestGeomIdx = nearestGeomIdx,
+                remainingMeters = remainingRouteMeters,
+                secondsIntoDrive = midSecondsUntilPrayer,
+                totalTravelSeconds = totalTravelSeconds,
+            )
+            val fallbackRoad = findNearestStepRoad(plan, finalInterceptPoint)
+            areaLabel = withContext(Dispatchers.IO) {
+                resolveReverseAreaName(finalInterceptPoint.latitude, finalInterceptPoint.longitude)
+            } ?: fallbackRoad ?: finalZone.name
+        }
+    }
+
+    val minsLeft = Duration.between(nowZdt, finalPrayerTime).toMinutes().coerceAtLeast(0L)
+
+    var mosques = mosqueRepo.findAroundPoint(
+        latitude = finalInterceptPoint.latitude,
+        longitude = finalInterceptPoint.longitude,
+        radiusMeters = 8_000,
+        limit = 3,
+    )
+    if (mosques.size < 2) {
+        val wider = mosqueRepo.findAroundPoint(
+            latitude = finalInterceptPoint.latitude,
+            longitude = finalInterceptPoint.longitude,
+            radiusMeters = 16_000,
+            limit = 3,
+        )
+        if (wider.size > mosques.size) mosques = wider
+    }
+
+    return PrayerInterceptForecast(
+        prayerName = finalPrayerName,
+        prayerClock = finalPrayerTime.toLocalTime().toString(),
+        prayerDateTime = finalPrayerTime,
+        zoneCode = finalZone.code,
+        minutesUntilPrayer = minsLeft,
+        arrivesBeforePrayer = finalInterceptPoint == targetPt && minsLeft * 60L >= totalTravelSeconds - 30L,
+        estimatedAreaLabel = areaLabel,
+        interceptPoint = finalInterceptPoint,
+        nearbyMosques = mosques.take(3),
+        loading = false,
+    )
+}
+
+private fun remainingPolylineDistance(
+    here: RoutePoint,
+    geometry: List<RoutePoint>,
+    nearestIdx: Int,
+): Double {
+    if (geometry.isEmpty()) return 0.0
+    val start = nearestIdx.coerceIn(geometry.indices)
+    var total = haversineMeters(here, geometry[start]).toDouble()
+    for (i in start until geometry.lastIndex) {
+        total += haversineMeters(geometry[i], geometry[i + 1]).toDouble()
+    }
+    return total
+}
+
+private fun interpolatePointAlongRoute(
+    driverOrigin: RoutePoint,
+    targetPt: RoutePoint,
+    plan: RoutePlan?,
+    nearestGeomIdx: Int,
+    remainingMeters: Double,
+    secondsIntoDrive: Long,
+    totalTravelSeconds: Long,
+): RoutePoint {
+    if (secondsIntoDrive <= 0L) return driverOrigin
+    if (totalTravelSeconds <= 0L || secondsIntoDrive >= totalTravelSeconds) return targetPt
+
+    val fraction = (secondsIntoDrive.toDouble() / totalTravelSeconds.toDouble()).coerceIn(0.0, 1.0)
+    val geometry = plan?.geometry
+    if (geometry.isNullOrEmpty() || geometry.size < 2) {
+        return RoutePoint(
+            latitude = driverOrigin.latitude + (targetPt.latitude - driverOrigin.latitude) * fraction,
+            longitude = driverOrigin.longitude + (targetPt.longitude - driverOrigin.longitude) * fraction,
+        )
+    }
+
+    val steps = plan.steps
+    if (steps.size >= 2 && nearestGeomIdx <= 2) {
+        val totalStepSec = steps.sumOf { it.durationSeconds }
+        if (totalStepSec > 1.0) {
+            val targetStepSec = totalStepSec * fraction
+            var accSec = 0.0
+            for (i in 0 until steps.lastIndex) {
+                val segDur = steps[i].durationSeconds.coerceAtLeast(0.0)
+                if (accSec + segDur >= targetStepSec && segDur > 0.0) {
+                    val localFrac = ((targetStepSec - accSec) / segDur).coerceIn(0.0, 1.0)
+                    val a = steps[i].point
+                    val b = steps[i + 1].point
+                    val approx = RoutePoint(
+                        latitude = a.latitude + (b.latitude - a.latitude) * localFrac,
+                        longitude = a.longitude + (b.longitude - a.longitude) * localFrac,
+                    )
+                    return geometry.minByOrNull { pt -> haversineMeters(approx, pt) } ?: approx
+                }
+                accSec += segDur
+            }
+        }
+    }
+
+    val targetDistMeters = remainingMeters * fraction
+    val startIdx = nearestGeomIdx.coerceIn(geometry.indices)
+    var walked = 0.0
+    var prevPt = driverOrigin
+    for (i in startIdx..geometry.lastIndex) {
+        val nextPt = geometry[i]
+        val segLen = haversineMeters(prevPt, nextPt).toDouble()
+        if (walked + segLen >= targetDistMeters && segLen > 0.1) {
+            val segFrac = ((targetDistMeters - walked) / segLen).coerceIn(0.0, 1.0)
+            return RoutePoint(
+                latitude = prevPt.latitude + (nextPt.latitude - prevPt.latitude) * segFrac,
+                longitude = prevPt.longitude + (nextPt.longitude - prevPt.longitude) * segFrac,
+            )
+        }
+        walked += segLen
+        prevPt = nextPt
+    }
+    return geometry.last()
+}
+
+private fun findNearestStepRoad(plan: RoutePlan?, pt: RoutePoint): String? {
+    val steps = plan?.steps?.filter { it.road.isNotBlank() } ?: return null
+    return steps.minByOrNull { haversineMeters(it.point, pt) }?.road
+}
+
+private fun resolveReverseAreaName(lat: Double, lon: Double): String? {
+    val cacheKey = String.format(Locale.US, "%.2f,%.2f", lat, lon)
+    reverseAreaCache[cacheKey]?.let { return it }
+
+    val url = String.format(
+        Locale.US,
+        "https://nominatim.openstreetmap.org/reverse?lat=%.5f&lon=%.5f&zoom=13&format=json&addressdetails=1",
+        lat,
+        lon,
+    )
+    val body = requestNominatimJson(url) ?: return null
+    val obj = runCatching { JSONObject(body) }.getOrNull() ?: return null
+    val addr = obj.optJSONObject("address") ?: return null
+
+    val primary = listOf("town", "suburb", "city_district", "municipality", "village", "city", "county")
+        .map { addr.optString(it).trim() }
+        .firstOrNull { it.isNotEmpty() }
+    val state = addr.optString("state").trim()
+
+    val label = when {
+        !primary.isNullOrBlank() && state.isNotBlank() && !primary.equals(state, ignoreCase = true) ->
+            "$primary, ${shortenStateName(state)}"
+        !primary.isNullOrBlank() -> primary
+        obj.optString("name").isNotBlank() -> obj.optString("name").trim()
+        else -> null
+    }
+    if (!label.isNullOrBlank()) {
+        if (reverseAreaCache.size > 64) reverseAreaCache.clear()
+        reverseAreaCache[cacheKey] = label
+    }
+    return label
+}
+
+private fun shortenStateName(state: String): String = when {
+    state.contains("Negeri Sembilan", ignoreCase = true) -> "N. Sembilan"
+    state.contains("Kuala Lumpur", ignoreCase = true) -> "KL"
+    state.contains("Pulau Pinang", ignoreCase = true) || state.contains("Penang", ignoreCase = true) -> "P. Pinang"
+    state.contains("Terengganu", ignoreCase = true) -> "Terengganu"
+    else -> state.replace("Wilayah Persekutuan ", "", ignoreCase = true).trim()
+}
+
+private fun fetchOpenMapPlaceDetails(
+    fallbackTitle: String,
+    lat: Double,
+    lon: Double,
+    osmType: String?,
+    osmId: Long?,
+): SelectedPlaceInfo? {
+    val osmPrefix = when (osmType?.lowercase()) {
+        "node", "n" -> "N"
+        "way", "w" -> "W"
+        "relation", "r" -> "R"
+        else -> null
+    }
+
+    var baseInfo: SelectedPlaceInfo? = null
+    if (osmPrefix != null && osmId != null && osmId > 0L) {
+        val lookupUrl = "https://nominatim.openstreetmap.org/lookup?osm_ids=$osmPrefix$osmId&format=json&addressdetails=1&extratags=1&namedetails=1"
+        requestNominatimJson(lookupUrl)?.let { body ->
+            val arr = runCatching { JSONArray(body) }.getOrNull()
+            if (arr != null && arr.length() > 0) {
+                baseInfo = parseNominatimPlaceDetail(arr.getJSONObject(0), fallbackTitle, lat, lon)
+            }
+        }
+    }
+
+    if (baseInfo == null) {
+        val reverseUrl = String.format(
+            Locale.US,
+            "https://nominatim.openstreetmap.org/reverse?lat=%.6f&lon=%.6f&zoom=18&format=json&addressdetails=1&extratags=1&namedetails=1",
+            lat,
+            lon,
+        )
+        requestNominatimJson(reverseUrl)?.let { body ->
+            val obj = runCatching { JSONObject(body) }.getOrNull()
+            if (obj != null && !obj.has("error")) {
+                baseInfo = parseNominatimPlaceDetail(obj, fallbackTitle, lat, lon)
+            }
+        }
+    }
+
+    val effectiveType = baseInfo?.osmType ?: osmType
+    val effectiveId = baseInfo?.osmId ?: osmId
+    val overpassTags = runCatching { fetchOverpassElementTags(effectiveType, effectiveId, lat, lon) }.getOrNull()
+
+    return if (overpassTags != null) {
+        mergeWithOverpassTags(
+            base = baseInfo ?: SelectedPlaceInfo(
+                title = fallbackTitle,
+                categoryLabel = "Lokasi OpenStreetMap",
+                fullAddress = "",
+                latitude = lat,
+                longitude = lon,
+                osmType = effectiveType,
+                osmId = effectiveId,
+            ),
+            tags = overpassTags,
+        )
+    } else {
+        baseInfo
+    }
+}
+
+private fun fetchOverpassElementTags(
+    osmType: String?,
+    osmId: Long?,
+    lat: Double,
+    lon: Double,
+): JSONObject? {
+    val cleanType = osmType?.lowercase()?.takeIf { it in listOf("node", "way", "relation") }
+    val query = if (cleanType != null && osmId != null && osmId > 0L) {
+        "[out:json][timeout:8];$cleanType($osmId);out tags;"
+    } else {
+        String.format(Locale.US, "[out:json][timeout:8];nwr(around:30,%.6f,%.6f)['name'];out tags 1;", lat, lon)
+    }
+    val conn = URL("https://overpass-api.de/api/interpreter").openConnection() as HttpURLConnection
+    conn.requestMethod = "POST"
+    conn.connectTimeout = 6000
+    conn.readTimeout = 8000
+    conn.doOutput = true
+    conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=utf-8")
+    conn.setRequestProperty("Accept", "application/json")
+    conn.setRequestProperty("User-Agent", "LaluMana/0.3.7 Android")
+    return try {
+        val body = "data=" + URLEncoder.encode(query, Charsets.UTF_8.name())
+        conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+        if (conn.responseCode !in 200..299) return null
+        val json = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        val elements = JSONObject(json).optJSONArray("elements") ?: return null
+        if (elements.length() == 0) null else elements.getJSONObject(0).optJSONObject("tags")
+    } finally {
+        conn.disconnect()
+    }
+}
+
+private fun mergeWithOverpassTags(base: SelectedPlaceInfo, tags: JSONObject): SelectedPlaceInfo {
+    val operator = tags.optString("operator").trim()
+    val brand = tags.optString("brand").trim()
+    val altName = tags.optString("alt_name").trim()
+    val opLabel = listOfNotNull(
+        brand.takeIf { it.isNotEmpty() && !it.equals(base.title, ignoreCase = true) }?.let { "Jenama: $it" },
+        operator.takeIf { it.isNotEmpty() && !it.equals(brand, ignoreCase = true) }?.let { "Pengendali: $it" },
+        altName.takeIf { it.isNotEmpty() && brand.isEmpty() && operator.isEmpty() }?.let { "Juga dikenali: $it" },
+    ).joinToString(" | ").ifBlank { base.operatorOrBrand }
+
+    val levelParts = buildList {
+        tags.optString("level").trim().takeIf { it.isNotEmpty() }?.let { add("Aras $it") }
+        tags.optString("building:levels").trim().takeIf { it.isNotEmpty() }?.let { add("$it tingkat") }
+        tags.optString("capacity").trim().takeIf { it.isNotEmpty() }?.let { add("Kapasiti $it") }
+    }.joinToString(" | ").ifBlank { base.levelInfo }
+
+    val facilities = extractFacilitiesSummary(tags).ifBlank { base.facilitiesSummary }
+    val hours = base.openingHours ?: tags.optString("opening_hours").takeIf { it.isNotBlank() }
+    val phone = base.phone
+        ?: tags.optString("phone").takeIf { it.isNotBlank() }
+        ?: tags.optString("contact:phone").takeIf { it.isNotBlank() }
+    val website = base.website
+        ?: tags.optString("website").takeIf { it.isNotBlank() }
+        ?: tags.optString("contact:website").takeIf { it.isNotBlank() }
+    val desc = base.descriptionNote
+        ?: tags.optString("description:ms").takeIf { it.isNotBlank() }
+        ?: tags.optString("description").takeIf { it.isNotBlank() }
+
+    return base.copy(
+        operatorOrBrand = opLabel,
+        levelInfo = levelParts,
+        facilitiesSummary = facilities,
+        openingHours = hours,
+        phone = phone,
+        website = website,
+        descriptionNote = desc,
+    )
+}
+
+private fun extractFacilitiesSummary(tags: JSONObject?): String {
+    if (tags == null) return ""
+    val items = buildList {
+        if (tags.optString("diet:halal") in listOf("yes", "only")) add("Halal")
+        if (tags.optString("wudu") == "yes") add("Tempat wuduk")
+        if (tags.optString("air_conditioning") == "yes") add("Berhawa dingin")
+        if (tags.optString("wheelchair") in listOf("yes", "limited")) add("Mesra OKU")
+        if (tags.optString("internet_access") in listOf("wlan", "yes", "wifi")) add("Wi-Fi")
+        if (tags.optString("toilets") == "yes" || tags.optString("toilets:wheelchair") == "yes") add("Tandas")
+        if (tags.optString("parking").isNotBlank() && tags.optString("parking") != "no") add("Parkir")
+        if (tags.optString("fee") == "no") add("Akses percuma")
+        tags.optString("denomination").takeIf { it.isNotBlank() }?.let {
+            add(it.replaceFirstChar { ch -> ch.titlecase(Locale.getDefault()) })
+        }
+    }
+    return items.distinct().joinToString(" | ")
+}
+
+private fun requestNominatimJson(url: String): String? {
+    val conn = URL(url).openConnection() as HttpURLConnection
+    conn.connectTimeout = 7000
+    conn.readTimeout = 7000
+    conn.setRequestProperty("Accept", "application/json")
+    conn.setRequestProperty("Accept-Language", "ms,en")
+    conn.setRequestProperty("User-Agent", "LaluMana/0.3.7 Android")
+    return try {
+        if (conn.responseCode !in 200..299) null
+        else conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+    } finally {
+        conn.disconnect()
+    }
+}
+
+private fun parseNominatimPlaceDetail(
+    item: JSONObject,
+    fallbackTitle: String,
+    lat: Double,
+    lon: Double,
+): SelectedPlaceInfo {
+    val namedetails = item.optJSONObject("namedetails")
+    val resolvedName = namedetails?.optString("name:ms")?.takeIf { it.isNotBlank() }
+        ?: item.optString("name").takeIf { it.isNotBlank() }
+        ?: namedetails?.optString("name")?.takeIf { it.isNotBlank() }
+        ?: fallbackTitle
+
+    val display = item.optString("display_name", "")
+    val fullAddress = display.split(",")
+        .map { it.trim() }
+        .filter { it.isNotEmpty() && !it.equals(resolvedName, ignoreCase = true) }
+        .joinToString(", ")
+
+    val osmClass = item.optString("class", item.optString("category", ""))
+    val osmValue = item.optString("type", "")
+    val categoryLabel = formatOsmCategory(osmClass, osmValue, resolvedName)
+
+    val extratags = item.optJSONObject("extratags")
+    val openingHours = extratags?.optString("opening_hours")?.takeIf { it.isNotBlank() }
+    val phone = (extratags?.optString("phone")?.takeIf { it.isNotBlank() }
+        ?: extratags?.optString("contact:phone")?.takeIf { it.isNotBlank() })
+    val website = (extratags?.optString("website")?.takeIf { it.isNotBlank() }
+        ?: extratags?.optString("contact:website")?.takeIf { it.isNotBlank() })
+
+    val operator = extratags?.optString("operator")?.trim().orEmpty()
+    val brand = extratags?.optString("brand")?.trim().orEmpty()
+    val opOrBrand = listOfNotNull(
+        brand.takeIf { it.isNotEmpty() && !it.equals(resolvedName, ignoreCase = true) }?.let { "Jenama: $it" },
+        operator.takeIf { it.isNotEmpty() && !it.equals(brand, ignoreCase = true) }?.let { "Pengendali: $it" },
+    ).joinToString(" | ").takeIf { it.isNotBlank() }
+
+    val levelParts = buildList {
+        extratags?.optString("level")?.trim()?.takeIf { it.isNotEmpty() }?.let { add("Aras $it") }
+        extratags?.optString("building:levels")?.trim()?.takeIf { it.isNotEmpty() }?.let { add("$it tingkat") }
+        extratags?.optString("capacity")?.trim()?.takeIf { it.isNotEmpty() }?.let { add("Kapasiti $it") }
+    }.joinToString(" | ").takeIf { it.isNotBlank() }
+
+    val facilities = extractFacilitiesSummary(extratags).takeIf { it.isNotBlank() }
+    val desc = (extratags?.optString("description:ms")?.takeIf { it.isNotBlank() }
+        ?: extratags?.optString("description")?.takeIf { it.isNotBlank() })
+
+    val rawOsmType = item.optString("osm_type").lowercase().takeIf { it in listOf("node", "way", "relation") }
+    val rawOsmId = item.optLong("osm_id", 0L).takeIf { it > 0L }
+
+    return SelectedPlaceInfo(
+        title = resolvedName,
+        categoryLabel = categoryLabel,
+        fullAddress = fullAddress,
+        latitude = lat,
+        longitude = lon,
+        osmType = rawOsmType,
+        osmId = rawOsmId,
+        operatorOrBrand = opOrBrand,
+        facilitiesSummary = facilities,
+        levelInfo = levelParts,
+        openingHours = openingHours,
+        phone = phone,
+        website = website,
+        descriptionNote = desc,
+        loadingDetails = false,
+    )
+}
+
+private fun formatOsmCategory(osmClass: String, osmValue: String, title: String): String {
+    val c = osmClass.lowercase()
+    val v = osmValue.lowercase()
+    if (v == "place_of_worship" || title.contains("masjid", ignoreCase = true) || title.contains("surau", ignoreCase = true)) {
+        return "Masjid / Tempat Ibadat"
+    }
+    return when {
+        v in listOf("mall", "department_store", "supermarket") -> "Pusat Beli-Belah"
+        c == "shop" -> "Kedai / Perniagaan"
+        v in listOf("hotel", "motel", "guest_house", "hostel") -> "Hotel / Penginapan"
+        c == "tourism" -> "Tarikan Pelancong"
+        v in listOf("hospital", "clinic", "doctors", "pharmacy") -> "Hospital / Kesihatan"
+        v in listOf("school", "university", "college", "kindergarten") -> "Institusi Pendidikan"
+        v in listOf("restaurant", "cafe", "fast_food", "food_court") -> "Makan & Minum"
+        v in listOf("fuel", "charging_station") -> "Stesen Minyak / Pengecas"
+        v in listOf("station", "halt", "subway_entrance", "bus_station") || c == "railway" -> "Stesen Pengangkutan"
+        c == "aeroway" || v == "aerodrome" -> "Lapangan Terbang"
+        c == "leisure" || v == "park" -> "Taman & Rekreasi"
+        c == "office" || v == "commercial" -> "Pejabat / Komersial"
+        c == "building" -> "Bangunan"
+        c == "highway" -> "Jalan Raya"
+        v in listOf("suburb", "neighbourhood", "residential", "city", "town", "village") -> "Kawasan / Petempatan"
+        v.isNotBlank() -> v.replace('_', ' ').replaceFirstChar { it.titlecase(Locale.getDefault()) }
+        else -> "Lokasi OpenStreetMap"
+    }
+}
+
+private suspend fun fetchAutocompleteSuggestions(
+    query: String,
+    origin: Location?,
+): List<PlaceSuggestion> = coroutineScope {
+    val nominatimDeferred = async { runCatching { queryNominatimSuggestions(query, origin) }.getOrDefault(emptyList()) }
+    val photonDeferred = async { runCatching { queryPhotonSuggestions(query, origin) }.getOrDefault(emptyList()) }
+    mergeSuggestions(nominatimDeferred.await(), photonDeferred.await())
+}
+
+private fun queryNominatimSuggestions(query: String, origin: Location?): List<PlaceSuggestion> {
     val encoded = URLEncoder.encode(query, "UTF-8")
-    val connection = URL("https://nominatim.openstreetmap.org/search?q=$encoded&format=json&limit=1&countrycodes=my").openConnection() as HttpURLConnection
-    connection.connectTimeout = 8000; connection.readTimeout = 8000
-    connection.setRequestProperty("User-Agent", "LaluMana/0.3 Android")
-    try {
-        val arr = JSONArray(connection.inputStream.bufferedReader().use { it.readText() })
-        if (arr.length() == 0) error("No place found")
-        val item = arr.getJSONObject(0)
-        return Triple(item.getString("lat").toDouble(), item.getString("lon").toDouble(), item.optString("display_name", query).take(100))
-    } finally { connection.disconnect() }
+    val url = "https://nominatim.openstreetmap.org/search?q=$encoded&format=json&addressdetails=1&extratags=1&limit=8&countrycodes=my"
+    val connection = URL(url).openConnection() as HttpURLConnection
+    connection.connectTimeout = 7000
+    connection.readTimeout = 7000
+    connection.setRequestProperty("Accept", "application/json")
+    connection.setRequestProperty("Accept-Language", "ms,en")
+    connection.setRequestProperty("User-Agent", "LaluMana/0.3.7 Android")
+    return try {
+        if (connection.responseCode !in 200..299) return emptyList()
+        val arr = JSONArray(connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })
+        buildList {
+            for (i in 0 until arr.length()) {
+                val item = arr.getJSONObject(i)
+                val lat = item.optString("lat").toDoubleOrNull() ?: continue
+                val lon = item.optString("lon").toDoubleOrNull() ?: continue
+                val display = item.optString("display_name", query)
+                val segments = display.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                val rawName = item.optString("name").trim()
+                val title = when {
+                    rawName.isNotEmpty() -> rawName
+                    segments.size >= 2 && segments[0].all { it.isDigit() || it == '/' || it == '-' } ->
+                        "${segments[0]}, ${segments[1]}"
+                    segments.isNotEmpty() -> segments[0]
+                    else -> query
+                }
+                val subtitle = segments
+                    .filterNot { it.equals(title, ignoreCase = true) || it.equals("Malaysia", ignoreCase = true) }
+                    .filterNot { it.length == 5 && it.all(Char::isDigit) }
+                    .take(3)
+                    .joinToString(", ")
+                val fullAddr = segments
+                    .filterNot { it.equals(title, ignoreCase = true) }
+                    .joinToString(", ")
+                val dist = origin?.let {
+                    haversineMeters(RoutePoint(it.latitude, it.longitude), RoutePoint(lat, lon)).toDouble()
+                }
+                val osmClass = item.optString("class")
+                val osmValue = item.optString("type")
+                val isMosque = osmValue.equals("place_of_worship", ignoreCase = true) ||
+                    title.contains("masjid", ignoreCase = true) ||
+                    title.contains("surau", ignoreCase = true)
+                val osmType = item.optString("osm_type").lowercase().takeIf { it in listOf("node", "way", "relation") }
+                val osmId = item.optLong("osm_id", 0L).takeIf { it > 0L }
+                val extratags = item.optJSONObject("extratags")
+
+                add(
+                    PlaceSuggestion(
+                        id = "nom_${item.optLong("place_id", i.toLong())}",
+                        title = title,
+                        subtitle = subtitle,
+                        latitude = lat,
+                        longitude = lon,
+                        distanceMeters = dist,
+                        isMosque = isMosque,
+                        osmType = osmType,
+                        osmId = osmId,
+                        categoryLabel = formatOsmCategory(osmClass, osmValue, title),
+                        fullAddress = fullAddr,
+                        openingHours = extratags?.optString("opening_hours")?.takeIf { it.isNotBlank() },
+                        phone = extratags?.optString("phone")?.takeIf { it.isNotBlank() }
+                            ?: extratags?.optString("contact:phone")?.takeIf { it.isNotBlank() },
+                        website = extratags?.optString("website")?.takeIf { it.isNotBlank() }
+                            ?: extratags?.optString("contact:website")?.takeIf { it.isNotBlank() },
+                    )
+                )
+            }
+        }
+    } finally {
+        connection.disconnect()
+    }
+}
+
+private fun queryPhotonSuggestions(query: String, origin: Location?): List<PlaceSuggestion> {
+    val encoded = URLEncoder.encode(query, "UTF-8")
+    val bias = origin?.let {
+        String.format(Locale.US, "&lat=%.5f&lon=%.5f", it.latitude, it.longitude)
+    }.orEmpty()
+    val url = "https://photon.komoot.io/api/?q=$encoded&limit=8&bbox=99.5,0.8,119.5,7.5$bias"
+    val connection = URL(url).openConnection() as HttpURLConnection
+    connection.connectTimeout = 6000
+    connection.readTimeout = 6000
+    connection.setRequestProperty("Accept", "application/json")
+    connection.setRequestProperty("User-Agent", "LaluMana/0.3.7 Android")
+    return try {
+        if (connection.responseCode !in 200..299) return emptyList()
+        val root = JSONObject(connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })
+        val features = root.optJSONArray("features") ?: return emptyList()
+        buildList {
+            for (i in 0 until features.length()) {
+                val feat = features.getJSONObject(i)
+                val coords = feat.optJSONObject("geometry")?.optJSONArray("coordinates") ?: continue
+                if (coords.length() < 2) continue
+                val lon = coords.optDouble(0, Double.NaN)
+                val lat = coords.optDouble(1, Double.NaN)
+                if (!lat.isFinite() || !lon.isFinite()) continue
+
+                val props = feat.optJSONObject("properties") ?: continue
+                val countryCode = props.optString("countrycode")
+                if (countryCode.isNotEmpty() && !countryCode.equals("MY", ignoreCase = true)) continue
+
+                val name = props.optString("name").trim()
+                val house = props.optString("housenumber").trim()
+                val street = props.optString("street").trim()
+                val postcode = props.optString("postcode").trim()
+                val district = props.optString("district").trim().ifEmpty { props.optString("locality").trim() }
+                val city = props.optString("city").trim()
+                val state = props.optString("state").trim()
+
+                val streetLabel = listOf(house, street).filter { it.isNotEmpty() }.joinToString(" ")
+                val title = name.ifEmpty { streetLabel.ifEmpty { district.ifEmpty { city } } }
+                if (title.isEmpty()) continue
+
+                val subtitleParts = listOf(streetLabel, district, city, state)
+                    .filter { it.isNotEmpty() && !it.equals(title, ignoreCase = true) }
+                    .distinct()
+                    .take(3)
+                val fullAddressParts = listOf(streetLabel, district, postcode, city, state)
+                    .filter { it.isNotEmpty() && !it.equals(title, ignoreCase = true) }
+                    .distinct()
+                val dist = origin?.let {
+                    haversineMeters(RoutePoint(it.latitude, it.longitude), RoutePoint(lat, lon)).toDouble()
+                }
+                val osmKey = props.optString("osm_key")
+                val osmVal = props.optString("osm_value")
+                val osmTypeFull = when (props.optString("osm_type").uppercase()) {
+                    "N" -> "node"
+                    "W" -> "way"
+                    "R" -> "relation"
+                    else -> null
+                }
+                val osmId = props.optLong("osm_id", 0L).takeIf { it > 0L }
+                val isMosque = osmVal.equals("place_of_worship", ignoreCase = true) ||
+                    title.contains("masjid", ignoreCase = true) ||
+                    title.contains("surau", ignoreCase = true)
+                add(
+                    PlaceSuggestion(
+                        id = "pho_${osmId ?: i}_$i",
+                        title = title,
+                        subtitle = subtitleParts.joinToString(", "),
+                        latitude = lat,
+                        longitude = lon,
+                        distanceMeters = dist,
+                        isMosque = isMosque,
+                        osmType = osmTypeFull,
+                        osmId = osmId,
+                        categoryLabel = formatOsmCategory(osmKey, osmVal, title),
+                        fullAddress = fullAddressParts.joinToString(", "),
+                    )
+                )
+            }
+        }
+    } finally {
+        connection.disconnect()
+    }
+}
+
+private fun mergeSuggestions(
+    primary: List<PlaceSuggestion>,
+    secondary: List<PlaceSuggestion>,
+): List<PlaceSuggestion> {
+    val result = ArrayList<PlaceSuggestion>(10)
+    for (candidate in (primary + secondary)) {
+        val isDuplicate = result.any { existing ->
+            existing.title.equals(candidate.title, ignoreCase = true) &&
+                haversineMeters(
+                    RoutePoint(existing.latitude, existing.longitude),
+                    RoutePoint(candidate.latitude, candidate.longitude),
+                ) < 250f
+        }
+        if (!isDuplicate) {
+            result.add(candidate)
+            if (result.size >= 10) break
+        }
+    }
+    return result
 }
 
 private fun readReports(context: Context): List<LocalTrafficReport> = runCatching {
     val array = JSONArray(context.getSharedPreferences(TRAFFIC_PREFS, 0).getString(REPORTS_KEY, "[]"))
-    (0 until array.length()).map { i -> array.getJSONObject(i).let { LocalTrafficReport(it.getString("id"), it.getString("type"), it.getDouble("lat"), it.getDouble("lon"), it.getLong("created"), it.getLong("expires")) } }.filter { it.expiresAt > System.currentTimeMillis() }
+    (0 until array.length()).map { i ->
+        array.getJSONObject(i).let {
+            LocalTrafficReport(
+                it.getString("id"),
+                it.getString("type"),
+                it.getDouble("lat"),
+                it.getDouble("lon"),
+                it.getLong("created"),
+                it.getLong("expires"),
+            )
+        }
+    }.filter { it.expiresAt > System.currentTimeMillis() }
 }.getOrDefault(emptyList())
 
 private fun saveReports(context: Context, reports: List<LocalTrafficReport>) {
     val now = System.currentTimeMillis()
     val array = JSONArray()
-    reports.filter { it.expiresAt > now }.forEach { array.put(JSONObject().put("id", it.id).put("type", it.type).put("lat", it.latitude).put("lon", it.longitude).put("created", it.createdAt).put("expires", it.expiresAt)) }
+    reports.filter { it.expiresAt > now }.forEach {
+        array.put(
+            JSONObject()
+                .put("id", it.id)
+                .put("type", it.type)
+                .put("lat", it.latitude)
+                .put("lon", it.longitude)
+                .put("created", it.createdAt)
+                .put("expires", it.expiresAt)
+        )
+    }
     context.getSharedPreferences(TRAFFIC_PREFS, 0).edit().putString(REPORTS_KEY, array.toString()).apply()
-}
-
-private fun nextPrayerTime(today: PrayerDay, tomorrow: PrayerDay?, date: LocalDate, now: ZonedDateTime): Pair<String, ZonedDateTime>? {
-    listOf("Subuh" to today.subuh, "Zohor" to today.zohor, "Asar" to today.asar, "Maghrib" to today.maghrib, "Isyak" to today.isyak)
-        .firstOrNull { runCatching { now.toLocalTime().isBefore(LocalTime.parse(it.second)) }.getOrDefault(false) }
-        ?.let { return it.first to date.atTime(LocalTime.parse(it.second)).atZone(MALAYSIA_ZONE) }
-    val fajr = tomorrow?.subuh ?: return null
-    return "Subuh" to date.plusDays(1).atTime(LocalTime.parse(fajr)).atZone(MALAYSIA_ZONE)
 }
 
 private fun haversineMeters(a: RoutePoint, b: RoutePoint): Float {
@@ -405,9 +2923,6 @@ private fun haversineMeters(a: RoutePoint, b: RoutePoint): Float {
     return (2 * radius * kotlin.math.asin(kotlin.math.sqrt(h))).toFloat()
 }
 
-private fun RouteStep.geometryIndex(geometry: List<RoutePoint>): Int =
-    geometry.indices.minByOrNull { haversineMeters(point, geometry[it]) } ?: 0
-
 private fun formatDistance(meters: Double): String =
     if (meters < 1000) "${meters.toInt()} m" else "%.1f km".format(meters / 1000.0)
 
@@ -416,7 +2931,12 @@ private fun formatDuration(seconds: Double): String {
     return if (minutes < 60) "$minutes min" else "${minutes / 60} hr ${minutes % 60} min"
 }
 
-private fun hasLocation(context: Context) = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED || ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED
+private fun hasLocation(context: Context) =
+    ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
+        android.content.pm.PackageManager.PERMISSION_GRANTED ||
+        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+        android.content.pm.PackageManager.PERMISSION_GRANTED
+
 private fun lastLocation(context: Context): Location? = runCatching {
     if (!hasLocation(context)) return null
     val manager = context.getSystemService(Context.LOCATION_SERVICE) as android.location.LocationManager

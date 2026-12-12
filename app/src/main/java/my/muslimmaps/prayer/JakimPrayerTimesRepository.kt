@@ -3,12 +3,16 @@ package my.muslimmaps.prayer
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.time.Duration
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.Month
 import java.time.ZoneId
+import java.time.ZonedDateTime
 
 data class JakimZone(
     val code: String,
@@ -38,18 +42,86 @@ data class LoadedPrayerDay(
     val isCached: Boolean,
 )
 
+data class PrayerStatusSummary(
+    val zone: JakimZone,
+    val today: PrayerDay,
+    val upcomingName: String?,
+    val upcomingTime: ZonedDateTime?,
+    val minutesUntilUpcoming: Long?,
+)
+
 object JakimZoneCatalog {
+    @Volatile
+    private var cachedZones: List<JakimZone>? = null
+
     fun read(context: Context): List<JakimZone> {
-        val json = context.assets.open("jakim_zones.json").bufferedReader().use { it.readText() }
-        val array = org.json.JSONArray(json)
-        return List(array.length()) { index ->
-            val item = array.getJSONObject(index)
-            JakimZone(
-                code = item.getString("code"),
-                state = item.getString("state"),
-                name = item.getString("name"),
-            )
+        cachedZones?.let { return it }
+        return synchronized(this) {
+            cachedZones?.let { return@synchronized it }
+            val json = context.applicationContext.assets.open("jakim_zones.json").bufferedReader().use { it.readText() }
+            val array = JSONArray(json)
+            val list = List(array.length()) { index ->
+                val item = array.getJSONObject(index)
+                JakimZone(
+                    code = item.getString("code"),
+                    state = item.getString("state"),
+                    name = item.getString("name"),
+                )
+            }
+            cachedZones = list
+            list
         }
+    }
+}
+
+object PrayerScheduleHelper {
+    val MALAYSIA_ZONE: ZoneId = ZoneId.of("Asia/Kuala_Lumpur")
+
+    fun nextPrayerTime(
+        today: PrayerDay,
+        tomorrow: PrayerDay?,
+        date: LocalDate = LocalDate.now(MALAYSIA_ZONE),
+        now: ZonedDateTime = ZonedDateTime.now(MALAYSIA_ZONE),
+    ): Pair<String, ZonedDateTime>? {
+        val entries = listOf(
+            "Subuh" to today.subuh,
+            "Zohor" to today.zohor,
+            "Asar" to today.asar,
+            "Maghrib" to today.maghrib,
+            "Isyak" to today.isyak,
+        )
+        entries.firstOrNull { (_, clock) ->
+            runCatching { now.toLocalTime().isBefore(LocalTime.parse(clock)) }.getOrDefault(false)
+        }?.let { (name, clock) ->
+            return name to date.atTime(LocalTime.parse(clock)).atZone(MALAYSIA_ZONE)
+        }
+        val fajr = tomorrow?.subuh ?: return null
+        return runCatching {
+            "Subuh" to date.plusDays(1).atTime(LocalTime.parse(fajr)).atZone(MALAYSIA_ZONE)
+        }.getOrNull()
+    }
+
+    suspend fun resolveForCoordinate(
+        context: Context,
+        latitude: Double,
+        longitude: Double,
+    ): PrayerStatusSummary? = withContext(Dispatchers.Default) {
+        val zones = JakimZoneCatalog.read(context)
+        val zone = JakimZoneResolver(context).findZone(latitude, longitude, zones) ?: return@withContext null
+        val repo = JakimPrayerTimesRepository(context)
+        val now = ZonedDateTime.now(MALAYSIA_ZONE)
+        val date = now.toLocalDate()
+        val todayLoaded = runCatching { repo.today(zone, date) }.getOrNull() ?: return@withContext null
+        val tomorrowLoaded = runCatching { repo.today(zone, date.plusDays(1)) }.getOrNull()
+        val upcoming = nextPrayerTime(todayLoaded.day, tomorrowLoaded?.day, date, now)
+        val mins = upcoming?.second?.let { Duration.between(now, it).toMinutes().coerceAtLeast(0L) }
+        PrayerStatusSummary(
+            zone = zone,
+            today = todayLoaded.day,
+            upcomingName = upcoming?.first,
+            upcomingTime = upcoming?.second,
+            minutesUntilUpcoming = mins,
+        )
     }
 }
 
@@ -94,6 +166,7 @@ class JakimPrayerTimesRepository(context: Context) {
         connection.connectTimeout = 12_000
         connection.readTimeout = 15_000
         connection.setRequestProperty("Accept", "application/json")
+        connection.setRequestProperty("User-Agent", "LaluMana/0.3.1 Android")
         return try {
             val status = connection.responseCode
             if (status !in 200..299) error("JAKIM e-Solat returned HTTP $status")
@@ -138,7 +211,7 @@ class JakimPrayerTimesRepository(context: Context) {
     private fun String.toClock(): String = substringBeforeLast(":")
 
     private companion object {
-        val MALAYSIA_ZONE: ZoneId = ZoneId.of("Asia/Kuala_Lumpur")
+        val MALAYSIA_ZONE: ZoneId = PrayerScheduleHelper.MALAYSIA_ZONE
         const val CACHE_TTL_MILLIS = 12 * 60 * 60 * 1000L
         val MALAY_MONTHS = mapOf(
             "jan" to Month.JANUARY, "feb" to Month.FEBRUARY, "mac" to Month.MARCH,

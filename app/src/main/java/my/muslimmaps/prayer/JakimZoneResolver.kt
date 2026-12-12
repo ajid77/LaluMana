@@ -6,46 +6,18 @@ import org.json.JSONObject
 import kotlin.math.max
 import kotlin.math.min
 
-/** Offline GPS-to-JAKIM-zone lookup using bundled, attribution-noticed boundary data. */
+/** Offline GPS-to-JAKIM-zone lookup using bundled boundary data, cached once per app process. */
 class JakimZoneResolver(context: Context) {
     private val appContext = context.applicationContext
 
-    fun findZone(latitude: Double, longitude: Double, zones: List<JakimZone>): JakimZone? {
-        val match = boundaries.firstOrNull { boundary ->
+    fun findZone(latitude: Double, longitude: Double, zones: List<JakimZone> = JakimZoneCatalog.read(appContext)): JakimZone? {
+        val allBoundaries = loadBoundaries(appContext)
+        val match = allBoundaries.firstOrNull { boundary ->
             latitude in boundary.minLat..boundary.maxLat &&
-                longitude in boundary.minLng..boundary.maxLng && boundary.contains(latitude, longitude)
+                longitude in boundary.minLng..boundary.maxLng &&
+                boundary.contains(latitude, longitude)
         } ?: return null
         return zones.firstOrNull { it.code == match.zoneCode }
-    }
-
-    private val boundaries: List<ZoneBoundary> by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
-        val mapping = appContext.assets.open("jakim_zone_mapping.json").bufferedReader().use { it.readText() }
-        val zonesByShape = JSONObject(mapping)
-        val collection = appContext.assets.open("jakim_zone_boundaries.geojson").bufferedReader().use { it.readText() }
-        val features = JSONObject(collection).getJSONArray("features")
-        buildList {
-            for (i in 0 until features.length()) {
-                val feature = features.getJSONObject(i)
-                val properties = feature.getJSONObject("properties")
-                val shapeName = properties.optString("shapeName")
-                val zoneCode = zonesByShape.optJSONObject(shapeName)?.optString("zone") ?: continue
-                val geometry = feature.getJSONObject("geometry")
-                val polygons = geometry.getJSONArray("coordinates")
-                val polygonCount = if (geometry.getString("type") == "Polygon") 1 else polygons.length()
-                for (polygonIndex in 0 until polygonCount) {
-                    val rings = if (geometry.getString("type") == "Polygon") polygons else polygons.getJSONArray(polygonIndex)
-                    if (rings.length() == 0) continue
-                    val parsedRings = (0 until rings.length()).map { ringIndex -> parseRing(rings.getJSONArray(ringIndex)) }
-                    val outer = parsedRings.firstOrNull()?.takeIf { it.size >= 3 } ?: continue
-                    add(ZoneBoundary(zoneCode, parsedRings, outer))
-                }
-            }
-        }
-    }
-
-    private fun parseRing(coordinates: JSONArray): List<GeoPoint> = List(coordinates.length()) { index ->
-        val position = coordinates.getJSONArray(index)
-        GeoPoint(position.getDouble(1), position.getDouble(0))
     }
 
     private data class GeoPoint(val latitude: Double, val longitude: Double)
@@ -85,6 +57,50 @@ class JakimZoneResolver(context: Context) {
             if (kotlin.math.abs(cross) > 1e-9) return false
             return lng in (min(a.longitude, b.longitude) - 1e-9)..(max(a.longitude, b.longitude) + 1e-9) &&
                 lat in (min(a.latitude, b.latitude) - 1e-9)..(max(a.latitude, b.latitude) + 1e-9)
+        }
+    }
+
+    companion object {
+        @Volatile
+        private var cachedBoundaries: List<ZoneBoundary>? = null
+
+        private fun loadBoundaries(appContext: Context): List<ZoneBoundary> {
+            cachedBoundaries?.let { return it }
+            return synchronized(this) {
+                cachedBoundaries?.let { return@synchronized it }
+                val mapping = appContext.assets.open("jakim_zone_mapping.json").bufferedReader().use { it.readText() }
+                val zonesByShape = JSONObject(mapping)
+                val collection = appContext.assets.open("jakim_zone_boundaries.geojson").bufferedReader().use { it.readText() }
+                val features = JSONObject(collection).getJSONArray("features")
+                val parsed = buildList {
+                    for (i in 0 until features.length()) {
+                        val feature = features.getJSONObject(i)
+                        val properties = feature.getJSONObject("properties")
+                        val shapeName = properties.optString("shapeName")
+                        val zoneCode = zonesByShape.optJSONObject(shapeName)?.optString("zone") ?: continue
+                        val geometry = feature.getJSONObject("geometry")
+                        val polygons = geometry.getJSONArray("coordinates")
+                        val isSinglePolygon = geometry.getString("type") == "Polygon"
+                        val polygonCount = if (isSinglePolygon) 1 else polygons.length()
+                        for (polygonIndex in 0 until polygonCount) {
+                            val rings = if (isSinglePolygon) polygons else polygons.getJSONArray(polygonIndex)
+                            if (rings.length() == 0) continue
+                            val parsedRings = (0 until rings.length()).map { ringIndex ->
+                                parseRing(rings.getJSONArray(ringIndex))
+                            }
+                            val outer = parsedRings.firstOrNull()?.takeIf { it.size >= 3 } ?: continue
+                            add(ZoneBoundary(zoneCode, parsedRings, outer))
+                        }
+                    }
+                }
+                cachedBoundaries = parsed
+                parsed
+            }
+        }
+
+        private fun parseRing(coordinates: JSONArray): List<GeoPoint> = List(coordinates.length()) { index ->
+            val position = coordinates.getJSONArray(index)
+            GeoPoint(position.getDouble(1), position.getDouble(0))
         }
     }
 }
