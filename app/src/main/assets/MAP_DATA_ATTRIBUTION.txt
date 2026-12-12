@@ -1,0 +1,8 @@
+JAKIM prayer zone boundaries
+Boundary dataset: Malaysia OSM district boundaries and JAKIM zone mapping, dated 2026-11-09.
+Source: https://github.com/ragibkl/simplesolat-data
+The source dataset attributes district boundaries to OpenStreetMap contributors under ODbL 1.0 and Rompin mukim data to geoBoundaries MYS ADM3 under CC BY 4.0. JAKIM zone assignments are derived by simplesolat-data from its cited sources.
+
+Nearby prayer places
+Nearby mosque and surau results are queried from OpenStreetMap contributors and are available under ODbL 1.0.
+Attribution and license: https://www.openstreetmap.org/copyright
