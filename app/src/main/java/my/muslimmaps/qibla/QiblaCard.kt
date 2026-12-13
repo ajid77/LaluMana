@@ -178,7 +178,7 @@ fun QiblaCompassOverlay(
             shadowElevation = 3.dp,
         ) {
             Text(
-                text = if (qiblaBearing != null) "Kiblat ${qiblaBearing.toInt()}°" else "Kiblat …",
+                text = if (qiblaBearing != null) "Kiblat ${qiblaBearing.toInt()}\u00B0" else "Kiblat ...",
                 color = if (isAligned) Color(0xFF00E676) else Color.White,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.SemiBold,

@@ -14,6 +14,7 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import androidx.core.app.NotificationCompat
@@ -27,7 +28,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import my.muslimmaps.report.CommunityHazardRepository
+import my.muslimmaps.traffic.GoogleLiveTrafficRepository
 import java.util.Locale
 
 class NavigationTrackingService : Service() {
@@ -45,8 +50,29 @@ class NavigationTrackingService : Service() {
     private var offRouteCount = 0
     private var isRerouting = false
     private var lastRerouteMillis = 0L
+    private var lastTrafficRecheckMillis = 0L
+    private var isRecheckingTraffic = false
     private var cachedRouteRef: RoutePlan? = null
     private var stepGeometryIndices: IntArray = IntArray(0)
+
+    private var lastBearingDeg: Float? = null
+    private var lastSpeedMps: Float = 0f
+    private var lastHighSpeedJamAlertElapsedMs: Long = 0L
+    private val handledBlockingHazardIds = HashSet<String>()
+
+    private var tripInitialized = false
+    private var tripStartElapsedMs: Long = 0L
+    private var lastTelemetryFixElapsedMs: Long = 0L
+    private var lastTelemetryPoint: RoutePoint? = null
+    private var accumulatedDistanceMeters: Double = 0.0
+    private var accumulatedMovingMs: Long = 0L
+    private var maxRecordedSpeedKmh: Double = 0.0
+    private var currentStopStartElapsedMs: Long? = null
+    private var currentStopQualifiedOneMin: Boolean = false
+    private var completedTrafficJamStopsCount: Int = 0
+    private val encounteredIncidentIds = HashSet<String>()
+    private val encounteredIncidentCounts = LinkedHashMap<String, Int>()
+    private var arrivalPromptSnoozedUntilElapsedMs: Long = 0L
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -89,11 +115,29 @@ class NavigationTrackingService : Service() {
         createNotificationChannel()
     }
 
+    private fun resetTripTelemetry() {
+        val nowEl = SystemClock.elapsedRealtime()
+        tripInitialized = true
+        tripStartElapsedMs = nowEl
+        lastTelemetryFixElapsedMs = nowEl
+        lastTelemetryPoint = null
+        accumulatedDistanceMeters = 0.0
+        accumulatedMovingMs = 0L
+        maxRecordedSpeedKmh = 0.0
+        currentStopStartElapsedMs = null
+        currentStopQualifiedOneMin = false
+        completedTrafficJamStopsCount = 0
+        encounteredIncidentIds.clear()
+        encounteredIncidentCounts.clear()
+        arrivalPromptSnoozedUntilElapsedMs = 0L
+    }
+
     private fun handleUtteranceFinished(utteranceId: String?) {
         if (utteranceId == DOA_UTTERANCE_ID) {
             doaInProgress = false
             serviceScope.launch {
                 tts?.language = Locale.UK
+                tts?.setPitch(1.0f)
                 tts?.setSpeechRate(1.0f)
                 GuidanceState.setDoaBannerActive(false)
             }
@@ -107,20 +151,53 @@ class NavigationTrackingService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP_NAVIGATION -> {
+                DoaKenderaanManager.stopActivePlayback()
                 GuidanceState.stop()
                 stopSelf()
                 return START_NOT_STICKY
             }
+            ACTION_SNOOZE_ARRIVAL -> {
+                arrivalPromptSnoozedUntilElapsedMs = SystemClock.elapsedRealtime() + 45_000L
+                GuidanceState.dismissArrivalPromptKeepDriving()
+                return START_NOT_STICKY
+            }
+            ACTION_FORCE_ARRIVAL_PROMPT -> {
+                val cur = GuidanceState.snapshot
+                val r = cur.route
+                if (cur.active && r != null) {
+                    GuidanceState.promptArrivalConfirmation(
+                        ArrivalConfirmationPrompt(
+                            destinationName = r.destinationName,
+                            preparedSynopsis = buildCurrentTripSynopsis(r),
+                        )
+                    )
+                }
+                return START_NOT_STICKY
+            }
             ACTION_SKIP_DOA -> {
                 pendingDoaRecitation = false
+                DoaKenderaanManager.stopActivePlayback()
                 if (doaInProgress) {
                     doaInProgress = false
                     tts?.stop()
                     tts?.language = Locale.UK
+                    tts?.setPitch(1.0f)
                     tts?.setSpeechRate(1.0f)
                     abandonNavAudioFocus()
                 }
                 GuidanceState.setDoaBannerActive(false)
+                return START_NOT_STICKY
+            }
+            ACTION_CHECK_HAZARD_REROUTE -> {
+                val cur = GuidanceState.snapshot
+                val activeRoute = cur.route
+                val loc = cur.currentLocation
+                if (cur.active && activeRoute != null && loc != null) {
+                    recordNearbyIncidentsForSynopsis(loc, activeRoute)
+                    if (!isRerouting) {
+                        checkMandatoryHazardAheadAndReroute(loc, activeRoute, 0)
+                    }
+                }
                 return START_NOT_STICKY
             }
         }
@@ -132,19 +209,26 @@ class NavigationTrackingService : Service() {
             startForeground(NOTIFICATION_ID, initialNote)
         }
 
+        val isFreshNavigationStart = intent?.hasExtra(EXTRA_PLAY_DOA) == true
+        if (isFreshNavigationStart || !tripInitialized) {
+            resetTripTelemetry()
+            pitstopVisited = false
+            handledBlockingHazardIds.clear()
+            GuidanceState.snapshot.route?.let { initialRoute ->
+                GuidanceState.snapshot.currentLocation?.let { startPt ->
+                    recordNearbyIncidentsForSynopsis(startPt, initialRoute)
+                }
+            }
+        }
+
         val shouldPlayDoa = intent?.getBooleanExtra(EXTRA_PLAY_DOA, false) == true
         if (shouldPlayDoa) {
-            pitstopVisited = false
-            if (ttsReady) {
-                playDoaMenaikiKenderaan()
-            } else {
-                pendingDoaRecitation = true
-            }
+            playDoaMenaikiKenderaan()
         }
 
         val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 1500L)
             .setMinUpdateIntervalMillis(1000L)
-            .setMinUpdateDistanceMeters(1f)
+            .setMinUpdateDistanceMeters(0f)
             .build()
 
         try {
@@ -159,7 +243,6 @@ class NavigationTrackingService : Service() {
     }
 
     private fun playDoaMenaikiKenderaan() {
-        val engine = tts ?: return
         if (GuidanceState.snapshot.voiceMuted) {
             GuidanceState.setDoaBannerActive(false)
             return
@@ -167,10 +250,17 @@ class NavigationTrackingService : Service() {
         doaInProgress = true
         GuidanceState.setDoaBannerActive(true)
         requestNavAudioFocus()
-        DoaKenderaanManager.configureAndSpeakDoa(
-            tts = engine,
-            queueMode = TextToSpeech.QUEUE_FLUSH,
-            utteranceId = DOA_UTTERANCE_ID,
+        val chosenQari = DoaKenderaanManager.readSettings(applicationContext).qari
+        DoaKenderaanManager.playAuthenticMaleQariOrFallback(
+            context = applicationContext,
+            qari = chosenQari,
+            audioAttributes = navAudioAttributes,
+            fallbackTts = if (ttsReady) tts else null,
+            onComplete = {
+                doaInProgress = false
+                abandonNavAudioFocus()
+                GuidanceState.setDoaBannerActive(false)
+            },
         )
     }
 
@@ -179,6 +269,105 @@ class NavigationTrackingService : Service() {
             val fix = result.lastLocation ?: return
             processLocationFix(fix)
         }
+    }
+
+    private fun updateTripTelemetryOnFix(fix: Location, here: RoutePoint, route: RoutePlan) {
+        val nowEl = SystemClock.elapsedRealtime()
+        if (!tripInitialized) {
+            resetTripTelemetry()
+        }
+        val dtMs = (nowEl - lastTelemetryFixElapsedMs).coerceIn(0L, 15_000L)
+        lastTelemetryFixElapsedMs = nowEl
+
+        var stepDistMeters = 0.0
+        lastTelemetryPoint?.let { prev ->
+            val d = GeoMath.distanceMeters(prev, here)
+            if (d in 1.5..450.0) {
+                stepDistMeters = d
+                accumulatedDistanceMeters += d
+            }
+        }
+        lastTelemetryPoint = here
+
+        val derivedSpeedKmh = if (fix.hasSpeed()) {
+            (fix.speed * 3.6).coerceAtLeast(0.0)
+        } else if (dtMs >= 800L && stepDistMeters > 1.5) {
+            (stepDistMeters / (dtMs / 1000.0)) * 3.6
+        } else {
+            0.0
+        }
+
+        if (derivedSpeedKmh in 0.0..260.0 && derivedSpeedKmh > maxRecordedSpeedKmh) {
+            maxRecordedSpeedKmh = derivedSpeedKmh
+        }
+
+        val isStoppedZeroKmh = derivedSpeedKmh <= 1.8
+        val isMovingAgain = derivedSpeedKmh >= 4.0
+
+        if (!isStoppedZeroKmh) {
+            accumulatedMovingMs += dtMs
+        }
+
+        if (isStoppedZeroKmh) {
+            val stopStart = currentStopStartElapsedMs
+            if (stopStart == null) {
+                currentStopStartElapsedMs = nowEl
+                currentStopQualifiedOneMin = false
+            } else if (!currentStopQualifiedOneMin && (nowEl - stopStart) >= 60_000L) {
+                currentStopQualifiedOneMin = true
+            }
+        } else if (isMovingAgain) {
+            if (currentStopQualifiedOneMin) {
+                completedTrafficJamStopsCount++
+            }
+            currentStopStartElapsedMs = null
+            currentStopQualifiedOneMin = false
+        }
+
+        recordNearbyIncidentsForSynopsis(here, route)
+    }
+
+    private fun recordNearbyIncidentsForSynopsis(here: RoutePoint, route: RoutePlan) {
+        val activeReports = CommunityHazardRepository.readActiveReports(applicationContext)
+        for (rep in activeReports) {
+            if (rep.id in encounteredIncidentIds) continue
+            val repPt = RoutePoint(rep.latitude, rep.longitude)
+            val nearDriver = GeoMath.distanceMeters(here, repPt) <= 500.0
+            val onCorridor = GeoMath.polylinePassesNear(route.geometry, 0, repPt, 250.0) != null
+            if (nearDriver || onCorridor) {
+                encounteredIncidentIds += rep.id
+                val title = rep.hazardType.titleMs
+                encounteredIncidentCounts[title] = (encounteredIncidentCounts[title] ?: 0) + 1
+            }
+        }
+    }
+
+    private fun buildCurrentTripSynopsis(route: RoutePlan): TripSynopsisReport {
+        val nowEl = SystemClock.elapsedRealtime()
+        val totalElapsedSec = ((nowEl - tripStartElapsedMs) / 1000L).coerceAtLeast(1L)
+        val movingSec = (accumulatedMovingMs / 1000L).coerceAtLeast(
+            if (accumulatedDistanceMeters > 25.0) 1L else 0L
+        )
+        val finalDistanceM = if (accumulatedDistanceMeters >= 30.0) {
+            accumulatedDistanceMeters
+        } else {
+            (route.distanceMeters * GuidanceState.snapshot.traveledFraction.coerceIn(0.05f, 1f)).coerceAtLeast(accumulatedDistanceMeters)
+        }
+        val avgKmh = if (movingSec > 0L) {
+            ((finalDistanceM / 1000.0) / (movingSec.toDouble() / 3600.0)).coerceIn(0.0, 220.0)
+        } else 0.0
+        val peakKmh = maxOf(maxRecordedSpeedKmh, avgKmh)
+
+        return TripSynopsisReport(
+            destinationName = route.destinationName,
+            totalDistanceMeters = finalDistanceM,
+            movingDurationSeconds = movingSec,
+            totalElapsedSeconds = totalElapsedSec,
+            averageSpeedKmh = avgKmh,
+            maxSpeedKmh = peakKmh,
+            zeroSpeedStopsOverOneMinCount = completedTrafficJamStopsCount,
+            incidentCountsByTitle = LinkedHashMap(encounteredIncidentCounts),
+        )
     }
 
     private fun processLocationFix(fix: Location) {
@@ -200,6 +389,8 @@ class NavigationTrackingService : Service() {
         }
 
         val here = RoutePoint(fix.latitude, fix.longitude)
+        updateTripTelemetryOnFix(fix, here, route)
+
         route.prayerStopPoint?.let { stopPt ->
             if (!pitstopVisited && GeoMath.distanceMeters(here, stopPt) < 85.0) {
                 pitstopVisited = true
@@ -210,12 +401,22 @@ class NavigationTrackingService : Service() {
             route.geometry.indices.minByOrNull { GeoMath.distanceMeters(here, route.geometry[it]) } ?: 0
         } else 0
 
+        val nowWallMs = System.currentTimeMillis()
+        if (!isRerouting && nowWallMs - lastRerouteMillis > 12_000L) {
+            checkMandatoryHazardAheadAndReroute(here, route, nearestGeometry)
+        }
+
         val crossTrackDist = route.geometry.getOrNull(nearestGeometry)?.let { GeoMath.distanceMeters(here, it) } ?: 0.0
         if (crossTrackDist > 70.0) {
             offRouteCount++
-            val now = System.currentTimeMillis()
-            if (offRouteCount >= 2 && !isRerouting && now - lastRerouteMillis > 15_000L) {
-                triggerAutoReroute(here, route)
+            if (offRouteCount >= 2 && !isRerouting && nowWallMs - lastRerouteMillis > 15_000L) {
+                triggerMandatoryRerouteWithChoices(
+                    here = here,
+                    oldRoute = route,
+                    reasonTitle = "Laluan Dikira Semula",
+                    reasonDetail = "Kenderaan tersasar dari laluan asal. Anda boleh kekal pada laluan baharu ini atau pilih alternatif lain.",
+                    avoidPoint = null,
+                )
             }
         } else {
             offRouteCount = 0
@@ -237,7 +438,7 @@ class NavigationTrackingService : Service() {
         }
 
         val ratioDuration = if (route.distanceMeters > 1.0) {
-            (route.durationSeconds * (remainingMeters / route.distanceMeters)).toLong()
+            (route.effectiveDurationSeconds * (remainingMeters / route.distanceMeters)).toLong()
         } else 0L
         val remainingSeconds = if (fix.hasSpeed() && fix.speed > 4.5f && ratioDuration > 0L) {
             val liveEta = (remainingMeters / fix.speed.toDouble()).toLong()
@@ -253,16 +454,89 @@ class NavigationTrackingService : Service() {
             else -> old.bearingDegrees
         }
 
+        val prevBearing = lastBearingDeg ?: bearing
+        var deltaHeading = (bearing - prevBearing) % 360f
+        if (deltaHeading > 180f) deltaHeading -= 360f
+        if (deltaHeading < -180f) deltaHeading += 360f
+        lastBearingDeg = bearing
+
+        val speedMps = if (fix.hasSpeed()) fix.speed else 0f
+        val speedKmh = speedMps * 3.6f
+        val decelMps2 = lastSpeedMps - speedMps
+        val brakingNow = decelMps2 >= 1.35f || (speedKmh in 2f..22f && leftMeters < 65f)
+        lastSpeedMps = speedMps
+        val dynamicRoll = (deltaHeading * 0.45f).coerceIn(-12f, 12f)
+
+        val traveledFrac = if (route.distanceMeters > 1.0) {
+            (1.0 - (remainingMeters / route.distanceMeters)).toFloat().coerceIn(0f, 1f)
+        } else 0f
+
+        val activeStepRoad = route.steps.getOrNull(step)?.road.orEmpty()
+        val isHighwayOrCruising = speedKmh >= HIGHWAY_CRUISING_THRESHOLD_KMH ||
+            (speedKmh >= 72f && (activeStepRoad.startsWith("E") || activeStepRoad.contains("Lebuhraya", ignoreCase = true)))
+
+        var updatedJamAlert = old.highSpeedJamAlert
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (updatedJamAlert != null && nowElapsed >= updatedJamAlert.expiresAtElapsedMs) {
+            updatedJamAlert = null
+        }
+
+        if (isHighwayOrCruising && nowElapsed - lastHighSpeedJamAlertElapsedMs > JAM_ALERT_COOLDOWN_MS) {
+            val jamDistanceAhead = detectMajorJamAheadMeters(route, traveledFrac)
+            if (jamDistanceAhead != null && jamDistanceAhead in 150..3500) {
+                lastHighSpeedJamAlertElapsedMs = nowElapsed
+                val alertObj = HighSpeedJamAlert(
+                    id = nowWallMs,
+                    distanceAheadMeters = jamDistanceAhead,
+                    currentSpeedKmh = speedKmh.toInt(),
+                    expiresAtElapsedMs = nowElapsed + 3_000L,
+                )
+                updatedJamAlert = alertObj
+                if (!doaInProgress) {
+                    speakInstruction("Caution! Heavy traffic jam ahead. Slow down.", "nav-jam-warning")
+                }
+                serviceScope.launch {
+                    delay(3_050L)
+                    if (GuidanceState.snapshot.highSpeedJamAlert?.id == alertObj.id) {
+                        GuidanceState.triggerHighSpeedJamAlert(null)
+                    }
+                }
+            }
+        }
+
         GuidanceState.publish(
-            old.copy(
+            GuidanceState.snapshot.copy(
                 stepIndex = step,
                 currentLocation = here,
                 distanceToNextMeters = leftMeters,
                 bearingDegrees = bearing,
+                carRollDegrees = dynamicRoll,
+                isBraking = brakingNow,
+                currentSpeedKmh = speedKmh,
                 remainingDistanceMeters = remainingMeters,
                 remainingDurationSeconds = remainingSeconds,
+                traveledFraction = traveledFrac,
+                liveTrafficGrade = route.trafficGrade,
+                highSpeedJamAlert = updatedJamAlert,
             )
         )
+
+        if (old.liveTrafficOverlayOn && !isRerouting && !isRecheckingTraffic &&
+            remainingMeters > 1_500.0 && nowWallMs - lastTrafficRecheckMillis > 120_000L
+        ) {
+            isRecheckingTraffic = true
+            lastTrafficRecheckMillis = nowWallMs
+            serviceScope.launch {
+                val upgraded = withContext(Dispatchers.IO) {
+                    GoogleLiveTrafficRepository.recheckActiveRouteTraffic(here, route)
+                }
+                if (upgraded != null && GuidanceState.snapshot.active && GuidanceState.snapshot.route === route) {
+                    cachedRouteRef = upgraded
+                    GuidanceState.upgradeActiveRouteTraffic(upgraded)
+                }
+                isRecheckingTraffic = false
+            }
+        }
 
         updateForegroundNotification("${leftMeters.toInt()} m - ${route.steps[step].instruction}")
 
@@ -272,40 +546,112 @@ class NavigationTrackingService : Service() {
             lastSpokenStep = step
         }
 
-        if (GeoMath.distanceMeters(here, route.destination) < 35.0) {
-            speakInstruction("You have arrived at ${route.destinationName}", "nav-arrived")
-            GuidanceState.stop()
-            stopSelf()
+        if (GeoMath.distanceMeters(here, route.destination) < 42.0 &&
+            GuidanceState.snapshot.arrivalConfirmationPrompt == null &&
+            nowElapsed >= arrivalPromptSnoozedUntilElapsedMs
+        ) {
+            speakInstruction("You have reached ${route.destinationName}. Please confirm arrival.", "nav-arrived-prompt")
+            val synopsis = buildCurrentTripSynopsis(route)
+            GuidanceState.promptArrivalConfirmation(
+                ArrivalConfirmationPrompt(
+                    destinationName = route.destinationName,
+                    preparedSynopsis = synopsis,
+                )
+            )
         }
     }
 
-    private fun triggerAutoReroute(here: RoutePoint, oldRoute: RoutePlan) {
+    private fun detectMajorJamAheadMeters(route: RoutePlan, traveledFrac: Float): Int? {
+        if (route.distanceMeters < 500.0) return null
+        val heavySpan = route.trafficSpans.firstOrNull { span ->
+            span.level >= 2 && span.endFraction > traveledFrac + 0.005f &&
+                (span.endFraction - maxOf(span.startFraction, traveledFrac)) * route.distanceMeters >= 180.0
+        }
+        if (heavySpan != null) {
+            val aheadFrac = (heavySpan.startFraction - traveledFrac).coerceAtLeast(0f)
+            val distM = (aheadFrac * route.distanceMeters).toInt()
+            if (distM <= 3500) return distM.coerceAtLeast(150)
+        }
+        return null
+    }
+
+    private fun checkMandatoryHazardAheadAndReroute(
+        here: RoutePoint,
+        route: RoutePlan,
+        nearestGeomIdx: Int,
+    ) {
+        val activeReports = CommunityHazardRepository.readActiveReports(applicationContext)
+        val blocking = activeReports.filter {
+            it.hazardType.requiresMandatoryReroute && it.id !in handledBlockingHazardIds
+        }
+        if (blocking.isEmpty()) return
+
+        for (report in blocking) {
+            val hazardPt = RoutePoint(report.latitude, report.longitude)
+            val aheadMeters = GeoMath.polylinePassesNear(
+                geometry = route.geometry,
+                fromIndex = nearestGeomIdx,
+                hazardPt = hazardPt,
+                radiusMeters = 110.0,
+            )
+            if (aheadMeters != null && aheadMeters <= 12_000.0) {
+                handledBlockingHazardIds += report.id
+                val distLabel = if (aheadMeters < 1000) "${aheadMeters.toInt()} m" else "%.1f km".format(aheadMeters / 1000.0)
+                triggerMandatoryRerouteWithChoices(
+                    here = here,
+                    oldRoute = route,
+                    reasonTitle = "Lencongan Wajib: ${report.hazardType.titleMs}",
+                    reasonDetail = "Laporan '${report.hazardType.titleMs}' dikesan $distLabel di hadapan laluan anda. Laluan baharu dipilih secara automatik, atau pilih laluan lain di bawah:",
+                    avoidPoint = hazardPt,
+                )
+                break
+            }
+        }
+    }
+
+    private fun triggerMandatoryRerouteWithChoices(
+        here: RoutePoint,
+        oldRoute: RoutePlan,
+        reasonTitle: String,
+        reasonDetail: String,
+        avoidPoint: RoutePoint?,
+    ) {
         isRerouting = true
         lastRerouteMillis = System.currentTimeMillis()
         if (!doaInProgress) {
-            speakInstruction("Recalculating route", "nav-reroute")
+            speakInstruction("Route updated due to road hazard ahead", "nav-reroute")
         }
         val keepStop = if (oldRoute.isPrayerStopRoute && !pitstopVisited) oldRoute.prayerStopPoint else null
         serviceScope.launch {
             runCatching {
-                CarOsrmRouter.fetchRoute(
+                CarOsrmRouter.fetchRerouteAlternatives(
                     origin = here,
                     destination = NavigationDestination(
                         name = oldRoute.destinationName,
                         latitude = oldRoute.destination.latitude,
                         longitude = oldRoute.destination.longitude,
                     ),
+                    avoidPoint = avoidPoint,
                     preservePitstopPoint = keepStop,
                     preservePitstopName = oldRoute.prayerStopMosqueName,
                     preserveBadge = oldRoute.routeBadge,
                     preserveNote = oldRoute.prayerStopDetail,
                 )
-            }.onSuccess { freshPlan ->
-                if (GuidanceState.snapshot.active) {
+            }.onSuccess { alternatives ->
+                if (GuidanceState.snapshot.active && alternatives.isNotEmpty()) {
+                    val primaryNew = alternatives.first()
+                    val notice = MandatoryRerouteNotice(
+                        id = System.currentTimeMillis(),
+                        reasonTitle = reasonTitle,
+                        reasonDetail = reasonDetail,
+                        alternativeRoutes = alternatives,
+                        appliedRouteIndex = 0,
+                    )
                     GuidanceState.start(
-                        plan = freshPlan,
+                        plan = primaryNew,
                         origin = here,
                         showDoaBanner = GuidanceState.snapshot.doaBannerActive,
+                        keepRerouteNotice = notice,
                     )
                 }
             }
@@ -318,6 +664,7 @@ class NavigationTrackingService : Service() {
         if (!ttsReady || GuidanceState.snapshot.voiceMuted) return
         val engine = tts ?: return
         engine.language = Locale.UK
+        engine.setPitch(1.0f)
         engine.setSpeechRate(1.0f)
         requestNavAudioFocus()
         val mode = if (doaInProgress) TextToSpeech.QUEUE_ADD else TextToSpeech.QUEUE_FLUSH
@@ -347,6 +694,7 @@ class NavigationTrackingService : Service() {
     override fun onDestroy() {
         serviceScope.cancel()
         client.removeLocationUpdates(callback)
+        DoaKenderaanManager.stopActivePlayback()
         abandonNavAudioFocus()
         tts?.stop()
         tts?.shutdown()
@@ -394,8 +742,13 @@ class NavigationTrackingService : Service() {
         private const val CHANNEL_ID = "lalumana_navigation"
         private const val NOTIFICATION_ID = 301
         private const val DOA_UTTERANCE_ID = "nav-doa-kenderaan"
+        private const val HIGHWAY_CRUISING_THRESHOLD_KMH = 80f
+        private const val JAM_ALERT_COOLDOWN_MS = 90_000L
         const val ACTION_STOP_NAVIGATION = "my.muslimmaps.navigation.STOP"
+        const val ACTION_SNOOZE_ARRIVAL = "my.muslimmaps.navigation.SNOOZE_ARRIVAL"
+        const val ACTION_FORCE_ARRIVAL_PROMPT = "my.muslimmaps.navigation.FORCE_ARRIVAL_PROMPT"
         const val ACTION_SKIP_DOA = "my.muslimmaps.navigation.SKIP_DOA"
+        const val ACTION_CHECK_HAZARD_REROUTE = "my.muslimmaps.navigation.CHECK_HAZARD"
         const val EXTRA_PLAY_DOA = "my.muslimmaps.navigation.EXTRA_PLAY_DOA"
     }
 }

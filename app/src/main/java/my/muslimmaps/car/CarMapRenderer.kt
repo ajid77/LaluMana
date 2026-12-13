@@ -25,8 +25,11 @@ import my.muslimmaps.mosque.NearbyPrayerPlace
 import my.muslimmaps.navigation.GuidanceSnapshot
 import my.muslimmaps.navigation.GuidanceState
 import my.muslimmaps.navigation.RoutePoint
+import my.muslimmaps.navigation.TrafficCongestionSpan
 import my.muslimmaps.navigation.YELLOW_CAR_IMAGE
+import my.muslimmaps.navigation.YellowCar3DPuck
 import my.muslimmaps.navigation.createYellowCarBitmap
+import my.muslimmaps.traffic.GoogleLiveTrafficRepository
 import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
@@ -34,17 +37,15 @@ import org.maplibre.android.geometry.LatLngBounds
 import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
+import org.maplibre.android.style.expressions.Expression
 import org.maplibre.android.style.layers.CircleLayer
+import org.maplibre.android.style.layers.Layer
 import org.maplibre.android.style.layers.LineLayer
-import org.maplibre.android.style.layers.SymbolLayer
 import org.maplibre.android.style.layers.Property
 import org.maplibre.android.style.layers.PropertyFactory.circleColor
 import org.maplibre.android.style.layers.PropertyFactory.circleRadius
 import org.maplibre.android.style.layers.PropertyFactory.circleStrokeColor
 import org.maplibre.android.style.layers.PropertyFactory.circleStrokeWidth
-import org.maplibre.android.style.layers.PropertyFactory.lineCap
-import org.maplibre.android.style.layers.PropertyFactory.lineColor
-import org.maplibre.android.style.layers.PropertyFactory.lineJoin
 import org.maplibre.android.style.layers.PropertyFactory.iconAllowOverlap
 import org.maplibre.android.style.layers.PropertyFactory.iconAnchor
 import org.maplibre.android.style.layers.PropertyFactory.iconIgnorePlacement
@@ -53,18 +54,23 @@ import org.maplibre.android.style.layers.PropertyFactory.iconPitchAlignment
 import org.maplibre.android.style.layers.PropertyFactory.iconRotate
 import org.maplibre.android.style.layers.PropertyFactory.iconRotationAlignment
 import org.maplibre.android.style.layers.PropertyFactory.iconSize
+import org.maplibre.android.style.layers.PropertyFactory.lineCap
+import org.maplibre.android.style.layers.PropertyFactory.lineColor
+import org.maplibre.android.style.layers.PropertyFactory.lineJoin
 import org.maplibre.android.style.layers.PropertyFactory.lineWidth
+import org.maplibre.android.style.layers.PropertyFactory.rasterFadeDuration
+import org.maplibre.android.style.layers.PropertyFactory.rasterOpacity
 import org.maplibre.android.style.layers.PropertyFactory.visibility
+import org.maplibre.android.style.layers.RasterLayer
+import org.maplibre.android.style.layers.SymbolLayer
 import org.maplibre.android.style.sources.GeoJsonSource
+import org.maplibre.android.style.sources.RasterSource
+import org.maplibre.android.style.sources.TileSet
 import org.maplibre.geojson.Feature
 import org.maplibre.geojson.FeatureCollection
 import org.maplibre.geojson.LineString
 import org.maplibre.geojson.Point
 
-/**
- * Menguruskan permukaan peta MapLibre merentas semua skrin Android Auto
- * termasuk penjejakan lokasi semasa memandu bebas (free-drive) apabila telefon terkunci.
- */
 internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallback {
     private var virtualDisplay: VirtualDisplay? = null
     private var presentation: Presentation? = null
@@ -74,6 +80,9 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
     private var surfaceWidth: Int = 0
     private var surfaceHeight: Int = 0
     private var lastRenderedGeometry: List<RoutePoint>? = null
+    private var lastRenderedSpans: List<TrafficCongestionSpan>? = null
+    private var lastTraveledStepBucket: Int = -1
+    private var lastCarMeshKey: Int = Int.MIN_VALUE
     private var previewMosques: List<NearbyPrayerPlace> = emptyList()
     private var visibleArea: Rect? = null
     private var userZoom: Double = 16.5
@@ -162,7 +171,6 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
         val screen = Presentation(carContext, display.display)
         presentation = screen
 
-        // Gunakan screen.context supaya skala label & ketebalan garisan MapLibre mengikut DPI skrin kereta
         val view = MapView(screen.context)
         mapView = view
         view.onCreate(null)
@@ -181,11 +189,22 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
             applyVisiblePadding()
 
             map.setStyle(Style.Builder().fromUri("https://tiles.openfreemap.org/styles/liberty")) { style ->
+                val trafficTiles = TileSet("2.2.0", GoogleLiveTrafficRepository.TRAFFIC_TILE_URL).apply {
+                    maxZoom = 16f
+                }
+                style.addSource(RasterSource(CAR_TRAFFIC_SRC, trafficTiles, 256))
+                val trafficLayer = RasterLayer(CAR_TRAFFIC_LAYER, CAR_TRAFFIC_SRC).withProperties(
+                    rasterOpacity(0.65f),
+                    rasterFadeDuration(800f),
+                    visibility(if (GuidanceState.snapshot.liveTrafficOverlayOn) Property.VISIBLE else Property.NONE),
+                )
+                placeAboveGeometryBelowLabels(style, trafficLayer)
+
                 style.addSource(GeoJsonSource("car-route", FeatureCollection.fromFeatures(emptyArray())))
                 style.addLayer(
                     LineLayer("car-route-casing", "car-route").withProperties(
                         lineColor("#0D47A1"),
-                        lineWidth(11f),
+                        lineWidth(11.5f),
                         lineCap(Property.LINE_CAP_ROUND),
                         lineJoin(Property.LINE_JOIN_ROUND)
                     )
@@ -193,7 +212,16 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
                 style.addLayer(
                     LineLayer("car-route-line", "car-route").withProperties(
                         lineColor("#42A5F5"),
-                        lineWidth(7f),
+                        lineWidth(7.5f),
+                        lineCap(Property.LINE_CAP_ROUND),
+                        lineJoin(Property.LINE_JOIN_ROUND)
+                    )
+                )
+                style.addSource(GeoJsonSource("car-route-traffic-src", FeatureCollection.fromFeatures(emptyArray())))
+                style.addLayer(
+                    LineLayer("car-route-traffic-layer", "car-route-traffic-src").withProperties(
+                        lineColor(Expression.toColor(Expression.get("trafficColor"))),
+                        lineWidth(7.8f),
                         lineCap(Property.LINE_CAP_ROUND),
                         lineJoin(Property.LINE_JOIN_ROUND)
                     )
@@ -222,20 +250,33 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
                 style.addLayer(
                     SymbolLayer("car-yellow-vehicle", "car-position").withProperties(
                         iconImage(YELLOW_CAR_IMAGE),
-                        iconSize(0.85f),
+                        iconSize(0.95f),
                         iconAnchor(Property.ICON_ANCHOR_CENTER),
                         iconAllowOverlap(true),
                         iconIgnorePlacement(true),
-                        iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_MAP),
-                        iconPitchAlignment(Property.ICON_PITCH_ALIGNMENT_MAP),
+                        iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_VIEWPORT),
+                        iconPitchAlignment(Property.ICON_PITCH_ALIGNMENT_VIEWPORT),
+                        iconRotate(0f),
                         visibility(Property.NONE)
                     )
                 )
 
                 lastRenderedGeometry = null
+                lastRenderedSpans = null
+                lastTraveledStepBucket = -1
                 renderMosquePins()
                 renderSnapshot(GuidanceState.snapshot)
             }
+        }
+    }
+
+    private fun placeAboveGeometryBelowLabels(style: Style, layer: Layer) {
+        when {
+            style.getLayer("building-3d") != null -> style.addLayerAbove(layer, "building-3d")
+            style.getLayer("building") != null -> style.addLayerAbove(layer, "building")
+            style.getLayer("poi_r20") != null -> style.addLayerBelow(layer, "poi_r20")
+            style.getLayer("highway-name-path") != null -> style.addLayerBelow(layer, "highway-name-path")
+            else -> style.addLayer(layer)
         }
     }
 
@@ -245,7 +286,6 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
     }
 
     override fun onSurfaceDestroyed(surfaceContainer: SurfaceContainer) {
-        // Jangan panggil surfaceContainer.surface?.release() kerana Surface dimiliki oleh host Android Auto
         destroyMapSurface()
     }
 
@@ -306,7 +346,12 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
         val map = carMap ?: return
         val style = map.style ?: return
 
-        val activeGeometry = if (state.active) state.route?.geometry.orEmpty() else emptyList()
+        style.getLayer(CAR_TRAFFIC_LAYER)?.setProperties(
+            visibility(if (state.liveTrafficOverlayOn) Property.VISIBLE else Property.NONE)
+        )
+
+        val activeRoute = if (state.active) state.route else null
+        val activeGeometry = activeRoute?.geometry.orEmpty()
         if (activeGeometry !== lastRenderedGeometry) {
             lastRenderedGeometry = activeGeometry
             val line = if (activeGeometry.size >= 2) {
@@ -317,6 +362,30 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
             style.getSourceAs<GeoJsonSource>("car-route")?.setGeoJson(
                 line?.let(FeatureCollection::fromFeature) ?: FeatureCollection.fromFeatures(emptyArray())
             )
+            val isPrayerRoute = activeRoute?.isPrayerStopRoute == true
+            style.getLayerAs<LineLayer>("car-route-casing")?.setProperties(
+                lineColor(if (isPrayerRoute) "#064E3B" else "#0D47A1")
+            )
+            style.getLayerAs<LineLayer>("car-route-line")?.setProperties(
+                lineColor(if (isPrayerRoute) "#10B981" else "#42A5F5")
+            )
+        }
+
+        val spans = activeRoute?.trafficSpans.orEmpty()
+        val bucket = (state.traveledFraction * 100f).toInt()
+        if (spans !== lastRenderedSpans || bucket != lastTraveledStepBucket || activeGeometry.isEmpty()) {
+            lastRenderedSpans = spans
+            lastTraveledStepBucket = bucket
+            val trafficFc = if (state.liveTrafficOverlayOn && activeGeometry.size >= 2 && spans.isNotEmpty()) {
+                GoogleLiveTrafficRepository.buildCongestionFeatureCollection(
+                    geometry = activeGeometry,
+                    spans = spans,
+                    traveledFraction = state.traveledFraction,
+                )
+            } else {
+                FeatureCollection.fromFeatures(emptyArray())
+            }
+            style.getSourceAs<GeoJsonSource>("car-route-traffic-src")?.setGeoJson(trafficFc)
         }
 
         val pos = (if (state.active) state.currentLocation else null) ?: resolveLiveOrFallbackLocation()
@@ -329,9 +398,26 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
                 visibility(if (state.active) Property.NONE else Property.VISIBLE)
             )
             style.getLayerAs<SymbolLayer>("car-yellow-vehicle")?.setProperties(
-                visibility(if (state.active) Property.VISIBLE else Property.NONE),
-                iconRotate(heading.toFloat())
+                visibility(if (state.active) Property.VISIBLE else Property.NONE)
             )
+            if (state.active) {
+                val camBearing = if (isPanMode) map.cameraPosition.bearing.toFloat() else heading.toFloat()
+                val relHeading = ((heading.toFloat() - camBearing) % 360f + 360f) % 360f
+                val meshKey = YellowCar3DPuck.quantizeAngleKey(relHeading, 56f, state.carRollDegrees, state.isBraking)
+                if (meshKey != lastCarMeshKey) {
+                    lastCarMeshKey = meshKey
+                    style.addImage(
+                        YELLOW_CAR_IMAGE,
+                        YellowCar3DPuck.renderBitmap(
+                            sizePx = 152,
+                            relativeHeadingDeg = relHeading,
+                            tiltDeg = 56f,
+                            rollDeg = state.carRollDegrees,
+                            braking = state.isBraking,
+                        )
+                    )
+                }
+            }
             if (!isPanMode && previewMosques.isEmpty()) {
                 val cameraPos = CameraPosition.Builder()
                     .target(LatLng(pos.latitude, pos.longitude))
@@ -380,6 +466,8 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
 
     private fun destroyMapSurface() {
         lastRenderedGeometry = null
+        lastRenderedSpans = null
+        lastTraveledStepBucket = -1
         mapView?.onPause()
         mapView?.onStop()
         mapView?.onDestroy()
@@ -389,5 +477,10 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
         presentation = null
         virtualDisplay?.release()
         virtualDisplay = null
+    }
+
+    private companion object {
+        const val CAR_TRAFFIC_SRC = "car-google-traffic-src"
+        const val CAR_TRAFFIC_LAYER = "car-google-traffic-layer"
     }
 }

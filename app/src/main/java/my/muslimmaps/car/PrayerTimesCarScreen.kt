@@ -71,7 +71,7 @@ internal class PrayerTimesCarScreen(
 
     override fun onGetTemplate(): Template {
         val currentSummary = summary
-        val title = currentSummary?.let { "Waktu Solat · ${it.zone.code}" } ?: "Waktu Solat JAKIM"
+        val title = currentSummary?.let { "Waktu Solat | ${it.zone.code}" } ?: "Waktu Solat JAKIM"
 
         val actionStrip = ActionStrip.Builder()
             .addAction(
@@ -110,18 +110,18 @@ internal class PrayerTimesCarScreen(
                 val countdown = if (isNext && currentSummary.minutesUntilUpcoming != null) {
                     val m = currentSummary.minutesUntilUpcoming
                     val dur = if (m >= 60) "${m / 60}j ${m % 60}m" else "${m} min"
-                    "  ◀ Seterusnya (dalam $dur)"
+                    "  - Seterusnya (dalam $dur)"
                 } else ""
 
                 val zoneSubtitle = if (isNext) {
-                    "${currentSummary.zone.name} · Hijri ${day.hijriDate}"
+                    "${currentSummary.zone.name} | Hijri ${day.hijriDate}"
                 } else {
                     currentSummary.zone.name
                 }
 
                 itemList.addItem(
                     Row.Builder()
-                        .setTitle("$name — $timeLabel$countdown")
+                        .setTitle("$name - $timeLabel$countdown")
                         .addText(zoneSubtitle)
                         .build()
                 )

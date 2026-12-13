@@ -5,12 +5,12 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RectF
 import androidx.car.app.model.CarIcon
 import androidx.car.app.navigation.model.Maneuver
 import androidx.core.graphics.drawable.IconCompat
 import java.util.concurrent.ConcurrentHashMap
 
-/** Pre-rendered & cached CarIcons to avoid per-second Bitmap allocations on Android Auto. */
 internal object CarIconFactory {
     private val maneuverCache = ConcurrentHashMap<Int, CarIcon>()
     private val symbolCache = ConcurrentHashMap<String, CarIcon>()
@@ -19,6 +19,8 @@ internal object CarIconFactory {
     val voiceMutedIcon: CarIcon by lazy { buildVoiceIcon(muted = true) }
     val mosqueIcon: CarIcon by lazy { buildMosqueIcon() }
     val prayerClockIcon: CarIcon by lazy { buildPrayerClockIcon() }
+    val trafficOnIcon: CarIcon by lazy { buildTrafficLightsIcon(active = true) }
+    val trafficOffIcon: CarIcon by lazy { buildTrafficLightsIcon(active = false) }
 
     fun symbolIcon(symbol: String): CarIcon = symbolCache.getOrPut(symbol) {
         val size = 64
@@ -118,7 +120,6 @@ internal object CarIconFactory {
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
         }
-        // Kubah + menara masjid ringkas dan jelas di skrin kereta
         canvas.drawArc(12f, 20f, 44f, 50f, 180f, 180f, false, paint)
         canvas.drawRect(12f, 35f, 44f, 52f, paint)
         canvas.drawLine(28f, 12f, 28f, 20f, paint)
@@ -141,6 +142,29 @@ internal object CarIconFactory {
         canvas.drawCircle(32f, 32f, 21f, paint)
         canvas.drawLine(32f, 32f, 32f, 19f, paint)
         canvas.drawLine(32f, 32f, 42f, 37f, paint)
+        return CarIcon.Builder(IconCompat.createWithBitmap(bmp)).build()
+    }
+
+    private fun buildTrafficLightsIcon(active: Boolean): CarIcon {
+        val size = 64
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val housingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (active) Color.WHITE else Color.rgb(158, 158, 158)
+            style = Paint.Style.STROKE
+            strokeWidth = 4.5f
+        }
+        canvas.drawRoundRect(RectF(20f, 8f, 44f, 56f), 10f, 10f, housingPaint)
+        val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        dotPaint.color = if (active) Color.rgb(229, 57, 53) else Color.rgb(120, 120, 120)
+        canvas.drawCircle(32f, 19f, 5.2f, dotPaint)
+        dotPaint.color = if (active) Color.rgb(255, 179, 0) else Color.rgb(120, 120, 120)
+        canvas.drawCircle(32f, 32f, 5.2f, dotPaint)
+        dotPaint.color = if (active) Color.rgb(67, 160, 71) else Color.rgb(120, 120, 120)
+        canvas.drawCircle(32f, 45f, 5.2f, dotPaint)
+        if (!active) {
+            canvas.drawLine(14f, 50f, 50f, 14f, housingPaint)
+        }
         return CarIcon.Builder(IconCompat.createWithBitmap(bmp)).build()
     }
 }

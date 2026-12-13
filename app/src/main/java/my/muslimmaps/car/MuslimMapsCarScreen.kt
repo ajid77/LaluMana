@@ -3,6 +3,7 @@ package my.muslimmaps.car
 import android.content.Intent
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.car.app.CarContext
 import androidx.car.app.CarToast
 import androidx.car.app.Screen
@@ -14,26 +15,31 @@ import androidx.car.app.model.DateTimeWithZone
 import androidx.car.app.model.Distance
 import androidx.car.app.navigation.NavigationManager
 import androidx.car.app.navigation.NavigationManagerCallback
+import androidx.car.app.navigation.model.Destination
 import androidx.car.app.navigation.model.Maneuver
 import androidx.car.app.navigation.model.NavigationTemplate
 import androidx.car.app.navigation.model.RoutingInfo
 import androidx.car.app.navigation.model.Step
 import androidx.car.app.navigation.model.TravelEstimate
+import androidx.car.app.navigation.model.Trip
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import my.muslimmaps.navigation.GuidanceSnapshot
 import my.muslimmaps.navigation.GuidanceState
+import my.muslimmaps.navigation.LiveTrafficGrade
 import my.muslimmaps.navigation.NavigationTrackingService
+import my.muslimmaps.navigation.RoutePoint
+import my.muslimmaps.traffic.GoogleLiveTrafficRepository
 import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 
-/**
- * Skrin navigasi utama Android Auto untuk LaluMana.
- * Mematuhi kekangan ActionsConstraints.ACTIONS_CONSTRAINTS_NAVIGATION (maks 4 butang, maks 1 tajuk teks).
- */
 internal class MuslimMapsCarScreen(carContext: CarContext) : Screen(carContext) {
     private val mapRenderer = CarMapRenderer(carContext)
     private var navReported = false
+    private var lastTripKey = ""
+    private var lastTripUpdateMs = 0L
+    private var lastToastedJamId = 0L
+    private var lastToastedRerouteId = 0L
     private var snapshot = GuidanceState.snapshot
     private val mainHandler = Handler(Looper.getMainLooper())
     private val navManager by lazy { carContext.getCarService(NavigationManager::class.java) }
@@ -44,9 +50,23 @@ internal class MuslimMapsCarScreen(carContext: CarContext) : Screen(carContext) 
             if (update.active && !navReported) {
                 navManager.navigationStarted()
                 navReported = true
+                lastTripKey = ""
             } else if (!update.active && navReported) {
                 navManager.navigationEnded()
                 navReported = false
+                lastTripKey = ""
+            }
+            update.highSpeedJamAlert?.let { jam ->
+                if (jam.id != lastToastedJamId) {
+                    lastToastedJamId = jam.id
+                    CarToast.makeText(carContext, "(!) AMARAN: KESESAKAN TERUK ${jam.distanceAheadMeters}m DI HADAPAN!", CarToast.LENGTH_LONG).show()
+                }
+            }
+            update.mandatoryRerouteNotice?.let { notice ->
+                if (notice.id != lastToastedRerouteId) {
+                    lastToastedRerouteId = notice.id
+                    CarToast.makeText(carContext, notice.reasonTitle, CarToast.LENGTH_LONG).show()
+                }
             }
             mapRenderer.renderSnapshot(update)
             invalidate()
@@ -93,11 +113,11 @@ internal class MuslimMapsCarScreen(carContext: CarContext) : Screen(carContext) 
         })
     }
 
+    fun resolveCurrentCarOrigin(): RoutePoint? = mapRenderer.resolveLiveOrFallbackLocation()
+
     override fun onGetTemplate(): NavigationTemplate {
-        // NavigationTemplate membenarkan maksimum 4 tindakan dan HANYA 1 tindakan bertajuk teks (custom title).
         val actionStripBuilder = ActionStrip.Builder()
         if (!snapshot.active) {
-            // Mod memandu bebas: "Masjid" (1 teks), Waktu Solat (ikon), Suara (ikon)
             actionStripBuilder.addAction(
                 Action.Builder()
                     .setTitle("Masjid")
@@ -114,9 +134,9 @@ internal class MuslimMapsCarScreen(carContext: CarContext) : Screen(carContext) 
                     }
                     .build()
             )
+            actionStripBuilder.addAction(buildTrafficToggleAction())
             actionStripBuilder.addAction(buildVoiceToggleAction())
         } else {
-            // Mod navigasi aktif: Masjid (ikon), Waktu Solat (ikon), Suara (ikon), "Tamat" (1 teks merah)
             actionStripBuilder.addAction(
                 Action.Builder()
                     .setIcon(CarIconFactory.mosqueIcon)
@@ -157,7 +177,7 @@ internal class MuslimMapsCarScreen(carContext: CarContext) : Screen(carContext) 
                 )
                 .addAction(
                     Action.Builder()
-                        .setIcon(CarIconFactory.symbolIcon("−"))
+                        .setIcon(CarIconFactory.symbolIcon("-"))
                         .setOnClickListener { mapRenderer.adjustZoom(-1.0) }
                         .build()
                 )
@@ -165,7 +185,7 @@ internal class MuslimMapsCarScreen(carContext: CarContext) : Screen(carContext) 
                     if (mapRenderer.isPanMode) {
                         addAction(
                             Action.Builder()
-                                .setIcon(CarIconFactory.symbolIcon("◎"))
+                                .setIcon(CarIconFactory.symbolIcon("O"))
                                 .setOnClickListener {
                                     mapRenderer.isPanMode = false
                                     mapRenderer.renderSnapshot(snapshot)
@@ -173,6 +193,8 @@ internal class MuslimMapsCarScreen(carContext: CarContext) : Screen(carContext) 
                                 }
                                 .build()
                         )
+                    } else if (snapshot.active) {
+                        addAction(buildTrafficToggleAction())
                     }
                 }
                 .build()
@@ -190,6 +212,7 @@ internal class MuslimMapsCarScreen(carContext: CarContext) : Screen(carContext) 
             val i = snapshot.stepIndex.coerceIn(route.steps.indices)
             val current = route.steps[i]
             val maneuverType = carManeuver(current.maneuver)
+            val stepDistance = formatCarDistance(snapshot.distanceToNextMeters.toDouble())
 
             val step = Step.Builder()
                 .setCue(current.instruction.ifBlank { "Continue straight" })
@@ -204,7 +227,7 @@ internal class MuslimMapsCarScreen(carContext: CarContext) : Screen(carContext) 
                 .build()
 
             val info = RoutingInfo.Builder()
-                .setCurrentStep(step, formatCarDistance(snapshot.distanceToNextMeters.toDouble()))
+                .setCurrentStep(step, stepDistance)
 
             route.steps.getOrNull(i + 1)?.let { next ->
                 val nextType = carManeuver(next.maneuver)
@@ -229,27 +252,74 @@ internal class MuslimMapsCarScreen(carContext: CarContext) : Screen(carContext) 
             val remSeconds = if (snapshot.remainingDurationSeconds > 0L) {
                 snapshot.remainingDurationSeconds
             } else {
-                route.durationSeconds.toLong()
+                route.effectiveDurationSeconds.toLong()
             }
 
             if (remMeters > 0.0) {
-                val etaMillis = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(remSeconds.coerceAtLeast(0L))
+                val grade = snapshot.liveTrafficGrade ?: route.trafficGrade
+                val timeColor = when (grade) {
+                    LiveTrafficGrade.HEAVY -> CarColor.RED
+                    LiveTrafficGrade.MODERATE -> CarColor.YELLOW
+                    else -> CarColor.GREEN
+                }
+                val nowWallMs = System.currentTimeMillis()
+                val etaMillis = nowWallMs + TimeUnit.SECONDS.toMillis(remSeconds.coerceAtLeast(0L))
                 val estimateBuilder = TravelEstimate.Builder(
                     formatCarDistance(remMeters),
                     DateTimeWithZone.create(etaMillis, TimeZone.getDefault())
                 )
                     .setRemainingTimeSeconds(remSeconds.coerceAtLeast(0L))
-                    .setRemainingTimeColor(CarColor.GREEN)
+                    .setRemainingTimeColor(timeColor)
 
-                // setTripText memerlukan Car API Level 5+
                 if (carContext.carAppApiLevel >= 5 && route.destinationName.isNotBlank()) {
                     estimateBuilder.setTripText(CarText.create(route.destinationName))
                 }
-                builder.setDestinationTravelEstimate(estimateBuilder.build())
+                val destEstimate = estimateBuilder.build()
+                builder.setDestinationTravelEstimate(destEstimate)
+
+                val tripKey = "$i|${(snapshot.distanceToNextMeters / 20f).toInt()}|${remSeconds / 30L}"
+                val elapsedMs = SystemClock.elapsedRealtime()
+                if (navReported && tripKey != lastTripKey && elapsedMs - lastTripUpdateMs >= 1_000L) {
+                    lastTripKey = tripKey
+                    lastTripUpdateMs = elapsedMs
+                    runCatching {
+                        val secsToStep = if (remMeters > 1.0) {
+                            (remSeconds.toDouble() * (snapshot.distanceToNextMeters.toDouble() / remMeters)).toLong().coerceAtLeast(0L)
+                        } else 0L
+                        val stepEtaMs = nowWallMs + TimeUnit.SECONDS.toMillis(secsToStep)
+                        val stepEstimate = TravelEstimate.Builder(
+                            stepDistance,
+                            DateTimeWithZone.create(stepEtaMs, TimeZone.getDefault()),
+                        ).setRemainingTimeSeconds(secsToStep).build()
+
+                        val trip = Trip.Builder()
+                            .addStep(step, stepEstimate)
+                            .apply { current.road.takeIf(String::isNotBlank)?.let(::setCurrentRoad) }
+                            .addDestination(
+                                Destination.Builder()
+                                    .setName(route.destinationName.ifBlank { "Destinasi" })
+                                    .build(),
+                                destEstimate,
+                            )
+                            .build()
+                        navManager.updateTrip(trip)
+                    }
+                }
             }
         }
         return builder.build()
     }
+
+    private fun buildTrafficToggleAction(): Action =
+        Action.Builder()
+            .setIcon(if (snapshot.liveTrafficOverlayOn) CarIconFactory.trafficOnIcon else CarIconFactory.trafficOffIcon)
+            .setOnClickListener {
+                val next = !GuidanceState.snapshot.liveTrafficOverlayOn
+                GoogleLiveTrafficRepository.setEnabled(carContext, next)
+                val msg = if (next) "Lapisan Live Traffic diaktifkan" else "Lapisan Live Traffic dimatikan"
+                CarToast.makeText(carContext, msg, CarToast.LENGTH_SHORT).show()
+            }
+            .build()
 
     private fun buildVoiceToggleAction(): Action =
         Action.Builder()

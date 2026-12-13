@@ -1,5 +1,7 @@
 package my.muslimmaps.navigation
 
+import my.muslimmaps.traffic.GoogleLiveTrafficRepository
+
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -89,7 +91,11 @@ class OsrmRoutingRepository(
             }
             plan.copy(routeBadge = badge, summaryRoad = roadSummary)
         }
-        return sorted
+        return if (GuidanceState.snapshot.liveTrafficOverlayOn) {
+            GoogleLiveTrafficRepository.enrichRoutesWithLiveTraffic(start, end, sorted)
+        } else {
+            sorted
+        }
     }
 
     fun routeViaPrayerStop(
@@ -109,7 +115,7 @@ class OsrmRoutingRepository(
         }.getOrNull() ?: return null
 
         val roadSummary = "Via $mosqueName"
-        return rawPlan.copy(
+        val baseStopPlan = rawPlan.copy(
             routeBadge = badgeLabel,
             summaryRoad = roadSummary,
             isPrayerStopRoute = true,
@@ -117,6 +123,11 @@ class OsrmRoutingRepository(
             prayerStopPoint = mosquePoint,
             prayerStopDetail = prayerDetailNote,
         )
+        return if (GuidanceState.snapshot.liveTrafficOverlayOn) {
+            GoogleLiveTrafficRepository.enrichRoutesWithLiveTraffic(start, end, listOf(baseStopPlan)).firstOrNull() ?: baseStopPlan
+        } else {
+            baseStopPlan
+        }
     }
 
     private fun tryPerpendicularAlternative(

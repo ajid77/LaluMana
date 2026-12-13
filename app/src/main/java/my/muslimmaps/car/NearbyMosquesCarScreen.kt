@@ -136,7 +136,7 @@ internal class NearbyMosquesCarScreen(
         val headerTitle = prayerSummary?.let { summary ->
             val name = summary.upcomingName
             val clock = summary.upcomingTime?.toLocalTime()?.toString()
-            if (name != null && clock != null) "Masjid · $name $clock" else "Masjid & Surau Terdekat"
+            if (name != null && clock != null) "Masjid | $name $clock" else "Masjid & Surau Terdekat"
         } ?: "Masjid & Surau Terdekat"
 
         val builder = PlaceListNavigationTemplate.Builder()
@@ -167,10 +167,10 @@ internal class NearbyMosquesCarScreen(
                 // Anggaran masa pemanduan jalan raya (~1.35x jarak garis lurus pada ~42 km/j = 700 m/min)
                 val estDriveMin = ((place.distanceMeters * 1.35) / 700.0).toInt().coerceAtLeast(1)
                 val prayerHint = if (minsLeft != null && nextName != null && minsLeft <= 45L) {
-                    if (estDriveMin < minsLeft) " · Sempat sblm $nextName" else " · Masuk $nextName dlm ${minsLeft}m"
+                    if (estDriveMin < minsLeft) " | Sempat sblm $nextName" else " | Masuk $nextName dlm ${minsLeft}m"
                 } else ""
 
-                val subtitle = SpannableString("  • $label (~$estDriveMin min)$prayerHint").apply {
+                val subtitle = SpannableString("  - $label (~$estDriveMin min)$prayerHint").apply {
                     setSpan(DistanceSpan.create(dist), 0, 1, Spanned.SPAN_INCLUSIVE_INCLUSIVE)
                 }
 

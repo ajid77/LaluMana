@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Looper
+import android.media.AudioAttributes
 import android.speech.tts.TextToSpeech
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -15,6 +16,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -59,13 +61,17 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import my.muslimmaps.car.AndroidAutoCheckResult
+import my.muslimmaps.car.CarAutoReadiness
 import my.muslimmaps.mosque.NearbyPrayerPlace
 import my.muslimmaps.mosque.NearbyPrayerPlacesRepository
 import my.muslimmaps.navigation.DoaKenderaanManager
 import my.muslimmaps.navigation.DoaSettings
 import my.muslimmaps.navigation.DoaTriggerMode
+import my.muslimmaps.navigation.FamousMaleQari
 import my.muslimmaps.navigation.GuidanceSnapshot
 import my.muslimmaps.navigation.GuidanceState
+import my.muslimmaps.navigation.LiveTrafficGrade
 import my.muslimmaps.navigation.MapTrafficPin
 import my.muslimmaps.navigation.NavigationDestination
 import my.muslimmaps.navigation.NavigationTrackingService
@@ -73,7 +79,20 @@ import my.muslimmaps.navigation.OpenMapPanel
 import my.muslimmaps.navigation.OsrmRoutingRepository
 import my.muslimmaps.navigation.RoutePlan
 import my.muslimmaps.navigation.RoutePoint
+import my.muslimmaps.places.QuickTagRepository
+import my.muslimmaps.places.QuickTagSlot
+import my.muslimmaps.places.SavedQuickTag
 import my.muslimmaps.prayer.*
+import my.muslimmaps.ui.ActiveNavBottomTelemetryBar
+import my.muslimmaps.ui.ArrivalConfirmationOverlayCard
+import my.muslimmaps.ui.CleanFramelessYellowTriangleAlert
+import my.muslimmaps.ui.CreditsAttributionFooter
+import my.muslimmaps.ui.QuickDestinationIconBoxOverlay
+import my.muslimmaps.ui.TripSynopsisFullModal
+import my.muslimmaps.report.CommunityHazardRepository
+import my.muslimmaps.report.CommunityRoadReport
+import my.muslimmaps.report.RoadHazardType
+import my.muslimmaps.traffic.GoogleLiveTrafficRepository
 import my.muslimmaps.qibla.QiblaCompassOverlay
 import org.json.JSONArray
 import org.json.JSONObject
@@ -93,19 +112,8 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
-private const val TRAFFIC_PREFS = "community_traffic"
-private const val REPORTS_KEY = "reports_json"
 private val MALAYSIA_ZONE: ZoneId = PrayerScheduleHelper.MALAYSIA_ZONE
 private val reverseAreaCache = ConcurrentHashMap<String, String>()
-
-data class LocalTrafficReport(
-    val id: String,
-    val type: String,
-    val latitude: Double,
-    val longitude: Double,
-    val createdAt: Long,
-    val expiresAt: Long,
-)
 
 private data class PlaceSuggestion(
     val id: String,
@@ -527,6 +535,13 @@ class MainActivity : ComponentActivity() {
         handleGeoIntent(intent)
     }
 
+    override fun onDestroy() {
+        if (isFinishing && !GuidanceState.snapshot.active) {
+            GuidanceState.resetAppSessionTimerOnExit()
+        }
+        super.onDestroy()
+    }
+
     private fun handleGeoIntent(intent: Intent?) {
         val uri = intent?.data ?: return
         if (!uri.scheme.equals("geo", ignoreCase = true)) return
@@ -596,7 +611,7 @@ private fun LaluManaHome(
     var lastResolvedContextPoint by remember { mutableStateOf<Pair<Double, Double>?>(null) }
     var selectedZone by remember { mutableStateOf<JakimZone?>(null) }
     var mosqueList by remember { mutableStateOf<List<NearbyPrayerPlace>>(emptyList()) }
-    var reports by remember { mutableStateOf(readReports(context)) }
+    var reports by remember { mutableStateOf<List<CommunityRoadReport>>(CommunityHazardRepository.readActiveReports(context)) }
     var map by remember { mutableStateOf<MapLibreMap?>(null) }
 
     var destination by remember { mutableStateOf<NavigationDestination?>(null) }
@@ -616,6 +631,9 @@ private fun LaluManaHome(
     }
     var doaSettings by remember { mutableStateOf(DoaKenderaanManager.readSettings(context)) }
     var showDoaSettingsDialog by remember { mutableStateOf(false) }
+    var showAndroidAutoDialog by remember { mutableStateOf(false) }
+    var quickTags by remember { mutableStateOf(QuickTagRepository.readAll(context)) }
+    var editingQuickTag by remember { mutableStateOf<SavedQuickTag?>(null) }
 
     var routeAlternatives by remember { mutableStateOf<List<RoutePlan>>(emptyList()) }
     var selectedRouteIndex by remember { mutableIntStateOf(0) }
@@ -716,7 +734,7 @@ private fun LaluManaHome(
     LaunchedEffect(navigating) {
         while (true) {
             now = ZonedDateTime.now(MALAYSIA_ZONE)
-            delay(if (navigating) 1_000L else 15_000L)
+            delay(1_000L)
         }
     }
 
@@ -749,7 +767,7 @@ private fun LaluManaHome(
         onDispose { GuidanceState.remove(observer) }
     }
 
-    LaunchedEffect(reports) { saveReports(context, reports) }
+    LaunchedEffect(reports) { CommunityHazardRepository.saveReports(context, reports) }
     LaunchedEffect(Unit) {
         while (true) {
             delay(60_000)
@@ -1317,7 +1335,15 @@ private fun LaluManaHome(
         OpenMapPanel(
             modifier = Modifier.fillMaxSize(),
             currentLocation = location,
-            trafficPins = reports.map { MapTrafficPin(it.id, it.latitude, it.longitude) },
+            trafficPins = reports.map {
+                MapTrafficPin(
+                    id = it.id,
+                    latitude = it.latitude,
+                    longitude = it.longitude,
+                    colorHex = it.hazardType.badgeColorHex,
+                    label = it.hazardType.titleMs,
+                )
+            },
             mosquePins = combinedMosquePins,
             selectedDestinationPin = destination,
             routeAlternatives = routeAlternatives,
@@ -1325,6 +1351,10 @@ private fun LaluManaHome(
             navigationActive = navigating,
             navigationLocation = guidanceSnapshot.currentLocation,
             navigationBearing = guidanceSnapshot.bearingDegrees,
+            carRollDegrees = guidanceSnapshot.carRollDegrees,
+            carBraking = guidanceSnapshot.isBraking,
+            liveTrafficEnabled = guidanceSnapshot.liveTrafficOverlayOn,
+            traveledFraction = guidanceSnapshot.traveledFraction,
             onSelectRouteOnMap = { tappedIdx ->
                 if (tappedIdx in routeAlternatives.indices) {
                     selectedRouteIndex = tappedIdx
@@ -1353,7 +1383,33 @@ private fun LaluManaHome(
                     .fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                QiblaCompassOverlay(location = activeCompassLocation)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    QiblaCompassOverlay(location = activeCompassLocation)
+                    QuickDestinationIconBoxOverlay(
+                        tags = quickTags,
+                        onTapTag = { tag ->
+                            if (tag.isConfigured && tag.latitude != null && tag.longitude != null) {
+                                previewDestinationOnMap(
+                                    title = tag.customLabel,
+                                    lat = tag.latitude,
+                                    lon = tag.longitude,
+                                    initialCategory = tag.slot.defaultTitle,
+                                    initialAddress = tag.addressLine,
+                                    fetchMoreDetails = true,
+                                )
+                            } else {
+                                editingQuickTag = tag
+                            }
+                        },
+                        onEditTag = { tag ->
+                            editingQuickTag = tag
+                        },
+                    )
+                }
 
                 // Search Bar di bawah Kompas Qiblat (menyokong wrap teks & butang pilihan carian Masjid berdekatan)
                 Surface(
@@ -1416,7 +1472,7 @@ private fun LaluManaHome(
                                         lineHeight = 16.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         softWrap = true,
-                                        maxLines = 2,
+                                        
                                     )
                                 }
                                 BasicTextField(
@@ -1469,12 +1525,27 @@ private fun LaluManaHome(
                             }
                         }
 
-                        // Satu-satunya pilihan pintasan di search bar: mencari lokasi masjid berdekatan
+                        // Pintasan di search bar: Masjid berdekatan + Suis Lapisan Live Traffic Jam Google Maps
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
+                            FilterChip(
+                                selected = guidanceSnapshot.liveTrafficOverlayOn,
+                                onClick = {
+                                    GoogleLiveTrafficRepository.setEnabled(
+                                        context,
+                                        !guidanceSnapshot.liveTrafficOverlayOn,
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        text = if (guidanceSnapshot.liveTrafficOverlayOn) "Trafik Live: ON" else "Trafik Live: OFF",
+                                        style = MaterialTheme.typography.labelMedium,
+                                    )
+                                },
+                            )
                             FilterChip(
                                 selected = mosqueOnlyFilter,
                                 onClick = {
@@ -1588,7 +1659,7 @@ private fun LaluManaHome(
             val remDurSec = if (guidanceSnapshot.remainingDurationSeconds > 0L) {
                 guidanceSnapshot.remainingDurationSeconds.toDouble()
             } else {
-                activeRoute.durationSeconds
+                activeRoute.effectiveDurationSeconds
             }
             val remDistMeters = if (guidanceSnapshot.remainingDistanceMeters > 0.0) {
                 guidanceSnapshot.remainingDistanceMeters
@@ -1669,18 +1740,21 @@ private fun LaluManaHome(
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold,
                                         color = arrowGreen,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+                                        softWrap = true,
                                     )
                                 }
+                            }
+                            val navEtaColor = when (guidanceSnapshot.liveTrafficGrade ?: activeRoute.trafficGrade) {
+                                LiveTrafficGrade.HEAVY -> Color(0xFFB71C1C)
+                                LiveTrafficGrade.MODERATE -> Color(0xFFB45309)
+                                else -> darkInk.copy(alpha = 0.84f)
                             }
                             Text(
                                 text = "${activeRoute.destinationName} | ${formatDuration(remDurSec)} (${formatDistance(remDistMeters)})",
                                 style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Medium,
-                                color = darkInk.copy(alpha = 0.82f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                                fontWeight = FontWeight.SemiBold,
+                                color = navEtaColor,
+                                softWrap = true,
                             )
                         }
 
@@ -1730,7 +1804,7 @@ private fun LaluManaHome(
                                         modifier = Modifier.size(15.dp),
                                     )
                                     Text(
-                                        text = "Doa Menaiki Kenderaan",
+                                        text = "Doa Kenderaan (${doaSettings.qari.displayName})",
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.Bold,
                                         color = Color(0xFFFDE68A),
@@ -1769,8 +1843,7 @@ private fun LaluManaHome(
                                 text = DoaKenderaanManager.MALAY_MEANING,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color(0xFFD1FAE5),
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
+                                softWrap = true,
                             )
                         }
                     }
@@ -1787,6 +1860,25 @@ private fun LaluManaHome(
                         now = now,
                     )
                 }
+            }
+
+            // Overlay Bawah Navigasi Aktif: ETA Tiba & Jumlah Keseluruhan Tempoh Sesi Aplikasi (reset apabila exit)
+            if (guidanceSnapshot.mandatoryRerouteNotice == null) {
+                ActiveNavBottomTelemetryBar(
+                    now = now,
+                    remainingDurationSeconds = remDurSec.toLong(),
+                    trafficGrade = guidanceSnapshot.liveTrafficGrade ?: activeRoute.trafficGrade,
+                    onTriggerArrivalCheck = {
+                        context.startService(
+                            Intent(context, NavigationTrackingService::class.java)
+                                .setAction(NavigationTrackingService.ACTION_FORCE_ARRIVAL_PROMPT)
+                        )
+                    },
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .navigationBarsPadding()
+                        .padding(start = 12.dp, end = 82.dp, bottom = 18.dp),
+                )
             }
 
             // Simbol bulat "X" di posisi bawah kanan untuk menamatkan navigasi
@@ -1881,36 +1973,37 @@ private fun LaluManaHome(
                         ) {
                             OutlinedButton(
                                 onClick = { returnToMainMenu() },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                modifier = Modifier.height(34.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                             ) {
                                 Icon(
                                     imageVector = AppVectorIcons.backArrow,
                                     contentDescription = null,
-                                    modifier = Modifier.size(15.dp),
+                                    modifier = Modifier.size(14.dp),
                                 )
                                 Spacer(Modifier.width(4.dp))
-                                Text("Menu Utama", style = MaterialTheme.typography.labelMedium)
+                                Text("Menu", style = MaterialTheme.typography.labelMedium, softWrap = true)
                             }
 
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
                                 OutlinedButton(
                                     onClick = { showDoaSettingsDialog = true },
-                                    contentPadding = PaddingValues(horizontal = 9.dp, vertical = 4.dp),
-                                    modifier = Modifier.height(34.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                 ) {
                                     Icon(
                                         imageVector = AppVectorIcons.moonStar,
                                         contentDescription = null,
                                         tint = Color(0xFF065F46),
-                                        modifier = Modifier.size(14.dp),
+                                        modifier = Modifier.size(13.dp),
                                     )
                                     Spacer(Modifier.width(4.dp))
-                                    Text(doaSettings.shortBadge(), style = MaterialTheme.typography.labelSmall)
+                                    Text(doaSettings.shortBadge(), style = MaterialTheme.typography.labelSmall, softWrap = true)
                                 }
 
                                 if (hasRoutes) {
-                                    TextButton(
+                                    FilledTonalButton(
                                         onClick = {
                                             routeAlternatives = emptyList()
                                             baseDirectRoutes = emptyList()
@@ -1919,10 +2012,9 @@ private fun LaluManaHome(
                                             route = null
                                             focusMapOnPin(activeTarget.latitude, activeTarget.longitude)
                                         },
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                        modifier = Modifier.height(34.dp),
+                                        contentPadding = PaddingValues(horizontal = 9.dp, vertical = 4.dp),
                                     ) {
-                                        Text("Pin", style = MaterialTheme.typography.labelMedium)
+                                        Text("Lihat Pin", style = MaterialTheme.typography.labelSmall, softWrap = true)
                                     }
                                 } else if (lastSearchResults.size > 1) {
                                     FilledTonalButton(
@@ -2015,7 +2107,7 @@ private fun LaluManaHome(
                                         Text(text = "Telefon: $tel", style = MaterialTheme.typography.bodySmall, softWrap = true)
                                     }
                                     info?.website?.takeIf { it.isNotBlank() }?.let { site ->
-                                        Text(text = "Web: $site", style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(text = "Web: $site", style = MaterialTheme.typography.bodySmall, softWrap = true)
                                     }
                                     info?.descriptionNote?.takeIf { it.isNotBlank() }?.let { desc ->
                                         Text(text = desc, style = MaterialTheme.typography.bodySmall, softWrap = true)
@@ -2037,8 +2129,7 @@ private fun LaluManaHome(
                                     text = "Pilihan Laluan ke ${info?.title ?: activeTarget.name}",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                    softWrap = true,
                                 )
                             }
                         }
@@ -2119,8 +2210,8 @@ private fun LaluManaHome(
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                             ) {
                                                 listOf(
-                                                    MusafirPrayerMode.JAMAK_TAKDIM to "Jamak Takdim",
-                                                    MusafirPrayerMode.JAMAK_TAKHIR to "Jamak Takhir",
+                                                    MusafirPrayerMode.JAMAK_TAKDIM to "Takdim",
+                                                    MusafirPrayerMode.JAMAK_TAKHIR to "Takhir",
                                                     MusafirPrayerMode.SOLAT_BIASA to "Ikut Waktu",
                                                 ).forEach { (modeItem, shortLabel) ->
                                                     val isChosen = musafirMode == modeItem
@@ -2136,14 +2227,14 @@ private fun LaluManaHome(
                                                     ) {
                                                         Box(
                                                             contentAlignment = Alignment.Center,
-                                                            modifier = Modifier.padding(vertical = 6.dp, horizontal = 4.dp),
+                                                            modifier = Modifier.padding(vertical = 7.dp, horizontal = 4.dp),
                                                         ) {
                                                             Text(
                                                                 text = shortLabel,
                                                                 style = MaterialTheme.typography.labelSmall,
                                                                 fontWeight = FontWeight.Bold,
                                                                 color = if (isChosen) Color.White else Color(0xFF065F46),
-                                                                maxLines = 1,
+                                                                softWrap = true,
                                                             )
                                                         }
                                                     }
@@ -2161,14 +2252,14 @@ private fun LaluManaHome(
                                 }
                             }
 
-                            // Senarai Kad Perbandingan Pelbagai Laluan (ketik untuk pratonton di peta, kemudian tekan Mula Navigasi)
-                            val fastestSec = routeAlternatives.minOfOrNull { it.durationSeconds } ?: 0.0
+                            // Senarai Kad Perbandingan Pelbagai Laluan (termasuk ETA Trafik Langsung Google Maps)
+                            val fastestSec = routeAlternatives.minOfOrNull { it.effectiveDurationSeconds } ?: 0.0
                             val safeSelectedIdx = selectedRouteIndex.coerceIn(routeAlternatives.indices)
 
                             routeAlternatives.forEachIndexed { index, option ->
                                 val isSelected = safeSelectedIdx == index
                                 val isPrayerCard = option.isPrayerStopRoute
-                                val deltaMins = ((option.durationSeconds - fastestSec) / 60.0).toInt()
+                                val deltaMins = ((option.effectiveDurationSeconds - fastestSec) / 60.0).toInt()
                                 val deltaLabel = when {
                                     deltaMins <= 0 -> "Terpantas"
                                     else -> "+$deltaMins min"
@@ -2228,8 +2319,7 @@ private fun LaluManaHome(
                                                         text = "| ${option.summaryRoad}",
                                                         style = MaterialTheme.typography.bodySmall,
                                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
+                                                        softWrap = true,
                                                     )
                                                 }
                                             }
@@ -2248,10 +2338,25 @@ private fun LaluManaHome(
                                             }
                                         }
 
+                                        val trafficNote = option.trafficDelaySeconds?.let { delayS ->
+                                            val delayM = (delayS / 60.0).toInt()
+                                            when {
+                                                option.trafficGrade == LiveTrafficGrade.HEAVY && delayM >= 2 -> " | Sesak (+$delayM min)"
+                                                option.trafficGrade == LiveTrafficGrade.MODERATE && delayM >= 2 -> " | Trafik sederhana (+$delayM min)"
+                                                option.durationInTrafficSeconds != null -> " | Trafik lancar"
+                                                else -> ""
+                                            }
+                                        }.orEmpty()
+                                        val durColor = when (option.trafficGrade) {
+                                            LiveTrafficGrade.HEAVY -> Color(0xFFC62828)
+                                            LiveTrafficGrade.MODERATE -> Color(0xFFB45309)
+                                            else -> MaterialTheme.colorScheme.onSurface
+                                        }
                                         Text(
-                                            text = "${formatDuration(option.durationSeconds)} | ${formatDistance(option.distanceMeters)} | ${option.steps.size} belokan",
+                                            text = "${formatDuration(option.effectiveDurationSeconds)} | ${formatDistance(option.distanceMeters)}$trafficNote",
                                             style = MaterialTheme.typography.bodySmall,
                                             fontWeight = FontWeight.SemiBold,
+                                            color = durColor,
                                         )
 
                                         option.prayerStopDetail?.takeIf { it.isNotBlank() }?.let { pNote ->
@@ -2275,7 +2380,7 @@ private fun LaluManaHome(
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text(
-                                    text = "Mula Navigasi (${chosenPlan.routeBadge} - ${formatDuration(chosenPlan.durationSeconds)})",
+                                    text = "Mula Navigasi (${chosenPlan.routeBadge} - ${formatDuration(chosenPlan.effectiveDurationSeconds)})",
                                     fontWeight = FontWeight.Bold,
                                 )
                             }
@@ -2320,59 +2425,18 @@ private fun LaluManaHome(
                                 )
                             }
 
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            OutlinedButton(
+                                onClick = { showDoaSettingsDialog = true },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                             ) {
-                                OutlinedButton(
-                                    onClick = { showDoaSettingsDialog = true },
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = AppVectorIcons.moonStar,
-                                        contentDescription = "Tetapan Doa Kenderaan",
-                                        tint = Color(0xFF065F46),
-                                        modifier = Modifier.size(15.dp),
-                                    )
-                                    Spacer(Modifier.width(5.dp))
-                                    Text(doaSettings.shortBadge(), style = MaterialTheme.typography.labelMedium)
-                                }
-
-                                Box {
-                                    Button(
-                                        onClick = { reportMenu = true },
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = AppVectorIcons.reportFlag,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(15.dp),
-                                        )
-                                        Spacer(Modifier.width(5.dp))
-                                        Text("Report", style = MaterialTheme.typography.labelLarge)
-                                    }
-                                    DropdownMenu(expanded = reportMenu, onDismissRequest = { reportMenu = false }) {
-                                        listOf("Traffic jam", "Crash", "Flood", "Road hazard", "Road closure").forEach { type ->
-                                            DropdownMenuItem(
-                                                text = { Text(type) },
-                                                onClick = {
-                                                    val point = droppedReportPoint ?: location?.let { it.latitude to it.longitude }
-                                                    if (point != null) {
-                                                        val ttl = if (type == "Traffic jam") 30 * 60_000L else 4 * 60 * 60_000L
-                                                        val nowMs = System.currentTimeMillis()
-                                                        reports = reports.filter { it.expiresAt > nowMs } +
-                                                            LocalTrafficReport(UUID.randomUUID().toString(), type, point.first, point.second, nowMs, nowMs + ttl)
-                                                        droppedReportPoint = null
-                                                        message = "$type reported"
-                                                    } else {
-                                                        message = "Menunggu GPS atau tekan lama pada peta"
-                                                    }
-                                                    reportMenu = false
-                                                },
-                                            )
-                                        }
-                                    }
-                                }
+                                Icon(
+                                    imageVector = AppVectorIcons.moonStar,
+                                    contentDescription = "Tetapan Doa Kenderaan",
+                                    tint = Color(0xFF065F46),
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text(doaSettings.shortBadge(), style = MaterialTheme.typography.labelMedium)
                             }
                         }
 
@@ -2402,14 +2466,384 @@ private fun LaluManaHome(
                             )
                         }
 
+                        CreditsAttributionFooter()
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "LaluMana? v1.0.0 | OSM + Trafik Live",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.82f),
+                                softWrap = true,
+                            )
+                            TextButton(
+                                onClick = { showAndroidAutoDialog = true },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = "Status Android Auto",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    softWrap = true,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // [OVERLAY 1] IKON SEGI TIGA KUNING ALERT TANPA BULATAN LUAR (HANYA MUNCUL KETIKA NAVIGASI TELAH BERMULA SAHAJA)
+        if (navigating) {
+            val navAlertBottomOffset = if (guidanceSnapshot.mandatoryRerouteNotice != null) 380.dp else 88.dp
+            CleanFramelessYellowTriangleAlert(
+                onClick = { reportMenu = true },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .navigationBarsPadding()
+                    .padding(end = 18.dp, bottom = navAlertBottomOffset),
+            )
+        }
+
+        // [OVERLAY 2] DIALOG PELAPORAN PENGGUNA JALANAN (8 Kategori Tersusun Ikut Keutamaan + Ikon Khas)
+        if (reportMenu) {
+            AlertDialog(
+                onDismissRequest = { reportMenu = false },
+                title = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Canvas(modifier = Modifier.size(22.dp)) {
+                            val w = size.width
+                            val h = size.height
+                            val tri = Path().apply {
+                                moveTo(w / 2f, h * 0.10f)
+                                lineTo(w * 0.92f, h * 0.88f)
+                                lineTo(w * 0.08f, h * 0.88f)
+                                close()
+                            }
+                            drawPath(tri, color = Color(0xFFFFD600))
+                            drawPath(tri, color = Color(0xFF111827), style = Stroke(width = 2.dp.toPx(), join = StrokeJoin.Round))
+                            drawLine(Color(0xFF111827), Offset(w / 2f, h * 0.36f), Offset(w / 2f, h * 0.62f), strokeWidth = 2.2.dp.toPx(), cap = StrokeCap.Round)
+                            drawCircle(Color(0xFF111827), radius = 1.4.dp.toPx(), center = Offset(w / 2f, h * 0.75f))
+                        }
                         Text(
-                            text = "Peta OpenStreetMap | Jubin OpenFreeMap",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                            text = "Lapor Insiden Jalanan",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                },
+                text = {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "Disusun mengikut keutamaan keselamatan untuk semua pemandu LaluMana?:",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        RoadHazardType.orderedByPriority.forEach { hazard ->
+                            val badgeCol = Color(android.graphics.Color.parseColor(hazard.badgeColorHex))
+                            Surface(
+                                onClick = {
+                                    val pt = guidanceSnapshot.currentLocation?.let { it.latitude to it.longitude }
+                                        ?: droppedReportPoint
+                                        ?: location?.let { it.latitude to it.longitude }
+                                    if (pt != null) {
+                                        reports = CommunityHazardRepository.submitReport(
+                                            context = context,
+                                            hazardType = hazard,
+                                            latitude = pt.first,
+                                            longitude = pt.second,
+                                        )
+                                        droppedReportPoint = null
+                                        message = "Laporan '${hazard.titleMs}' dikongsi kepada pengguna jalanan"
+                                        if (navigating) {
+                                            context.startService(
+                                                Intent(context, NavigationTrackingService::class.java)
+                                                    .setAction(NavigationTrackingService.ACTION_CHECK_HAZARD_REROUTE)
+                                            )
+                                        }
+                                    } else {
+                                        message = "Menunggu isyarat GPS atau tekan lama pada peta dahulu"
+                                    }
+                                    reportMenu = false
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                color = badgeCol.copy(alpha = 0.11f),
+                                border = BorderStroke(1.3.dp, badgeCol.copy(alpha = 0.65f)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    HazardBadgeIcon(hazard = hazard, tintColor = badgeCol)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                text = "${hazard.priorityRank}. ${hazard.titleMs}",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = badgeCol,
+                                            )
+                                            if (hazard.requiresMandatoryReroute) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    color = badgeCol,
+                                                ) {
+                                                    Text(
+                                                        text = "KRITIKAL",
+                                                        fontSize = 9.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = Color.White,
+                                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        Text(
+                                            text = hazard.subtitleMs,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { reportMenu = false }) {
+                        Text("Batal")
+                    }
+                },
+            )
+        }
+
+        // [OVERLAY 3] AMARAN TANDA SERU MERAH BESAR (!) SELAMA 3 SAAT APABILA TRAFFIC JAM BESAR DI HADAPAN SEMASA CRUISING >= 80 KM/J
+        guidanceSnapshot.highSpeedJamAlert?.let { jamAlert ->
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 22.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(28.dp),
+                    color = Color(0xFFD50000).copy(alpha = 0.95f),
+                    border = BorderStroke(3.dp, Color.White),
+                    shadowElevation = 18.dp,
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 26.dp, vertical = 20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(46.dp),
+                            color = Color.White,
+                            modifier = Modifier.size(92.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = "!",
+                                    fontSize = 68.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color(0xFFD50000),
+                                )
+                            }
+                        }
+                        Text(
+                            text = "AWAS! TRAFFIC JAM BESAR DI HADAPAN",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White,
+                        )
+                        Text(
+                            text = "${jamAlert.distanceAheadMeters} m di hadapan | Kelajuan ${jamAlert.currentSpeedKmh} km/j",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFFFFF59D),
+                        )
+                        Text(
+                            text = "Sila perlahankan kenderaan anda sekarang",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White,
                         )
                     }
                 }
             }
+        }
+
+        // [OVERLAY 4] NOTIFIKASI RE-ROUTE WAJIB (cth: Jalan Tutup / Tanah Runtuh / Banjir) + PILIHAN LALUAN ALTERNATIF SEPERTI MENU MULA
+        if (navigating) {
+            guidanceSnapshot.mandatoryRerouteNotice?.let { notice ->
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .heightIn(max = 370.dp),
+                    shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                    tonalElevation = 10.dp,
+                    shadowElevation = 14.dp,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .verticalScroll(rememberScrollState())
+                            .navigationBarsPadding()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = notice.reasonTitle,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color(0xFFB71C1C),
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = { GuidanceState.dismissRerouteNotice() }) {
+                                Text("Kekal Laluan Ini")
+                            }
+                        }
+                        Text(
+                            text = notice.reasonDetail,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+
+                        val fastestAltSec = notice.alternativeRoutes.minOfOrNull { it.effectiveDurationSeconds } ?: 0.0
+                        notice.alternativeRoutes.forEachIndexed { idx, altPlan ->
+                            val isApplied = idx == notice.appliedRouteIndex
+                            val deltaMins = ((altPlan.effectiveDurationSeconds - fastestAltSec) / 60.0).toInt()
+                            val deltaBadge = if (deltaMins <= 0) "Terpantas" else "+$deltaMins min"
+                            Card(
+                                onClick = {
+                                    routeAlternatives = notice.alternativeRoutes
+                                    selectedRouteIndex = idx
+                                    GuidanceState.selectRerouteAlternative(altPlan)
+                                },
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (isApplied) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
+                                    },
+                                ),
+                                border = if (isApplied) BorderStroke(1.8.dp, MaterialTheme.colorScheme.primary) else null,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "${altPlan.routeBadge}${if (altPlan.summaryRoad.isNotBlank()) " | ${altPlan.summaryRoad}" else ""}",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        Text(
+                                            text = "${formatDuration(altPlan.effectiveDurationSeconds)} | ${formatDistance(altPlan.distanceMeters)} ($deltaBadge)",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                    Text(
+                                        text = if (isApplied) "Aktif" else "Pilih Laluan",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // [OVERLAY 5] PENGESAHAN KETIBAAN BERIKON ("Anda telah sampai?")
+        guidanceSnapshot.arrivalConfirmationPrompt?.let { arrivalPrompt ->
+            ArrivalConfirmationOverlayCard(
+                prompt = arrivalPrompt,
+                onConfirmYes = {
+                    GuidanceState.confirmArrivalAndShowSynopsis()
+                    context.stopService(Intent(context, NavigationTrackingService::class.java))
+                },
+                onNotYet = {
+                    context.startService(
+                        Intent(context, NavigationTrackingService::class.java)
+                            .setAction(NavigationTrackingService.ACTION_SNOOZE_ARRIVAL)
+                    )
+                },
+            )
+        }
+
+        // [OVERLAY 6] PAPARAN BESAR SINOPSIS PERJALANAN SELEPAS KLIK "YA"
+        guidanceSnapshot.completedTripSynopsis?.let { tripReport ->
+            TripSynopsisFullModal(
+                synopsis = tripReport,
+                formatDistanceFn = { meters -> formatDistance(meters) },
+                onClose = {
+                    GuidanceState.dismissTripSynopsis()
+                    returnToMainMenu()
+                },
+            )
+        }
+
+        // [OVERLAY 7] DIALOG EDIT ALAMAT LOKASI PANTAS ("Home", "Office", "Tempat Kebiasaan")
+        editingQuickTag?.let { tagToEdit ->
+            QuickTagAddressEditorDialog(
+                initialTag = tagToEdit,
+                currentGpsLocation = location,
+                currentSelectedDestination = destination,
+                currentSelectedAddress = selectedPlaceInfo?.fullAddress.orEmpty(),
+                onDismiss = { editingQuickTag = null },
+                onSave = { slot, customName, addr, lat, lon ->
+                    quickTags = QuickTagRepository.saveTag(
+                        context = context,
+                        slot = slot,
+                        customLabel = customName,
+                        addressLine = addr,
+                        latitude = lat,
+                        longitude = lon,
+                    )
+                    editingQuickTag = null
+                    message = "Lokasi '${customName.ifBlank { slot.defaultTitle }}' telah disimpan"
+                },
+                onClear = { slot ->
+                    quickTags = QuickTagRepository.clearTag(context, slot)
+                    editingQuickTag = null
+                    message = "Lokasi '${slot.defaultTitle}' telah dikosongkan"
+                },
+            )
+        }
+
+        if (showAndroidAutoDialog) {
+            AndroidAutoReadinessDialog(
+                onDismiss = { showAndroidAutoDialog = false },
+            )
         }
 
         // Dialog Tetapan Bacaan Doa Menaiki Kenderaan & Pilihan Lalai Jamak/Qasar
@@ -2432,6 +2866,417 @@ private fun LaluManaHome(
 }
 
 @Composable
+private fun HazardBadgeIcon(
+    hazard: RoadHazardType,
+    tintColor: Color,
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = tintColor,
+        modifier = Modifier.size(38.dp),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Canvas(modifier = Modifier.size(22.dp)) {
+                val w = size.width
+                val h = size.height
+                val st = Stroke(width = 2.1.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                when (hazard) {
+                    RoadHazardType.ROAD_CLOSED -> {
+                        drawCircle(Color.White, radius = w * 0.42f, style = st)
+                        drawLine(
+                            Color.White,
+                            Offset(w * 0.22f, h * 0.5f),
+                            Offset(w * 0.78f, h * 0.5f),
+                            strokeWidth = 2.8.dp.toPx(),
+                            cap = StrokeCap.Round,
+                        )
+                    }
+                    RoadHazardType.LANDSLIDE -> {
+                        val slope = Path().apply {
+                            moveTo(w * 0.10f, h * 0.88f)
+                            lineTo(w * 0.10f, h * 0.18f)
+                            lineTo(w * 0.72f, h * 0.88f)
+                            close()
+                        }
+                        drawPath(slope, Color.White, style = st)
+                        drawCircle(Color.White, radius = 2.2.dp.toPx(), center = Offset(w * 0.68f, h * 0.34f))
+                        drawCircle(Color.White, radius = 2.6.dp.toPx(), center = Offset(w * 0.84f, h * 0.58f))
+                    }
+                    RoadHazardType.FLOOD -> {
+                        for (rowY in listOf(0.35f, 0.58f, 0.80f)) {
+                            val wave = Path().apply {
+                                moveTo(w * 0.10f, h * rowY)
+                                cubicTo(
+                                    w * 0.30f,
+                                    h * (rowY - 0.14f),
+                                    w * 0.45f,
+                                    h * (rowY + 0.14f),
+                                    w * 0.62f,
+                                    h * rowY,
+                                )
+                                cubicTo(
+                                    w * 0.75f,
+                                    h * (rowY - 0.12f),
+                                    w * 0.85f,
+                                    h * (rowY + 0.10f),
+                                    w * 0.92f,
+                                    h * rowY,
+                                )
+                            }
+                            drawPath(wave, Color.White, style = st)
+                        }
+                    }
+                    RoadHazardType.ACCIDENT -> {
+                        drawLine(
+                            Color.White,
+                            Offset(w * 0.20f, h * 0.22f),
+                            Offset(w * 0.80f, h * 0.78f),
+                            strokeWidth = 2.5.dp.toPx(),
+                            cap = StrokeCap.Round,
+                        )
+                        drawLine(
+                            Color.White,
+                            Offset(w * 0.80f, h * 0.22f),
+                            Offset(w * 0.20f, h * 0.78f),
+                            strokeWidth = 2.5.dp.toPx(),
+                            cap = StrokeCap.Round,
+                        )
+                        drawCircle(Color.White, radius = w * 0.42f, style = st)
+                    }
+                    RoadHazardType.POLICE_SPEED_TRAP -> {
+                        val shield = Path().apply {
+                            moveTo(w * 0.50f, h * 0.10f)
+                            lineTo(w * 0.86f, h * 0.25f)
+                            lineTo(w * 0.80f, h * 0.62f)
+                            lineTo(w * 0.50f, h * 0.90f)
+                            lineTo(w * 0.20f, h * 0.62f)
+                            lineTo(w * 0.14f, h * 0.25f)
+                            close()
+                        }
+                        drawPath(shield, Color.White, style = st)
+                        drawCircle(Color.White, radius = 2.5.dp.toPx(), center = Offset(w * 0.50f, h * 0.48f))
+                    }
+                    RoadHazardType.OBJECT_ON_ROAD -> {
+                        val box = Path().apply {
+                            moveTo(w * 0.50f, h * 0.15f)
+                            lineTo(w * 0.86f, h * 0.35f)
+                            lineTo(w * 0.86f, h * 0.72f)
+                            lineTo(w * 0.50f, h * 0.90f)
+                            lineTo(w * 0.14f, h * 0.72f)
+                            lineTo(w * 0.14f, h * 0.35f)
+                            close()
+                        }
+                        drawPath(box, Color.White, style = st)
+                    }
+                    RoadHazardType.DEAD_ANIMAL -> {
+                        drawCircle(Color.White, radius = 3.8.dp.toPx(), center = Offset(w * 0.50f, h * 0.62f))
+                        for (cxOff in listOf(0.24f, 0.41f, 0.59f, 0.76f)) {
+                            drawCircle(Color.White, radius = 1.8.dp.toPx(), center = Offset(w * cxOff, h * 0.34f))
+                        }
+                    }
+                    RoadHazardType.GHOST -> {
+                        val ghost = Path().apply {
+                            moveTo(w * 0.20f, h * 0.86f)
+                            lineTo(w * 0.20f, h * 0.44f)
+                            cubicTo(w * 0.20f, h * 0.14f, w * 0.80f, h * 0.14f, w * 0.80f, h * 0.44f)
+                            lineTo(w * 0.80f, h * 0.86f)
+                            lineTo(w * 0.65f, h * 0.74f)
+                            lineTo(w * 0.50f, h * 0.86f)
+                            lineTo(w * 0.35f, h * 0.74f)
+                            close()
+                        }
+                        drawPath(ghost, Color.White, style = st)
+                        drawCircle(Color.White, radius = 1.6.dp.toPx(), center = Offset(w * 0.39f, h * 0.45f))
+                        drawCircle(Color.White, radius = 1.6.dp.toPx(), center = Offset(w * 0.61f, h * 0.45f))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AndroidAutoReadinessDialog(
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val status: AndroidAutoCheckResult = remember { CarAutoReadiness.inspect(context) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "Kesediaan Android Auto (Kaedah Vela)",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (status.isReadyForCar) Color(0xFFECFDF5) else Color(0xFFFFFBEB),
+                    border = BorderStroke(
+                        1.dp,
+                        if (status.isReadyForCar) Color(0xFF10B981) else Color(0xFFF59E0B),
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = if (status.isReadyForCar) {
+                                "Rekod Pemasang: Sedia untuk Android Auto"
+                            } else {
+                                "Rekod Pemasang: Belum didaftarkan sebagai Google Play"
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = if (status.isReadyForCar) Color(0xFF065F46) else Color(0xFFB45309),
+                        )
+                        val gmsStatus = when {
+                            status.playServicesIsSystem -> "Sistem (OK)"
+                            status.playServicesInstalled -> "Sandboxed"
+                            else -> "Tiada"
+                        }
+                        val autoStatus = if (status.androidAutoInstalled) "Dipasang (OK)" else "Tidak ditemui"
+                        val instPkg = status.installingPackage ?: "tiada (sideload)"
+                        val initPkg = status.initiatingPackage ?: "tiada (sideload)"
+                        Text(text = "Google Play Services: $gmsStatus", style = MaterialTheme.typography.bodySmall)
+                        Text(text = "Aplikasi Android Auto: $autoStatus", style = MaterialTheme.typography.bodySmall)
+                        Text(text = "Installing pkg: $instPkg", style = MaterialTheme.typography.bodySmall)
+                        Text(text = "Initiating pkg: $initPkg", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+
+                Text(
+                    text = "Mengikut penemuan Vela Maps, Android Auto menyemak sama ada APK navigasi dipasang oleh 'com.android.vending' (Google Play). Untuk memaparkan LaluMana? di skrin kereta:",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Text(
+                    text = "1. Tekan 'Kongsi APK ke King Installer' di bawah dan pilih King Installer (set installer package: com.android.vending) untuk memasang semula APK ini.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = "2. Buka Tetapan Android Auto -> ketik Version 10 kali -> Developer settings -> aktifkan Unknown sources.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = "3. Force stop aplikasi Android Auto sekali dan sambung semula ke kereta.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                Button(
+                    onClick = { CarAutoReadiness.shareInstalledApkForKingInstaller(context) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Kongsi APK ke King Installer")
+                }
+
+                OutlinedButton(
+                    onClick = { CarAutoReadiness.openAndroidAutoSettings(context) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Buka Tetapan Android Auto")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Tutup")
+            }
+        },
+    )
+}
+
+@Composable
+private fun QuickTagAddressEditorDialog(
+    initialTag: SavedQuickTag,
+    currentGpsLocation: Location?,
+    currentSelectedDestination: NavigationDestination?,
+    currentSelectedAddress: String,
+    onDismiss: () -> Unit,
+    onSave: (QuickTagSlot, String, String, Double, Double) -> Unit,
+    onClear: (QuickTagSlot) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var labelText by remember(initialTag) { mutableStateOf(initialTag.customLabel) }
+    var searchAddressText by remember(initialTag) { mutableStateOf(initialTag.addressLine) }
+    var pickedLat by remember(initialTag) { mutableStateOf(initialTag.latitude) }
+    var pickedLon by remember(initialTag) { mutableStateOf(initialTag.longitude) }
+    var searchResults by remember { mutableStateOf<List<PlaceSuggestion>>(emptyList()) }
+    var isSearching by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "Tetapkan ${initialTag.slot.defaultTitle}",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                softWrap = true,
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = labelText,
+                    onValueChange = { labelText = it },
+                    label = { Text("Nama Paparan Lokasi", softWrap = true) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                OutlinedTextField(
+                    value = searchAddressText,
+                    onValueChange = { next ->
+                        searchAddressText = next
+                        if (next.trim().length >= 3) {
+                            scope.launch {
+                                delay(350)
+                                isSearching = true
+                                searchResults = runCatching {
+                                    withContext(Dispatchers.IO) {
+                                        fetchAutocompleteSuggestions(next.trim(), currentGpsLocation)
+                                    }
+                                }.getOrDefault(emptyList()).take(5)
+                                isSearching = false
+                            }
+                        } else {
+                            searchResults = emptyList()
+                        }
+                    },
+                    label = { Text("Cari atau Edit Alamat Malaysia", softWrap = true) },
+                    placeholder = { Text(initialTag.slot.hintAddress, softWrap = true) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                if (isSearching) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+
+                searchResults.forEach { cand ->
+                    Surface(
+                        onClick = {
+                            searchAddressText = cand.fullAddress ?: cand.subtitle.ifBlank { cand.title }
+                            if (labelText == initialTag.slot.defaultTitle || labelText.isBlank()) {
+                                labelText = cand.title
+                            }
+                            pickedLat = cand.latitude
+                            pickedLon = cand.longitude
+                            searchResults = emptyList()
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Text(cand.title, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, softWrap = true)
+                            if (cand.subtitle.isNotBlank()) {
+                                Text(cand.subtitle, style = MaterialTheme.typography.labelSmall, softWrap = true)
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (currentGpsLocation != null) {
+                        OutlinedButton(
+                            onClick = {
+                                pickedLat = currentGpsLocation.latitude
+                                pickedLon = currentGpsLocation.longitude
+                                if (searchAddressText.isBlank()) {
+                                    searchAddressText = String.format(
+                                        Locale.US,
+                                        "Lokasi GPS Semasa (%.5f, %.5f)",
+                                        currentGpsLocation.latitude,
+                                        currentGpsLocation.longitude,
+                                    )
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Guna GPS Semasa", style = MaterialTheme.typography.labelSmall, softWrap = true)
+                        }
+                    }
+                    if (currentSelectedDestination != null) {
+                        OutlinedButton(
+                            onClick = {
+                                pickedLat = currentSelectedDestination.latitude
+                                pickedLon = currentSelectedDestination.longitude
+                                labelText = currentSelectedDestination.name
+                                searchAddressText = currentSelectedAddress.ifBlank { currentSelectedDestination.name }
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Guna Pin Peta", style = MaterialTheme.typography.labelSmall, softWrap = true)
+                        }
+                    }
+                }
+
+                if (pickedLat != null && pickedLon != null) {
+                    Text(
+                        text = String.format(Locale.US, "Koordinat tersimpan: %.5f, %.5f", pickedLat, pickedLon),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFF059669),
+                        fontWeight = FontWeight.SemiBold,
+                        softWrap = true,
+                    )
+                }
+
+                if (initialTag.isConfigured) {
+                    TextButton(
+                        onClick = { onClear(initialTag.slot) },
+                    ) {
+                        Text("Padam Lokasi Ini", color = Color(0xFFC62828), softWrap = true)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = pickedLat != null && pickedLon != null,
+                onClick = {
+                    val lat = pickedLat ?: return@Button
+                    val lon = pickedLon ?: return@Button
+                    onSave(
+                        initialTag.slot,
+                        labelText.ifBlank { initialTag.slot.defaultTitle },
+                        searchAddressText,
+                        lat,
+                        lon,
+                    )
+                },
+            ) {
+                Text("Simpan Alamat", softWrap = true)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Batal", softWrap = true)
+            }
+        },
+    )
+}
+
+@Composable
 private fun DoaAndMusafirSettingsDialog(
     initialDoa: DoaSettings,
     initialMusafirMode: MusafirPrayerMode,
@@ -2440,9 +3285,17 @@ private fun DoaAndMusafirSettingsDialog(
 ) {
     val context = LocalContext.current
     var selectedMode by remember { mutableStateOf(initialDoa.mode) }
+    var selectedQari by remember { mutableStateOf(initialDoa.qari) }
     var distanceInput by remember { mutableStateOf(initialDoa.minDistanceKm.toString()) }
     var chosenMusafir by remember { mutableStateOf(initialMusafirMode) }
     var previewTts by remember { mutableStateOf<TextToSpeech?>(null) }
+
+    val previewAudioAttrs = remember {
+        AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+    }
 
     DisposableEffect(Unit) {
         var instance: TextToSpeech? = null
@@ -2452,6 +3305,7 @@ private fun DoaAndMusafirSettingsDialog(
             }
         }
         onDispose {
+            DoaKenderaanManager.stopActivePlayback()
             instance?.stop()
             instance?.shutdown()
         }
@@ -2461,9 +3315,10 @@ private fun DoaAndMusafirSettingsDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                text = "Tetapan Doa Kenderaan & Musafir",
+                text = "Tetapan Doa Kenderaan (Qari Lelaki) & Musafir",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
+                softWrap = true,
             )
         },
         text = {
@@ -2481,7 +3336,7 @@ private fun DoaAndMusafirSettingsDialog(
                 ) {
                     Column(
                         modifier = Modifier.padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         Text(
                             text = DoaKenderaanManager.ARABIC_TEXT,
@@ -2489,36 +3344,85 @@ private fun DoaAndMusafirSettingsDialog(
                             lineHeight = 23.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = Color(0xFF064E3B),
+                            softWrap = true,
                         )
                         Text(
                             text = DoaKenderaanManager.RUMI_TEXT,
                             style = MaterialTheme.typography.labelSmall,
                             color = Color(0xFF047857),
+                            softWrap = true,
                         )
                         OutlinedButton(
                             onClick = {
-                                previewTts?.let { engine ->
-                                    DoaKenderaanManager.configureAndSpeakDoa(engine)
-                                }
+                                DoaKenderaanManager.playAuthenticMaleQariOrFallback(
+                                    context = context,
+                                    qari = selectedQari,
+                                    audioAttributes = previewAudioAttrs,
+                                    fallbackTts = previewTts,
+                                    onComplete = {},
+                                )
                             },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            modifier = Modifier.height(30.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                         ) {
                             Icon(
                                 imageVector = AppVectorIcons.volumeOn,
                                 contentDescription = null,
-                                modifier = Modifier.size(14.dp),
+                                modifier = Modifier.size(15.dp),
                             )
                             Spacer(Modifier.width(6.dp))
-                            Text("Uji Dengar Bacaan Doa", style = MaterialTheme.typography.labelSmall)
+                            Text(
+                                text = "Uji Dengar Suara ${selectedQari.displayName}",
+                                style = MaterialTheme.typography.labelSmall,
+                                softWrap = true,
+                            )
                         }
                     }
                 }
 
                 Text(
+                    text = "Pilih Suara Qari Lelaki Terkenal:",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    softWrap = true,
+                )
+
+                FamousMaleQari.entries.forEach { qariItem ->
+                    val isQariSelected = selectedQari == qariItem
+                    Surface(
+                        onClick = {
+                            selectedQari = qariItem
+                            DoaKenderaanManager.precacheQariAudioAsync(context, qariItem)
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isQariSelected) Color(0xFFD1FAE5) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        border = if (isQariSelected) BorderStroke(1.5.dp, Color(0xFF059669)) else null,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                            Text(
+                                text = qariItem.displayName,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF064E3B),
+                                softWrap = true,
+                            )
+                            Text(
+                                text = qariItem.roleSubtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF374151),
+                                softWrap = true,
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider()
+
+                Text(
                     text = "Bila Doa Menaiki Kenderaan dibacakan:",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
+                    softWrap = true,
                 )
 
                 listOf(
@@ -2539,6 +3443,7 @@ private fun DoaAndMusafirSettingsDialog(
                             text = label,
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                            softWrap = true,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
                         )
                     }
@@ -2551,6 +3456,7 @@ private fun DoaAndMusafirSettingsDialog(
                             text = "Jarak minima perjalanan (KM):",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
+                            softWrap = true,
                         )
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -2568,8 +3474,7 @@ private fun DoaAndMusafirSettingsDialog(
                             OutlinedTextField(
                                 value = distanceInput,
                                 onValueChange = { raw ->
-                                    val digitsOnly = raw.filter { it.isDigit() }.take(3)
-                                    distanceInput = digitsOnly
+                                    distanceInput = raw.filter { it.isDigit() }.take(3)
                                 },
                                 singleLine = true,
                                 suffix = { Text("km") },
@@ -2605,6 +3510,7 @@ private fun DoaAndMusafirSettingsDialog(
                                             text = "${presetKm}km",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = if (parsedKm == presetKm) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            softWrap = true,
                                         )
                                     }
                                 }
@@ -2619,6 +3525,7 @@ private fun DoaAndMusafirSettingsDialog(
                     text = "Pilihan Lalai Musafir (>= 2 Marhalah / 81 km):",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
+                    softWrap = true,
                 )
 
                 MusafirPrayerMode.entries.forEach { mMode ->
@@ -2636,11 +3543,13 @@ private fun DoaAndMusafirSettingsDialog(
                                 style = MaterialTheme.typography.bodySmall,
                                 fontWeight = FontWeight.Bold,
                                 color = Color(0xFF064E3B),
+                                softWrap = true,
                             )
                             Text(
                                 text = mMode.subtitle,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color(0xFF374151),
+                                softWrap = true,
                             )
                         }
                     }
@@ -2652,15 +3561,18 @@ private fun DoaAndMusafirSettingsDialog(
                 onClick = {
                     val cleanKm = distanceInput.filter { it.isDigit() }.toIntOrNull()?.coerceIn(1, 500)
                         ?: DoaSettings.DEFAULT_MIN_DISTANCE_KM
-                    onSave(DoaSettings(mode = selectedMode, minDistanceKm = cleanKm), chosenMusafir)
+                    onSave(
+                        DoaSettings(mode = selectedMode, minDistanceKm = cleanKm, qari = selectedQari),
+                        chosenMusafir,
+                    )
                 },
             ) {
-                Text("Simpan")
+                Text("Simpan", softWrap = true)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Batal")
+                Text("Batal", softWrap = true)
             }
         },
     )
@@ -3501,38 +4413,7 @@ private fun mergeSuggestions(
     return result
 }
 
-private fun readReports(context: Context): List<LocalTrafficReport> = runCatching {
-    val array = JSONArray(context.getSharedPreferences(TRAFFIC_PREFS, 0).getString(REPORTS_KEY, "[]"))
-    (0 until array.length()).map { i ->
-        array.getJSONObject(i).let {
-            LocalTrafficReport(
-                it.getString("id"),
-                it.getString("type"),
-                it.getDouble("lat"),
-                it.getDouble("lon"),
-                it.getLong("created"),
-                it.getLong("expires"),
-            )
-        }
-    }.filter { it.expiresAt > System.currentTimeMillis() }
-}.getOrDefault(emptyList())
 
-private fun saveReports(context: Context, reports: List<LocalTrafficReport>) {
-    val now = System.currentTimeMillis()
-    val array = JSONArray()
-    reports.filter { it.expiresAt > now }.forEach {
-        array.put(
-            JSONObject()
-                .put("id", it.id)
-                .put("type", it.type)
-                .put("lat", it.latitude)
-                .put("lon", it.longitude)
-                .put("created", it.createdAt)
-                .put("expires", it.expiresAt)
-        )
-    }
-    context.getSharedPreferences(TRAFFIC_PREFS, 0).edit().putString(REPORTS_KEY, array.toString()).apply()
-}
 
 private fun haversineMeters(a: RoutePoint, b: RoutePoint): Float {
     val radius = 6_371_000.0

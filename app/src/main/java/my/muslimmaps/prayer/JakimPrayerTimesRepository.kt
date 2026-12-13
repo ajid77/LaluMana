@@ -19,7 +19,7 @@ data class JakimZone(
     val state: String,
     val name: String,
 ) {
-    val label: String get() = "$code · $name"
+    val label: String get() = "$code | $name"
 }
 
 data class PrayerDay(

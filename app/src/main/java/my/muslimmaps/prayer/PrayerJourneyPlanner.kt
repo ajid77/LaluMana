@@ -130,7 +130,7 @@ object PrayerJourneyPlanner {
         val isMusafir = isTwoMarhalah || manualMusafirOverride
         val effectiveMode = if (isMusafir) selectedMode else MusafirPrayerMode.SOLAT_BIASA
 
-        val totalSec = fastestRoute.durationSeconds.toLong().coerceAtLeast(60L)
+        val totalSec = fastestRoute.effectiveDurationSeconds.toLong().coerceAtLeast(60L)
         val arrival = now.plusSeconds(totalSec)
         val midPt = interpolatePointOnPolyline(fastestRoute.geometry, 0.5) ?: RoutePoint(destination.latitude, destination.longitude)
 
@@ -427,7 +427,7 @@ object PrayerJourneyPlanner {
     ): LivePrayerOverlayModel? {
         val isMusafir = plan.distanceMeters >= TWO_MARHALAH_METERS || manualMusafirOverride
         val mode = if (isMusafir) selectedMode else MusafirPrayerMode.SOLAT_BIASA
-        val remSec = if (liveRemainingSeconds > 0L) liveRemainingSeconds else plan.durationSeconds.toLong().coerceAtLeast(1L)
+        val remSec = if (liveRemainingSeconds > 0L) liveRemainingSeconds else plan.effectiveDurationSeconds.toLong().coerceAtLeast(1L)
 
         val sched = loadScheduleAt(driverPt, now, zones, zoneResolver, prayerRepo) ?: return null
         fun hhmm(t: ZonedDateTime): String = t.toLocalTime().toString()

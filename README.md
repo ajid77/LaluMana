@@ -8,7 +8,7 @@
 
 ---
 
-## Ciri-Ciri Utama (v0.4.0-beta14)
+## Ciri-Ciri Utama (v1.0.0)
 
 ### 1. Navigasi 3D Ala Waze & UI Mesra Pemandu
 - **Peralihan Kamera 2D ke 3D Sinematik:** Kamera peta mencondong secara automatik ke sudut pemanduan 3D (`58°` tilt) dengan **ikon Kereta Kuning** menghala mengikut arah jalan raya.
@@ -95,3 +95,9 @@ Lihat [CONTRIBUTING.md](CONTRIBUTING.md) jika anda ingin menyumbang kepada mana-
 - Jubin peta vektor oleh [OpenFreeMap](https://openfreemap.org/).
 - Data waktu solat rasmi daripada e-Solat JAKIM & sempadan pentadbiran Malaysia (lihat `app/src/main/assets/MAP_DATA_ATTRIBUTION.txt`).
 - Kod sumber aplikasi ini dilesenkan di bawah **[GNU General Public License v3.0 (GPL-3.0)](LICENSE)**.
+
+---
+
+## Kredit Pencipta
+
+> **Pemanduan cara Malaysia. Aplikasi Android dicipta oleh ajid77 dan boleh didownload dari (https://github.com/ajid77/LaluMana) Diinspirasi dari code "Vela Map"**

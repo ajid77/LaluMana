@@ -10,9 +10,9 @@ android {
     defaultConfig {
         applicationId = "my.muslimmaps"
         minSdk = 24
-        targetSdk = 36
-        versionCode = 21
-        versionName = "0.4.0-beta14"
+        targetSdk = 35
+        versionCode = 100
+        versionName = "1.0.0"
     }
 
     buildFeatures {
@@ -33,6 +33,7 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 }

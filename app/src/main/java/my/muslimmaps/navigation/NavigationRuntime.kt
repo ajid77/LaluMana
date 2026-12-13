@@ -5,10 +5,10 @@ import kotlinx.coroutines.withContext
 import kotlin.math.asin
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.sin
 import kotlin.math.sqrt
 
-/** A coordinate chosen from the map or a search result. */
 data class NavigationDestination(val name: String, val latitude: Double, val longitude: Double)
 
 internal object GeoMath {
@@ -40,9 +40,21 @@ internal object GeoMath {
         }
         return total
     }
+
+    fun polylinePassesNear(geometry: List<RoutePoint>, fromIndex: Int, hazardPt: RoutePoint, radiusMeters: Double): Double? {
+        if (geometry.isEmpty()) return null
+        val start = fromIndex.coerceIn(geometry.indices)
+        var walked = 0.0
+        for (i in start until geometry.size) {
+            if (i > start) walked += distanceMeters(geometry[i - 1], geometry[i])
+            if (distanceMeters(geometry[i], hazardPt) <= radiusMeters) {
+                return walked
+            }
+        }
+        return null
+    }
 }
 
-/** Suspending router wrapper shared by Android Auto mosque navigation and automatic off-route recalculation. */
 internal object CarOsrmRouter {
     private val repository = OsrmRoutingRepository()
 
@@ -70,5 +82,89 @@ internal object CarOsrmRouter {
             end = RoutePoint(destination.latitude, destination.longitude),
             destinationName = destination.name,
         )
+    }
+
+    suspend fun fetchRerouteAlternatives(
+        origin: RoutePoint,
+        destination: NavigationDestination,
+        avoidPoint: RoutePoint? = null,
+        preservePitstopPoint: RoutePoint? = null,
+        preservePitstopName: String? = null,
+        preserveBadge: String? = null,
+        preserveNote: String? = null,
+    ): List<RoutePlan> = withContext(Dispatchers.IO) {
+        val end = RoutePoint(destination.latitude, destination.longitude)
+        val rawOptions = ArrayList<RoutePlan>()
+
+        runCatching { repository.routes(origin, end, destination.name) }
+            .getOrDefault(emptyList())
+            .let { rawOptions.addAll(it) }
+
+        if (avoidPoint != null) {
+            val cosLat = cos(Math.toRadians(avoidPoint.latitude)).coerceAtLeast(0.2)
+            val dLat = end.latitude - origin.latitude
+            val dLon = (end.longitude - origin.longitude) * cosLat
+            val norm = hypot(dLat, dLon).takeIf { it > 1e-6 } ?: 1.0
+            val offsetDeg = 0.014
+            val perpLat = -dLon / norm * offsetDeg
+            val perpLon = (dLat / norm * offsetDeg) / cosLat
+
+            for ((idx, sign) in listOf(1.0, -1.0).withIndex()) {
+                val detourWp = RoutePoint(avoidPoint.latitude + perpLat * sign, avoidPoint.longitude + perpLon * sign)
+                runCatching {
+                    repository.routeViaPrayerStop(
+                        start = origin,
+                        mosquePoint = detourWp,
+                        mosqueName = "Lencongan Selamat",
+                        end = end,
+                        destinationName = destination.name,
+                        badgeLabel = if (idx == 0) "Elak Halangan" else "Lencongan 2",
+                        prayerDetailNote = "Mengelak kawasan jalan ditutup / terhalang",
+                    )?.copy(
+                        isPrayerStopRoute = false,
+                        prayerStopMosqueName = null,
+                        prayerStopPoint = null,
+                    )
+                }.getOrNull()?.let { detourPlan ->
+                    if (GeoMath.polylinePassesNear(detourPlan.geometry, 0, avoidPoint, 95.0) == null) {
+                        rawOptions.add(0, detourPlan)
+                    }
+                }
+            }
+        }
+
+        if (preservePitstopPoint != null && !preservePitstopName.isNullOrBlank()) {
+            runCatching {
+                repository.routeViaPrayerStop(
+                    start = origin,
+                    mosquePoint = preservePitstopPoint,
+                    mosqueName = preservePitstopName,
+                    end = end,
+                    destinationName = destination.name,
+                    badgeLabel = preserveBadge ?: "Singgah Solat",
+                    prayerDetailNote = preserveNote.orEmpty(),
+                )
+            }.getOrNull()?.let { rawOptions.add(it) }
+        }
+
+        val safeFiltered = if (avoidPoint != null) {
+            val clearRoutes = rawOptions.filter { plan ->
+                GeoMath.polylinePassesNear(plan.geometry, 0, avoidPoint, 90.0) == null
+            }
+            clearRoutes.ifEmpty { rawOptions }
+        } else {
+            rawOptions
+        }
+
+        val unique = ArrayList<RoutePlan>()
+        for (cand in safeFiltered) {
+            val dup = unique.any { ex ->
+                kotlin.math.abs(ex.distanceMeters - cand.distanceMeters) < 150.0 &&
+                    kotlin.math.abs(ex.effectiveDurationSeconds - cand.effectiveDurationSeconds) < 35.0
+            }
+            if (!dup) unique += cand
+            if (unique.size >= 3) break
+        }
+        unique
     }
 }

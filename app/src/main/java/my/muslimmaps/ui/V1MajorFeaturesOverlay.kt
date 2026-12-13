@@ -1,0 +1,766 @@
+package my.muslimmaps.ui
+
+import android.content.Intent
+import android.net.Uri
+import android.os.SystemClock
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import my.muslimmaps.navigation.ArrivalConfirmationPrompt
+import my.muslimmaps.navigation.GuidanceState
+import my.muslimmaps.navigation.LiveTrafficGrade
+import my.muslimmaps.navigation.TripSynopsisReport
+import my.muslimmaps.places.QuickTagSlot
+import my.muslimmaps.places.SavedQuickTag
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+private val ETA_CLOCK_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
+
+fun formatHmsDuration(totalSeconds: Long): String {
+    val safe = totalSeconds.coerceAtLeast(0L)
+    val h = safe / 3600L
+    val m = (safe % 3600L) / 60L
+    val s = safe % 60L
+    return String.format(Locale.US, "%d:%02d:%02d", h, m, s)
+}
+
+/**
+ * [1] Box Overlay Utama di Start Menu dengan IKON SAHAJA ("Home", "Office", "Tempat Kebiasaan"):
+ * - Ketik sekali: terus menuju ke lokasi jika sudah disimpan, atau buka editor alamat jika belum disimpan.
+ * - Tekan lama (long-press) atau ketik lencana pensel/+ di bucu atas: edit alamat lokasi bila-bila masa.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun QuickDestinationIconBoxOverlay(
+    tags: Map<QuickTagSlot, SavedQuickTag>,
+    onTapTag: (SavedQuickTag) -> Unit,
+    onEditTag: (SavedQuickTag) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        tonalElevation = 5.dp,
+        shadowElevation = 7.dp,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            QuickTagSlot.entries.forEach { slot ->
+                val item = tags[slot] ?: SavedQuickTag(slot, slot.defaultTitle, "", null, null)
+                val configured = item.isConfigured
+                val accent = when (slot) {
+                    QuickTagSlot.HOME -> Color(0xFF059669)
+                    QuickTagSlot.OFFICE -> Color(0xFF1D4ED8)
+                    QuickTagSlot.FAVORITE -> Color(0xFFD97706)
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(46.dp)
+                        .combinedClickable(
+                            onClick = { onTapTag(item) },
+                            onLongClick = { onEditTag(item) },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (configured) accent.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                        border = BorderStroke(
+                            width = if (configured) 1.6.dp else 1.dp,
+                            color = if (configured) accent else MaterialTheme.colorScheme.outlineVariant,
+                        ),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            QuickSlotVectorCanvas(
+                                slot = slot,
+                                tint = if (configured) accent else Color(0xFF6B7280),
+                                iconSize = 23.dp,
+                            )
+                        }
+                    }
+
+                    Surface(
+                        onClick = { onEditTag(item) },
+                        shape = RoundedCornerShape(7.dp),
+                        color = if (configured) accent else Color(0xFF374151),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .size(15.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Canvas(modifier = Modifier.size(9.dp)) {
+                                val w = size.width
+                                val h = size.height
+                                if (configured) {
+                                    drawLine(
+                                        color = Color.White,
+                                        start = Offset(w * 0.22f, h * 0.78f),
+                                        end = Offset(w * 0.78f, h * 0.22f),
+                                        strokeWidth = 1.7.dp.toPx(),
+                                        cap = StrokeCap.Round,
+                                    )
+                                } else {
+                                    drawLine(Color.White, Offset(w * 0.5f, h * 0.18f), Offset(w * 0.5f, h * 0.82f), strokeWidth = 1.6.dp.toPx(), cap = StrokeCap.Round)
+                                    drawLine(Color.White, Offset(w * 0.18f, h * 0.5f), Offset(w * 0.82f, h * 0.5f), strokeWidth = 1.6.dp.toPx(), cap = StrokeCap.Round)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickSlotVectorCanvas(
+    slot: QuickTagSlot,
+    tint: Color,
+    iconSize: Dp,
+) {
+    Canvas(modifier = Modifier.size(iconSize)) {
+        val w = size.width
+        val h = size.height
+        val st = Stroke(width = 2.1.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        when (slot) {
+            QuickTagSlot.HOME -> {
+                val roof = Path().apply {
+                    moveTo(w * 0.12f, h * 0.48f)
+                    lineTo(w * 0.50f, h * 0.15f)
+                    lineTo(w * 0.88f, h * 0.48f)
+                }
+                val walls = Path().apply {
+                    moveTo(w * 0.22f, h * 0.44f)
+                    lineTo(w * 0.22f, h * 0.86f)
+                    lineTo(w * 0.78f, h * 0.86f)
+                    lineTo(w * 0.78f, h * 0.44f)
+                }
+                val door = Path().apply {
+                    moveTo(w * 0.42f, h * 0.86f)
+                    lineTo(w * 0.42f, h * 0.60f)
+                    lineTo(w * 0.58f, h * 0.60f)
+                    lineTo(w * 0.58f, h * 0.86f)
+                }
+                drawPath(roof, tint, style = st)
+                drawPath(walls, tint, style = st)
+                drawPath(door, tint, style = st)
+            }
+            QuickTagSlot.OFFICE -> {
+                val bag = Path().apply {
+                    moveTo(w * 0.14f, h * 0.34f)
+                    lineTo(w * 0.86f, h * 0.34f)
+                    lineTo(w * 0.86f, h * 0.84f)
+                    lineTo(w * 0.14f, h * 0.84f)
+                    close()
+                }
+                val handle = Path().apply {
+                    moveTo(w * 0.36f, h * 0.34f)
+                    lineTo(w * 0.36f, h * 0.20f)
+                    lineTo(w * 0.64f, h * 0.20f)
+                    lineTo(w * 0.64f, h * 0.34f)
+                }
+                drawPath(bag, tint, style = st)
+                drawPath(handle, tint, style = st)
+                drawLine(tint, Offset(w * 0.14f, h * 0.56f), Offset(w * 0.86f, h * 0.56f), strokeWidth = 1.8.dp.toPx())
+            }
+            QuickTagSlot.FAVORITE -> {
+                val star = Path().apply {
+                    moveTo(w * 0.50f, h * 0.12f)
+                    lineTo(w * 0.61f, h * 0.38f)
+                    lineTo(w * 0.89f, h * 0.40f)
+                    lineTo(w * 0.68f, h * 0.58f)
+                    lineTo(w * 0.74f, h * 0.86f)
+                    lineTo(w * 0.50f, h * 0.71f)
+                    lineTo(w * 0.26f, h * 0.86f)
+                    lineTo(w * 0.32f, h * 0.58f)
+                    lineTo(w * 0.11f, h * 0.40f)
+                    lineTo(w * 0.39f, h * 0.38f)
+                    close()
+                }
+                drawPath(star, tint, style = st)
+            }
+        }
+    }
+}
+
+/**
+ * [2] Ikon Segi Tiga Kuning ALERT Tanpa Sebarang Bulatan Luar (Pure Frameless Yellow Warning Triangle):
+ * Hanya muncul ketika mod navigasi telah bermula sahaja!
+ */
+@Composable
+fun CleanFramelessYellowTriangleAlert(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .size(54.dp)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(modifier = Modifier.size(46.dp)) {
+            val w = size.width
+            val h = size.height
+
+            val shadowTri = Path().apply {
+                moveTo(w * 0.50f, h * 0.12f)
+                lineTo(w * 0.94f, h * 0.90f)
+                lineTo(w * 0.06f, h * 0.90f)
+                close()
+            }
+            drawPath(
+                path = shadowTri,
+                color = Color.Black.copy(alpha = 0.24f),
+                style = Stroke(width = 5.dp.toPx(), join = StrokeJoin.Round),
+            )
+
+            val tri = Path().apply {
+                moveTo(w * 0.50f, h * 0.09f)
+                lineTo(w * 0.92f, h * 0.87f)
+                lineTo(w * 0.08f, h * 0.87f)
+                close()
+            }
+            drawPath(path = tri, color = Color(0xFFFFD600))
+            drawPath(
+                path = tri,
+                color = Color(0xFF1F2937),
+                style = Stroke(width = 2.6.dp.toPx(), join = StrokeJoin.Round, cap = StrokeCap.Round),
+            )
+
+            drawLine(
+                color = Color(0xFF111827),
+                start = Offset(w * 0.50f, h * 0.36f),
+                end = Offset(w * 0.50f, h * 0.63f),
+                strokeWidth = 3.2.dp.toPx(),
+                cap = StrokeCap.Round,
+            )
+            drawCircle(
+                color = Color(0xFF111827),
+                radius = 2.1.dp.toPx(),
+                center = Offset(w * 0.50f, h * 0.76f),
+            )
+        }
+    }
+}
+
+/**
+ * [3] Overlay Bawah Semasa Mod Navigasi Bermula:
+ * - ETA ketibaan
+ * - Jumlah keseluruhan tempoh perjalanan semenjak aplikasi dimulakan (reset apabila aplikasi exit)
+ */
+@Composable
+fun ActiveNavBottomTelemetryBar(
+    now: ZonedDateTime,
+    remainingDurationSeconds: Long,
+    trafficGrade: LiveTrafficGrade?,
+    onTriggerArrivalCheck: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val etaTime = remember(now, remainingDurationSeconds) {
+        now.plusSeconds(remainingDurationSeconds.coerceAtLeast(0L)).format(ETA_CLOCK_FMT)
+    }
+    val sessionSeconds = remember(now) {
+        ((SystemClock.elapsedRealtime() - GuidanceState.appSessionStartElapsedMs) / 1000L).coerceAtLeast(0L)
+    }
+    val sessionHms = remember(sessionSeconds) { formatHmsDuration(sessionSeconds) }
+
+    val etaColor = when (trafficGrade) {
+        LiveTrafficGrade.HEAVY -> Color(0xFFB71C1C)
+        LiveTrafficGrade.MODERATE -> Color(0xFFB45309)
+        else -> Color(0xFF065F46)
+    }
+
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
+        border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.outlineVariant),
+        tonalElevation = 6.dp,
+        shadowElevation = 8.dp,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = "ETA Tiba: $etaTime",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = etaColor,
+                    softWrap = true,
+                )
+                Text(
+                    text = "Tempoh Sesi Aplikasi: $sessionHms",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color(0xFF1F2937),
+                    softWrap = true,
+                )
+            }
+
+            Surface(
+                onClick = onTriggerArrivalCheck,
+                shape = RoundedCornerShape(12.dp),
+                color = Color(0xFFECFDF5),
+                border = BorderStroke(1.dp, Color(0xFF10B981)),
+                modifier = Modifier.size(38.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Canvas(modifier = Modifier.size(20.dp)) {
+                        val w = size.width
+                        val h = size.height
+                        val st = Stroke(width = 2.1.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        val flag = Path().apply {
+                            moveTo(w * 0.22f, h * 0.88f)
+                            lineTo(w * 0.22f, h * 0.14f)
+                            lineTo(w * 0.82f, h * 0.28f)
+                            lineTo(w * 0.22f, h * 0.48f)
+                        }
+                        drawPath(flag, Color(0xFF059669), style = st)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * [4] Dialog Berikon Pengesahan Ketibaan: "Anda telah sampai?"
+ */
+@Composable
+fun ArrivalConfirmationOverlayCard(
+    prompt: ArrivalConfirmationPrompt,
+    onConfirmYes: () -> Unit,
+    onNotYet: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onNotYet,
+        icon = {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = Color(0xFFD1FAE5),
+                border = BorderStroke(2.dp, Color(0xFF059669)),
+                modifier = Modifier.size(64.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Canvas(modifier = Modifier.size(34.dp)) {
+                        val w = size.width
+                        val h = size.height
+                        val st = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        val checkFlag = Path().apply {
+                            moveTo(w * 0.20f, h * 0.54f)
+                            lineTo(w * 0.42f, h * 0.76f)
+                            lineTo(w * 0.82f, h * 0.26f)
+                        }
+                        drawPath(checkFlag, Color(0xFF059669), style = st)
+                    }
+                }
+            }
+        },
+        title = {
+            Text(
+                text = "Anda telah sampai?",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.ExtraBold,
+                softWrap = true,
+            )
+        },
+        text = {
+            Text(
+                text = "Destinasi: ${prompt.destinationName}. Klik 'Ya' untuk menamatkan pemanduan dan melihat Sinopsis Perjalanan penuh anda.",
+                style = MaterialTheme.typography.bodyMedium,
+                softWrap = true,
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirmYes,
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF059669)),
+            ) {
+                Text("Ya", fontWeight = FontWeight.Bold, softWrap = true)
+            }
+        },
+        dismissButton = {
+            OutlinedButton(onClick = onNotYet) {
+                Text("Belum", softWrap = true)
+            }
+        },
+    )
+}
+
+/**
+ * [5] Paparan Besar Sinopsis Perjalanan (Trip Synopsis) Lengkap dengan Ikon Setiap Metrik.
+ */
+@Composable
+fun TripSynopsisFullModal(
+    synopsis: TripSynopsisReport,
+    formatDistanceFn: (Double) -> String,
+    onClose: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(14.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(26.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(2.dp, Color(0xFF059669)),
+            tonalElevation = 12.dp,
+            shadowElevation = 20.dp,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 18.dp, vertical = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color(0xFF065F46),
+                        modifier = Modifier.size(50.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            SynopsisMetricIcon(kind = "TROPHY", tint = Color(0xFFFDE68A))
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Sinopsis Perjalanan",
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color(0xFF064E3B),
+                            softWrap = true,
+                        )
+                        Text(
+                            text = "Alhamdulillah, selamat tiba di ${synopsis.destinationName}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            softWrap = true,
+                        )
+                    }
+                }
+
+                HorizontalDivider()
+
+                SynopsisMetricCard(
+                    iconKind = "DISTANCE",
+                    accentColor = Color(0xFF1D4ED8),
+                    label = "Jumlah Jarak Keseluruhan",
+                    bigValue = formatDistanceFn(synopsis.totalDistanceMeters),
+                )
+
+                SynopsisMetricCard(
+                    iconKind = "MOVING_TIME",
+                    accentColor = Color(0xFF059669),
+                    label = "Tempoh Kenderaan Bergerak (H:mm:ss)",
+                    bigValue = formatHmsDuration(synopsis.movingDurationSeconds),
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    SynopsisMetricCard(
+                        iconKind = "AVG_SPEED",
+                        accentColor = Color(0xFF0284C7),
+                        label = "Kelajuan Purata",
+                        bigValue = String.format(Locale.US, "%.1f km/j", synopsis.averageSpeedKmh),
+                        modifier = Modifier.weight(1f),
+                    )
+                    SynopsisMetricCard(
+                        iconKind = "MAX_SPEED",
+                        accentColor = Color(0xFFD97706),
+                        label = "Kelajuan Maksima",
+                        bigValue = String.format(Locale.US, "%.1f km/j", synopsis.maxSpeedKmh),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                val jamAccent = if (synopsis.zeroSpeedStopsOverOneMinCount > 0) Color(0xFFC62828) else Color(0xFF059669)
+                SynopsisMetricCard(
+                    iconKind = "JAM_STOP",
+                    accentColor = jamAccent,
+                    label = "Berhenti 0 KM/Jam (> 1 Minit / Trafik Jam)",
+                    bigValue = "${synopsis.zeroSpeedStopsOverOneMinCount} kali berhenti",
+                    subNote = if (synopsis.zeroSpeedStopsOverOneMinCount == 0) {
+                        "Tiada hentian kesesakan melampau melebihi 1 minit direkodkan."
+                    } else {
+                        "Kekerapan kenderaan berhenti pegun > 1 minit sebelum kembali bergerak."
+                    },
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color(0xFFFFFBEB),
+                    border = BorderStroke(1.3.dp, Color(0xFFF59E0B)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            SynopsisMetricIcon(kind = "INCIDENT", tint = Color(0xFFB45309))
+                            Text(
+                                text = "Ringkasan Insiden Penting Dilaporkan",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color(0xFF92400E),
+                                softWrap = true,
+                            )
+                        }
+                        if (synopsis.incidentCountsByTitle.isEmpty()) {
+                            Text(
+                                text = "Tiada laporan insiden (Objek, Hantu, Kemalangan, Banjir, dsb.) ditemui sepanjang laluan perjalanan ini.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color(0xFF374151),
+                                softWrap = true,
+                            )
+                        } else {
+                            synopsis.incidentCountsByTitle.entries.forEach { (title, cnt) ->
+                                Text(
+                                    text = "- $title: $cnt laporan",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF78350F),
+                                    softWrap = true,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                CreditsAttributionFooter()
+
+                Button(
+                    onClick = onClose,
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF065F46)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                ) {
+                    Text(
+                        text = "Selesai & Kembali ke Peta Utama",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        softWrap = true,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SynopsisMetricCard(
+    iconKind: String,
+    accentColor: Color,
+    label: String,
+    bigValue: String,
+    subNote: String? = null,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = accentColor.copy(alpha = 0.09f),
+        border = BorderStroke(1.2.dp, accentColor.copy(alpha = 0.45f)),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = accentColor,
+                modifier = Modifier.size(38.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    SynopsisMetricIcon(kind = iconKind, tint = Color.White)
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color(0xFF374151),
+                    softWrap = true,
+                )
+                Text(
+                    text = bigValue,
+                    fontSize = 20.sp,
+                    lineHeight = 25.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = accentColor,
+                    softWrap = true,
+                )
+                if (!subNote.isNullOrBlank()) {
+                    Text(
+                        text = subNote,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFF4B5563),
+                        softWrap = true,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SynopsisMetricIcon(kind: String, tint: Color) {
+    Canvas(modifier = Modifier.size(20.dp)) {
+        val w = size.width
+        val h = size.height
+        val st = Stroke(width = 2.1.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        when (kind) {
+            "DISTANCE" -> {
+                val road = Path().apply {
+                    moveTo(w * 0.28f, h * 0.88f)
+                    lineTo(w * 0.42f, h * 0.14f)
+                    moveTo(w * 0.72f, h * 0.88f)
+                    lineTo(w * 0.58f, h * 0.14f)
+                }
+                drawPath(road, tint, style = st)
+                drawLine(tint, Offset(w * 0.5f, h * 0.25f), Offset(w * 0.5f, h * 0.42f), strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.5f, h * 0.58f), Offset(w * 0.5f, h * 0.78f), strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
+            }
+            "MOVING_TIME" -> {
+                drawCircle(tint, radius = w * 0.40f, style = st)
+                drawLine(tint, Offset(w * 0.5f, h * 0.5f), Offset(w * 0.5f, h * 0.25f), strokeWidth = 2.1.dp.toPx(), cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.5f, h * 0.5f), Offset(w * 0.72f, h * 0.60f), strokeWidth = 2.1.dp.toPx(), cap = StrokeCap.Round)
+            }
+            "AVG_SPEED" -> {
+                drawArc(tint, startAngle = 150f, sweepAngle = 240f, useCenter = false, style = st)
+                drawLine(tint, Offset(w * 0.5f, h * 0.58f), Offset(w * 0.72f, h * 0.34f), strokeWidth = 2.3.dp.toPx(), cap = StrokeCap.Round)
+            }
+            "MAX_SPEED" -> {
+                val bolt = Path().apply {
+                    moveTo(w * 0.56f, h * 0.10f)
+                    lineTo(w * 0.24f, h * 0.54f)
+                    lineTo(w * 0.52f, h * 0.54f)
+                    lineTo(w * 0.42f, h * 0.90f)
+                    lineTo(w * 0.76f, h * 0.44f)
+                    lineTo(w * 0.50f, h * 0.44f)
+                    close()
+                }
+                drawPath(bolt, tint, style = st)
+            }
+            "JAM_STOP" -> {
+                val oct = Path().apply {
+                    moveTo(w * 0.34f, h * 0.12f)
+                    lineTo(w * 0.66f, h * 0.12f)
+                    lineTo(w * 0.88f, h * 0.34f)
+                    lineTo(w * 0.88f, h * 0.66f)
+                    lineTo(w * 0.66f, h * 0.88f)
+                    lineTo(w * 0.34f, h * 0.88f)
+                    lineTo(w * 0.12f, h * 0.66f)
+                    lineTo(w * 0.12f, h * 0.34f)
+                    close()
+                }
+                drawPath(oct, tint, style = st)
+                drawLine(tint, Offset(w * 0.30f, h * 0.50f), Offset(w * 0.70f, h * 0.50f), strokeWidth = 2.4.dp.toPx(), cap = StrokeCap.Round)
+            }
+            "INCIDENT" -> {
+                val tri = Path().apply {
+                    moveTo(w * 0.50f, h * 0.12f)
+                    lineTo(w * 0.90f, h * 0.86f)
+                    lineTo(w * 0.10f, h * 0.86f)
+                    close()
+                }
+                drawPath(tri, tint, style = st)
+                drawLine(tint, Offset(w * 0.50f, h * 0.38f), Offset(w * 0.50f, h * 0.62f), strokeWidth = 2.2.dp.toPx(), cap = StrokeCap.Round)
+                drawCircle(tint, radius = 1.5.dp.toPx(), center = Offset(w * 0.50f, h * 0.74f))
+            }
+            else -> {
+                drawCircle(tint, radius = w * 0.36f, style = st)
+                drawCircle(color = tint, radius = w * 0.14f)
+            }
+        }
+    }
+}
+
+/**
+ * [6] Kredit Rasmi Aplikasi (boleh diketik untuk membuka GitHub ajid77/LaluMana):
+ * "Pemanduan cara Malaysia. Aplikasi Android dicipta oleh ajid77 dan boleh didownload dari (https://github.com/ajid77/LaluMana) Diinspirasi dari code "Vela Map""
+ */
+@Composable
+fun CreditsAttributionFooter(modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable {
+                runCatching {
+                    context.startActivity(
+                        Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/ajid77/LaluMana"))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }
+            },
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+    ) {
+        Text(
+            text = "Pemanduan cara Malaysia. Aplikasi Android dicipta oleh ajid77 dan boleh didownload dari (https://github.com/ajid77/LaluMana) Diinspirasi dari code \"Vela Map\"",
+            style = MaterialTheme.typography.labelSmall,
+            lineHeight = 15.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            softWrap = true,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+        )
+    }
+}

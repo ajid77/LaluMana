@@ -15,12 +15,14 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import my.muslimmaps.mosque.NearbyPrayerPlace
+import my.muslimmaps.traffic.GoogleLiveTrafficRepository
 import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
+import org.maplibre.android.style.expressions.Expression
 import org.maplibre.android.style.layers.CircleLayer
 import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.Property
@@ -41,15 +43,26 @@ import org.maplibre.android.style.layers.PropertyFactory.lineCap
 import org.maplibre.android.style.layers.PropertyFactory.lineColor
 import org.maplibre.android.style.layers.PropertyFactory.lineJoin
 import org.maplibre.android.style.layers.PropertyFactory.lineWidth
+import org.maplibre.android.style.layers.PropertyFactory.rasterFadeDuration
+import org.maplibre.android.style.layers.PropertyFactory.rasterOpacity
 import org.maplibre.android.style.layers.PropertyFactory.visibility
+import org.maplibre.android.style.layers.RasterLayer
 import org.maplibre.android.style.layers.SymbolLayer
 import org.maplibre.android.style.sources.GeoJsonSource
+import org.maplibre.android.style.sources.RasterSource
+import org.maplibre.android.style.sources.TileSet
 import org.maplibre.geojson.Feature
 import org.maplibre.geojson.FeatureCollection
 import org.maplibre.geojson.LineString
 import org.maplibre.geojson.Point
 
-data class MapTrafficPin(val id: String, val latitude: Double, val longitude: Double)
+data class MapTrafficPin(
+    val id: String,
+    val latitude: Double,
+    val longitude: Double,
+    val colorHex: String = "#D84315",
+    val label: String = "",
+)
 
 @Composable
 fun OpenMapPanel(
@@ -63,6 +76,10 @@ fun OpenMapPanel(
     navigationActive: Boolean,
     navigationLocation: RoutePoint?,
     navigationBearing: Float = 0f,
+    carRollDegrees: Float = 0f,
+    carBraking: Boolean = false,
+    liveTrafficEnabled: Boolean = true,
+    traveledFraction: Float = 0f,
     onSelectRouteOnMap: ((Int) -> Unit)? = null,
     onLongPress: (Double, Double) -> Unit,
     onMapReady: (MapLibreMap) -> Unit,
@@ -74,11 +91,36 @@ fun OpenMapPanel(
     val latestMapReady by rememberUpdatedState(onMapReady)
     val latestRoutes by rememberUpdatedState(routeAlternatives)
     val latestNavActive by rememberUpdatedState(navigationActive)
+    val latestNavBearing by rememberUpdatedState(navigationBearing)
+    val latestCarRoll by rememberUpdatedState(carRollDegrees)
+    val latestCarBraking by rememberUpdatedState(carBraking)
     val latestSelectRoute by rememberUpdatedState(onSelectRouteOnMap)
     var map by remember { mutableStateOf<MapLibreMap?>(null) }
     var centeredInitialGps by remember { mutableStateOf(false) }
     var wasNavigating by remember { mutableStateOf(false) }
     var navTransitionEndMs by remember { mutableLongStateOf(0L) }
+    var lastCarMeshKey by remember { mutableIntStateOf(Int.MIN_VALUE) }
+
+    fun refresh3DCarSpriteIfNeeded(ready: MapLibreMap, carHeadingDeg: Float, rollDeg: Float, braking: Boolean) {
+        val style = ready.style ?: return
+        val camBearing = ready.cameraPosition.bearing.toFloat()
+        val camTilt = ready.cameraPosition.tilt.toFloat()
+        val relativeHeading = ((carHeadingDeg - camBearing) % 360f + 360f) % 360f
+        val key = YellowCar3DPuck.quantizeAngleKey(relativeHeading, camTilt, rollDeg, braking)
+        if (key != lastCarMeshKey) {
+            lastCarMeshKey = key
+            style.addImage(
+                YELLOW_CAR_IMAGE,
+                YellowCar3DPuck.renderBitmap(
+                    sizePx = 152,
+                    relativeHeadingDeg = relativeHeading,
+                    tiltDeg = camTilt,
+                    rollDeg = rollDeg,
+                    braking = braking,
+                ),
+            )
+        }
+    }
 
     DisposableEffect(mapView, lifecycleOwner) {
         mapView.onCreate(null)
@@ -96,6 +138,23 @@ fun OpenMapPanel(
         mapView.getMapAsync { ready ->
             map = ready
             ready.setStyle(Style.Builder().fromUri("https://tiles.openfreemap.org/styles/liberty")) { style ->
+                val trafficTileSet = TileSet("2.2.0", GoogleLiveTrafficRepository.TRAFFIC_TILE_URL).apply {
+                    maxZoom = 16f
+                }
+                style.addSource(RasterSource("google-traffic-src", trafficTileSet, 256))
+                val googleTrafficLayer = RasterLayer("google-traffic-layer", "google-traffic-src").withProperties(
+                    rasterOpacity(0.64f),
+                    rasterFadeDuration(800f),
+                    visibility(if (liveTrafficEnabled) Property.VISIBLE else Property.NONE),
+                )
+                when {
+                    style.getLayer("building-3d") != null -> style.addLayerAbove(googleTrafficLayer, "building-3d")
+                    style.getLayer("building") != null -> style.addLayerAbove(googleTrafficLayer, "building")
+                    style.getLayer("poi_r20") != null -> style.addLayerBelow(googleTrafficLayer, "poi_r20")
+                    style.getLayer("highway-name-path") != null -> style.addLayerBelow(googleTrafficLayer, "highway-name-path")
+                    else -> style.addLayer(googleTrafficLayer)
+                }
+
                 style.addImage(DESTINATION_PIN_IMAGE, createDestinationPinBitmap())
                 style.addImage(PRAYER_STOP_PIN_IMAGE, createPrayerStopPinBitmap())
                 style.addImage(YELLOW_CAR_IMAGE, createYellowCarBitmap())
@@ -138,6 +197,15 @@ fun OpenMapPanel(
                         lineJoin(Property.LINE_JOIN_ROUND),
                     )
                 )
+                style.addSource(GeoJsonSource("selected-route-traffic", FeatureCollection.fromFeatures(emptyArray())))
+                style.addLayer(
+                    LineLayer("selected-route-traffic-layer", "selected-route-traffic").withProperties(
+                        lineColor(Expression.toColor(Expression.get("trafficColor"))),
+                        lineWidth(8.0f),
+                        lineCap(Property.LINE_CAP_ROUND),
+                        lineJoin(Property.LINE_JOIN_ROUND),
+                    )
+                )
 
                 style.addSource(GeoJsonSource("mosque-pins", FeatureCollection.fromFeatures(emptyArray())))
                 style.addLayer(
@@ -151,11 +219,18 @@ fun OpenMapPanel(
 
                 style.addSource(GeoJsonSource("traffic-pins", FeatureCollection.fromFeatures(emptyArray())))
                 style.addLayer(
+                    CircleLayer("traffic-pins-halo", "traffic-pins").withProperties(
+                        circleColor(Expression.toColor(Expression.get("pinColor"))),
+                        circleOpacity(0.26f),
+                        circleRadius(14f),
+                    )
+                )
+                style.addLayer(
                     CircleLayer("traffic-pins-layer", "traffic-pins").withProperties(
-                        circleColor("#D84315"),
-                        circleRadius(8f),
-                        circleStrokeColor("#FFFFFF"),
-                        circleStrokeWidth(2f),
+                        circleColor(Expression.toColor(Expression.get("pinColor"))),
+                        circleRadius(8.5f),
+                        circleStrokeColor("#FFD600"),
+                        circleStrokeWidth(2.4f),
                     )
                 )
 
@@ -190,12 +265,13 @@ fun OpenMapPanel(
                 style.addLayer(
                     SymbolLayer("nav-yellow-car-layer", "current-position").withProperties(
                         iconImage(YELLOW_CAR_IMAGE),
-                        iconSize(0.85f),
+                        iconSize(0.95f),
                         iconAnchor(Property.ICON_ANCHOR_CENTER),
                         iconAllowOverlap(true),
                         iconIgnorePlacement(true),
-                        iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_MAP),
-                        iconPitchAlignment(Property.ICON_PITCH_ALIGNMENT_MAP),
+                        iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_VIEWPORT),
+                        iconPitchAlignment(Property.ICON_PITCH_ALIGNMENT_VIEWPORT),
+                        iconRotate(0f),
                         visibility(Property.NONE),
                     )
                 )
@@ -221,6 +297,17 @@ fun OpenMapPanel(
 
                 ready.uiSettings.isRotateGesturesEnabled = true
                 ready.uiSettings.isTiltGesturesEnabled = true
+
+                ready.addOnCameraMoveListener {
+                    if (latestNavActive) {
+                        refresh3DCarSpriteIfNeeded(
+                            ready = ready,
+                            carHeadingDeg = latestNavBearing,
+                            rollDeg = latestCarRoll,
+                            braking = latestCarBraking,
+                        )
+                    }
+                }
 
                 ready.addOnMapClickListener { clickedLatLng ->
                     val routes = latestRoutes
@@ -282,10 +369,14 @@ fun OpenMapPanel(
         navigationActive,
         navigationLocation,
         navigationBearing,
+        carRollDegrees,
+        carBraking,
         trafficPins,
         mosquePins,
         routeAlternatives,
         selectedRouteIndex,
+        liveTrafficEnabled,
+        traveledFraction,
     ) {
         val ready = map ?: return@LaunchedEffect
         val style = ready.style ?: return@LaunchedEffect
@@ -304,8 +395,15 @@ fun OpenMapPanel(
         )
         style.getLayerAs<SymbolLayer>("nav-yellow-car-layer")?.setProperties(
             visibility(if (navigationActive) Property.VISIBLE else Property.NONE),
-            iconRotate(resolvedBearing.toFloat()),
         )
+        if (navigationActive) {
+            refresh3DCarSpriteIfNeeded(
+                ready = ready,
+                carHeadingDeg = resolvedBearing.toFloat(),
+                rollDeg = carRollDegrees,
+                braking = carBraking,
+            )
+        }
 
         loc?.let {
             style.getSourceAs<GeoJsonSource>("current-position")?.setGeoJson(
@@ -390,8 +488,12 @@ fun OpenMapPanel(
         }
         style.getSourceAs<GeoJsonSource>("mosque-pins")?.setGeoJson(FeatureCollection.fromFeatures(mosqueFeatures))
 
-        val trafficFeatures = trafficPins.map {
-            Feature.fromGeometry(Point.fromLngLat(it.longitude, it.latitude)).apply { addStringProperty("id", it.id) }
+        val trafficFeatures = trafficPins.map { pin ->
+            Feature.fromGeometry(Point.fromLngLat(pin.longitude, pin.latitude)).apply {
+                addStringProperty("id", pin.id)
+                addStringProperty("pinColor", pin.colorHex)
+                addStringProperty("label", pin.label)
+            }
         }
         style.getSourceAs<GeoJsonSource>("traffic-pins")?.setGeoJson(FeatureCollection.fromFeatures(trafficFeatures))
 
@@ -432,6 +534,19 @@ fun OpenMapPanel(
             lineColor(if (isPrayerSelected) "#10B981" else "#29B6F6"),
             lineWidth(7.8f),
         )
+        style.getLayer("google-traffic-layer")?.setProperties(
+            visibility(if (liveTrafficEnabled) Property.VISIBLE else Property.NONE),
+        )
+        val congestionFc = if (liveTrafficEnabled && activePlan != null && activePlan.trafficSpans.isNotEmpty()) {
+            GoogleLiveTrafficRepository.buildCongestionFeatureCollection(
+                geometry = activePlan.geometry,
+                spans = activePlan.trafficSpans,
+                traveledFraction = if (navigationActive) traveledFraction else 0f,
+            )
+        } else {
+            FeatureCollection.fromFeatures(emptyArray())
+        }
+        style.getSourceAs<GeoJsonSource>("selected-route-traffic")?.setGeoJson(congestionFc)
     }
 }
 
@@ -518,90 +633,8 @@ private fun createPrayerStopPinBitmap(): Bitmap {
     return bmp
 }
 
-internal fun createYellowCarBitmap(): Bitmap {
-    val w = 104
-    val h = 124
-    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-    val canvas = Canvas(bmp)
-
-    val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-        color = Color.argb(72, 0, 0, 0)
-    }
-    canvas.drawOval(RectF(20f, 16f, 84f, 114f), shadowPaint)
-
-    val tirePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-        color = Color.parseColor("#1F2937")
-    }
-    canvas.drawRoundRect(RectF(19f, 26f, 28f, 46f), 4f, 4f, tirePaint)
-    canvas.drawRoundRect(RectF(76f, 26f, 85f, 46f), 4f, 4f, tirePaint)
-    canvas.drawRoundRect(RectF(19f, 76f, 28f, 96f), 4f, 4f, tirePaint)
-    canvas.drawRoundRect(RectF(76f, 76f, 85f, 96f), 4f, 4f, tirePaint)
-
-    val bodyRect = RectF(24f, 12f, 80f, 108f)
-    val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-        color = Color.parseColor("#FFD600")
-    }
-    val bodyOutline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 3.5f
-        color = Color.parseColor("#374151")
-    }
-    canvas.drawRoundRect(bodyRect, 20f, 20f, bodyPaint)
-
-    canvas.drawRoundRect(RectF(17f, 42f, 25f, 50f), 3f, 3f, bodyPaint)
-    canvas.drawRoundRect(RectF(17f, 42f, 25f, 50f), 3f, 3f, bodyOutline)
-    canvas.drawRoundRect(RectF(79f, 42f, 87f, 50f), 3f, 3f, bodyPaint)
-    canvas.drawRoundRect(RectF(79f, 42f, 87f, 50f), 3f, 3f, bodyOutline)
-
-    canvas.drawRoundRect(bodyRect, 20f, 20f, bodyOutline)
-
-    val glassPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-        color = Color.parseColor("#1E293B")
-    }
-    val frontWindshield = Path().apply {
-        moveTo(31f, 34f)
-        lineTo(73f, 34f)
-        lineTo(69f, 50f)
-        lineTo(35f, 50f)
-        close()
-    }
-    canvas.drawPath(frontWindshield, glassPaint)
-
-    val roofPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-        color = Color.parseColor("#FFF176")
-    }
-    canvas.drawRoundRect(RectF(34f, 51f, 70f, 77f), 8f, 8f, roofPaint)
-
-    val rearWindow = Path().apply {
-        moveTo(35f, 79f)
-        lineTo(69f, 79f)
-        lineTo(72f, 91f)
-        lineTo(32f, 91f)
-        close()
-    }
-    canvas.drawPath(rearWindow, glassPaint)
-
-    val headlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-        color = Color.parseColor("#FFFDE7")
-    }
-    canvas.drawRoundRect(RectF(30f, 13f, 41f, 18f), 3f, 3f, headlightPaint)
-    canvas.drawRoundRect(RectF(63f, 13f, 74f, 18f), 3f, 3f, headlightPaint)
-
-    val taillightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-        color = Color.parseColor("#D32F2F")
-    }
-    canvas.drawRoundRect(RectF(31f, 103f, 42f, 107f), 2.5f, 2.5f, taillightPaint)
-    canvas.drawRoundRect(RectF(62f, 103f, 73f, 107f), 2.5f, 2.5f, taillightPaint)
-
-    return bmp
-}
+internal fun createYellowCarBitmap(): Bitmap =
+    YellowCar3DPuck.renderBitmap(sizePx = 152, relativeHeadingDeg = 0f, tiltDeg = 58f)
 
 private const val MAX_ROUTES = 4
 private const val DESTINATION_PIN_IMAGE = "destination-drop-pin"
