@@ -1,54 +1,80 @@
 # LaluMana?
 
 [![Build LaluMana APK](https://github.com/ajid77/lalumana/actions/workflows/android.yml/badge.svg)](https://github.com/ajid77/lalumana/actions/workflows/android.yml)
+[![Release](https://img.shields.io/badge/Version-v1.0.0-059669.svg)](https://github.com/ajid77/lalumana/releases)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-green.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-Android%20%7C%20Android%20Auto-blue.svg)](#sokongan-android-auto)
+[![Platform](https://img.shields.io/badge/Platform-Android%20%7C%20Android%20Auto-blue.svg)](#5-sokongan-penuh-android-auto--instrument-cluster)
 
-**LaluMana?** ialah aplikasi navigasi sumber terbuka untuk pemandu Muslim & komuniti di Malaysia pada **Android** dan **Android Auto**. Dibina 100% di atas ekosistem peta terbuka (**MapLibre Native + OpenStreetMap + OSRM**) tanpa memerlukan kunci API berbayar Google Maps, lengkap dengan pengesanan zon waktu solat **JAKIM** secara luar talian (GeoJSON) dan anggaran masjid/surau sepanjang perjalanan.
+> **Pemanduan cara Malaysia. Aplikasi Android dicipta oleh ajid77 dan boleh didownload dari (https://github.com/ajid77/LaluMana) Diinspirasi dari code "Vela Map"**
+
+**LaluMana?** ialah aplikasi navigasi komuniti & teman permusafiran Muslim sumber terbuka untuk Malaysia pada **Android** dan **Android Auto**. Dibina di atas enjin peta vektor **MapLibre Native + OpenStreetMap + OSRM + Valhalla** tanpa memerlukan sebarang kunci API berbayar, lengkap dengan pertimbangan **Fiqh Musafir (Jamak Takdim, Jamak Takhir & Qasar >= 2 Marhalah / 81 km)**, bacaan **Doa Menaiki Kenderaan oleh Qari terkenal dunia**, lapisan **Live Traffic Jam**, serta **Sinopsis Perjalanan** penuh.
 
 ---
 
-## Ciri-Ciri Utama (v1.0.0)
+## Ciri-Ciri Utama (v1.0.0 — Keluaran Utama)
 
-### 1. Navigasi 3D Ala Waze & UI Mesra Pemandu
-- **Peralihan Kamera 2D ke 3D Sinematik:** Kamera peta mencondong secara automatik ke sudut pemanduan 3D (`58°` tilt) dengan **ikon Kereta Kuning** menghala mengikut arah jalan raya.
-- **Banner Belokan Visual Pantas:** Banner latar *peach* di penjuru atas kiri dengan **simbol anak panah hijau** besar (menggantikan teks panjang yang mengganggu fokus), jarak ke simpang seterusnya, nama jalan/lebuh raya, dan kawalan suara.
-- **Auto-Reroute & Audio Ducking:** Pengiraan semula laluan secara automatik apabila tersasar `> 70m` serta panduan suara yang merendahkan bunyi radio/muzik kereta secara automatik (`USAGE_ASSISTANCE_NAVIGATION_GUIDANCE`).
-- **Penamatan Selamat:** Butang bulat `X` di penjuru bawah kanan dengan pengesahan *"Adakah anda pasti?"* bagi mengelakkan tertekan secara tidak sengaja.
+### 1. Fiqh Musafir Pintar, Laluan Singgah Solat & Doa Menaiki Kenderaan
+- **Pertimbangan Automatik 2 Marhalah (`>= 81 km`):** Mengesan perjalanan jauh secara automatik dan membolehkan pemandu memilih mod **`Takdim`**, **`Takhir`**, atau **`Ikut Waktu`** (turut menyokong suis manual *"Saya Musafir"* bagi perjalanan pendek jika sudah berada di luar mukim).
+  - **Jamak Takdim + Qasar:** Membina **Laluan Singgah Solat** melalui masjid/surau R&R terbaik di koridor jalan raya pada waktu pertama (Zohor+Asar `2+2` atau Maghrib+Isyak `3+2`) supaya pemandu tidak perlu berhenti lagi pada waktu kedua.
+  - **Jamak Takhir + Qasar:** Melangkau hentian waktu pertama (mengingatkan niat Jamak Takhir), mengutamakan laluan terus jika sempat tiba sebelum waktu kedua tamat, atau mencari hentian dalam waktu kedua (Asar/Isyak) bagi perjalanan ultra-jauh.
+  - **Pengecualian Subuh:** Sentiasa mencadangkan hentian Subuh sebelum Syuruk kerana Subuh tidak boleh dijamak atau diqasar.
+- **Bacaan Doa Menaiki Kenderaan (Suara Qari Lelaki Terkenal Dunia):**
+  - Membacakan *Surah Az-Zukhruf (43:13–14)* dengan *audio ducking* automatik oleh 4 pilihan Qari terkenal: **Sheikh Mishary Rashid Alafasy**, **Sheikh Abdurrahman As-Sudais**, **Sheikh Maher Al-Muaiqly**, dan **Sheikh Saad Al-Ghamdi** (disimpan dalam *cache* peranti untuk mainan luar talian + *fallback* TTS lelaki bernada dalam).
+  - Boleh ditetapkan kepada: **(1) Setiap kali navigasi bermula**, **(2) Sehari sekali**, atau **(3) Hanya perjalanan melebihi jarak minima** *(lalai `15 km`, boleh diubah bebas)*.
+- **Overlay Waktu Solat JAKIM & Kompas Kiblat Masa Nyata:**
+  - Pengesanan poligon zon waktu solat JAKIM secara luar talian (`jakim_zone_boundaries.geojson`).
+  - Sebaik navigasi bermula, memaparkan **Ikon Bulan Bintang** (waktu solat sasaran), **Ikon Jam** (kiraan detik langsung `H:mm:ss`), dan **Ikon Masjid** (masjid terdekat pada titik masuk waktu) di sebelah Kompas Kiblat.
 
-### 2. Pintar Waktu Solat JAKIM & Kompas Kiblat Sepanjang Laluan
-- **Pengesanan Zon JAKIM Luar Talian:** Menentukan kod zon waktu solat JAKIM secara tepat berdasarkan poligon sempadan `jakim_zone_boundaries.geojson` mengikut koordinat GPS semasa dan sepanjang laluan merentas daerah/negeri.
-- **Overlay Anggaran Waktu Solat Ketika Memandu:** Sebaik navigasi bermula, paparan teks ringkas muncul di sebelah kompas Kiblat:
-  - **Ikon Bulan & Bintang:** Nama dan waktu solat seterusnya.
-  - **Ikon Jam:** Kiraan detik langsung (*live countdown* `H:mm:ss`) menjelang masuk waktu solat.
-  - **Ikon Masjid:** Anggaran lokasi pemandu ketika masuk waktu solat berserta **nama masjid/surau terdekat** di titik perjalanan tersebut.
-- **Overlay Kompas Kiblat Terapung:** Kompas masa nyata menggunakan sensor putaran peranti + deklinasi geomagnetik yang menyala hijau zamrud apabila sejajar dengan arah Kaabah.
+### 2. Kereta Kuning Mesh 3D Interaktif & UI Mesra Pemandu
+- **Model Poligon Kereta Kuning 3D Sebenar:** Berdiri timbul di atas jalan 3D (`58°` tilt), berubah perspektif secara langsung apabila peta diputar/dicondongkan, menyenget sedikit (*body-roll*) ketika membelok tajam, dan menyalakan **lampu brek LED merah** apabila memperlahankan kelajuan.
+- **Pintasan Ikon Lokasi Kebiasaan (`Home`, `Office`, `Tempat Kebiasaan`):** Kotak overlay berikon tulen di skrin mula — ketik untuk terus memandu ke destinasi harian, atau tekan lama / ketik ikon pensel untuk mengedit alamat dan koordinat lokasi.
+- **Banner Belokan Latar Peach & Anak Panah Hijau + Auto Word-Wrap:** Menggantikan teks arahan panjang dengan simbol vektor anak panah hijau besar di penjuru atas kiri, manakala semua teks UI menggunakan pembalutan baris automatik (*word-wrap*) tanpa terpotong.
+- **Bar Telemetri Bawah Navigasi & Penamatan Selamat:** Memaparkan **ETA Tiba** masa nyata, **Tempoh Sesi Aplikasi (`H:mm:ss`)** semenjak aplikasi dibuka (reset apabila keluar aplikasi), serta butang bulat merah `X` dengan pengesahan *"Adakah anda pasti?"*.
 
-### 3. Carian Destinasi Pantas & Pengesahan Drop-Pin OpenStreetMap
-- **Autocomplete Langsung + Penapis `Masjid berdekatan`:** Menggabungkan carian Nominatim, Photon OSM, dan pangkalan data tempat solat tempatan.
-- **Pratonton Drop-Pin 100% Data OpenStreetMap:** Menekan hasil carian menjatuhkan pin merah pada peta dan memaparkan maklumat penuh OSM (alamat, kategori, kemudahan halal/wuduk/OKU/parkir, waktu operasi, telefon) sebelum mengira pilihan laluan.
+### 3. Live Traffic Jam, Amaran Lebuh Raya & Pelaporan Komuniti 8 Keutamaan
+- **Lapisan Live Traffic Jam & Jalur Kesesakan Atas Laluan:** Memaparkan jubin trafik langsung dan insiden jalan raya pada peta telefon serta Android Auto (dengan suis `Trafik Live: ON/OFF`), mewarnakan segmen laluan sesak (**Jingga `#E8923D`**, **Merah `#D93838`**, **Merah Gelap `#A11D1D`**), dan menyemak semula trafik setiap 2 minit.
+- **Amaran Tanda Seru Merah Besar (`!`) 3 Saat di Lebuh Raya:** Apabila memandu laju (`>= 80 km/j`) menghampiri kesesakan teruk dalam jarak `150 m – 3.5 km` di hadapan, amaran merah besar `!` muncul selama 3 saat berserta peringatan suara.
+- **Ikon Segi Tiga Kuning `ALERT` (Tanpa Bulatan Luar, Semasa Navigasi Sahaja):** Menyediakan 8 kategori laporan pengguna jalanan tersusun mengikut keutamaan berserta ikon khusus:
+  1. **Jalan Tutup** *(Kritikal — Lencongan Wajib)*
+  2. **Tanah Runtuh** *(Kritikal — Lencongan Wajib)*
+  3. **Banjir** *(Kritikal — Lencongan Wajib)*
+  4. **Kemalangan**
+  5. **Polis Speed Trap**
+  6. **Objek di Jalanan**
+  7. **Haiwan Mati**
+  8. **Hantu**
+- **Notifikasi Re-Route Wajib dengan Pilihan Laluan Alternatif:** Jika laluan di hadapan terkena laporan kritikal (seperti *Jalan Tutup*) atau tersasar, aplikasi melencong secara automatik sambil memaparkan kad pilihan laluan alternatif (seperti di menu mula).
 
-### 4. Sokongan Penuh Android Auto (`androidx.car.app`)
-- Memaparkan permukaan peta 3D MapLibre + kereta kuning terus pada skrin *head unit* kereta melalui `VirtualDisplay`.
-- Carian **6 Masjid & Surau Terdekat** (`NearbyMosquesCarScreen`) dengan anggaran sempat solat.
-- Paparan **Jadual 5 Waktu Solat JAKIM** (`PrayerTimesCarScreen`) terus di skrin kereta.
+### 4. Pengesahan Ketibaan & Sinopsis Perjalanan Penuh
+- Apabila tiba di destinasi, kad berikon **"Anda telah sampai?"** dipaparkan terlebih dahulu.
+- Sebaik pemandu menekan **"Ya"**, muncul modal besar **Sinopsis Perjalanan** lengkap dengan ikon setiap metrik:
+  - **Jumlah Jarak Keseluruhan**
+  - **Tempoh Kenderaan Bergerak (`H:mm:ss`)**
+  - **Kelajuan Purata (`km/j`)**
+  - **Kekerapan Berhenti `0 KM/Jam` (`> 1 Minit`)** sebelum kembali bergerak *(indikator kesesakan Trafik Jam)*
+  - **Kelajuan Maksima (`km/j`)**
+  - **Ringkasan Insiden Penting** yang ditemui/dilaporkan sepanjang perjalanan (*Objek, Hantu, Kemalangan*, dsb.)
+
+### 5. Sokongan Penuh Android Auto & Instrument Cluster
+- Dioptimumkan mengikut kaedah **Vela Maps** (`minCarApiLevel = 1`, `targetSdk = 35`, `<queries>` Android 11+, `HostValidator.ALLOW_ALL_HOSTS_VALIDATOR`, `distractionOptimized`, alias `APP_MAPS`, serta `ClusterCarSession` untuk skrin meter pemandu).
+- Memaparkan kereta kuning 3D, lapisan *Live Traffic*, carian 6 Masjid/Surau terdekat, jadual 5 waktu solat JAKIM, serta butang diagnostik **`Status Android Auto`** di telefon untuk perkongsian 1-klik APK ke **King Installer**.
 
 ---
 
 ## Muat Turun & Pemasangan APK
 
-### Pilihan A: Muat Turun Terus dari GitHub Actions / Releases (Tanpa Perlu Build)
-1. Pergi ke tab [**Actions**](https://github.com/ajid77/lalumana/actions) atau [**Releases**](https://github.com/ajid77/lalumana/releases) di repositori ini.
-2. Klik binaan paling terkini pada *branch* `main` dan muat turun artifak **`LaluMana-debug-apk`**.
-3. Ekstrak dan pasang `LaluMana-debug.apk` pada telefon Android anda.
-4. Buka **LaluMana?** sekali di telefon terlebih dahulu dan benarkan akses **Lokasi (Precise)** serta **Notifikasi**.
+### Pilihan A: Muat Turun Terus dari GitHub Releases / Actions
+1. Pergi ke halaman [**Releases**](https://github.com/ajid77/lalumana/releases) (atau tab [**Actions**](https://github.com/ajid77/lalumana/actions)) di repositori ini.
+2. Muat turun fail **`LaluMana-debug.apk`** daripada keluaran terkini **`v1.0.0`**.
+3. Pasang pada peranti Android anda, buka **LaluMana?** sekali, dan benarkan akses **Lokasi (Precise)** serta **Notifikasi**.
 
-### Tip Mengaktifkan LaluMana? di Android Auto (Sideload APK)
-Oleh sebab APK ujian dipasang di luar Google Play Store, aktifkan tetapan pembangun Android Auto sekali sahaja:
-1. Buka **Settings** telefon -> **Connected devices** -> **Connection preferences** -> **Android Auto**.
-2. Skrol ke bawah dan ketik **Version** sebanyak **10 kali** sehingga mod pembangun diaktifkan.
-3. Ketik menu **3 titik** (atas kanan) -> **Developer settings**.
-4. Tandakan kotak **Unknown sources**.
+### Cara Mengaktifkan LaluMana? di Android Auto (Sideload Kaedah Vela / King Installer)
+Oleh sebab Android Auto menyemak rekod pemasang Google Play (`com.android.vending`) bagi aplikasi kategori `NAVIGATION` yang dipasang di luar Play Store:
+1. Buka **LaluMana?** di telefon -> ketik **`Status Android Auto`** di bawah Menu Utama -> tekan **`Kongsi APK ke King Installer`** (dan pasang semula menggunakan [King Installer](https://github.com/fcaronte/KingInstaller/releases) dengan pakej pemasang `com.android.vending`).
+2. Buka **Settings** telefon -> **Connected devices** -> **Connection preferences** -> **Android Auto**.
+3. Skrol ke bawah dan ketik **Version** sebanyak **10 kali** untuk membuka mod pembangun.
+4. Buka menu **3 titik** (atas kanan) -> **Developer settings** -> tandakan **Unknown sources**.
+5. **Force stop** aplikasi Android Auto sekali di telefon dan sambungkan semula ke kereta.
 
 ---
 
@@ -66,38 +92,37 @@ Fail APK akan dijana di: `app/build/outputs/apk/debug/app-debug.apk`.
 
 ---
 
-## Struktur Projek
+## Struktur Modul Kod Sumber (`v1.0.0`)
 
-- `app/src/main/java/my/muslimmaps/MainActivity.kt` — UI utama Jetpack Compose, carian autocomplete, pengesahan pin OSM, dan overlay anggaran waktu solat.
-- `app/src/main/java/my/muslimmaps/navigation/` — Enjin peta `OpenMapPanel` (MapLibre 2D/3D + kereta kuning), penghalaan `OsrmRoutingRepository`, dan servis GPS latar belakang `NavigationTrackingService`.
-- `app/src/main/java/my/muslimmaps/car/` — Integrasi penuh Android Auto (`MuslimMapsCarAppService`, `CarMapRenderer`, `MuslimMapsCarScreen`, `NearbyMosquesCarScreen`, `PrayerTimesCarScreen`).
-- `app/src/main/java/my/muslimmaps/prayer/` — Penyelesai poligon GeoJSON `JakimZoneResolver` & jadual waktu solat `JakimPrayerTimesRepository`.
-- `app/src/main/java/my/muslimmaps/mosque/` — Carian masjid, surau, dan bilik solat R&R melalui Overpass OpenStreetMap (`NearbyPrayerPlacesRepository`).
-- `app/src/main/java/my/muslimmaps/qibla/` — Kiraan sudut arah Kaabah & kompas terapung (`QiblaCompassOverlay`).
-
----
-
-## Hala Tuju Komuniti (Roadmap)
-
-Lihat [CONTRIBUTING.md](CONTRIBUTING.md) jika anda ingin menyumbang kepada mana-mana sasaran berikut:
-- [ ] Modularisasi kod UI telefon kepada pakej MVVM yang terasing daripada `MainActivity.kt`.
-- [ ] *1-Tap Waypoint* **"Singgah Solat"** sepanjang laluan tanpa membatalkan destinasi akhir.
-- [ ] Penyegerakan awan (*Supabase / PostGIS*) untuk laporan trafik komuniti masa nyata & pengesahan kemudahan surau/masjid.
-- [ ] Panduan suara Bahasa Melayu Malaysia semula jadi & panduan lorong (*lane guidance*).
-- [ ] Mod Musafir automatik (> 81 km / 2 Marhalah) & sokongan peta luar talian penuh Malaysia.
-- [ ] Pelayan *self-hosted* Valhalla & jubin peta Malaysia untuk kelajuan produksi.
+- `app/src/main/java/my/muslimmaps/MainActivity.kt` — Skrin utama Jetpack Compose, carian OSM, pemilih laluan `Takdim`/`Takhir`, dan penyelarasan *overlay*.
+- `app/src/main/java/my/muslimmaps/ui/V1MajorFeaturesOverlay.kt` — Kotak ikon lokasi pantas (`Home`/`Office`/`Tempat Kebiasaan`), bar telemetri bawah, ikon Segi Tiga Kuning `ALERT` tanpa bulatan, pengesahan ketibaan, Sinopsis Perjalanan, dan kredit aplikasi.
+- `app/src/main/java/my/muslimmaps/navigation/` — Peta `OpenMapPanel`, model poligon `YellowCar3DPuck`, penghalaan pelbagai enjin `OsrmRoutingRepository` (OSRM + Valhalla + Elak Tol + Singgah Solat), pengurus audio Qari `DoaKenderaanManager`, dan servis telemetri `NavigationTrackingService`.
+- `app/src/main/java/my/muslimmaps/prayer/` — Perancang Fiqh Musafir `PrayerJourneyPlanner` (`>= 81 km`), penyelesai poligon `JakimZoneResolver`, dan takwim `JakimPrayerTimesRepository`.
+- `app/src/main/java/my/muslimmaps/traffic/` — Enjin jubin trafik langsung & jalur kesesakan `GoogleLiveTrafficRepository`.
+- `app/src/main/java/my/muslimmaps/report/` — Repositori 8 kategori insiden jalanan mengikut keutamaan `CommunityHazardRepository`.
+- `app/src/main/java/my/muslimmaps/places/` — Storan lokasi kebiasaan boleh-edit `QuickTagRepository`.
+- `app/src/main/java/my/muslimmaps/car/` — Integrasi penuh Android Auto, `ClusterCarSession`, & diagnostik `CarAutoReadiness`.
+- `app/src/main/java/my/muslimmaps/mosque/` & `qibla/` — Carian masjid Overpass OSM & kompas Kiblat sensor geomagnetik.
 
 ---
 
-## Atribusi Data & Lesen
+## Hala Tuju Seterusnya (Post-v1.0.0 Roadmap)
 
-- Data peta © [Penyumbang OpenStreetMap](https://www.openstreetmap.org/copyright) (ODbL).
-- Jubin peta vektor oleh [OpenFreeMap](https://openfreemap.org/).
-- Data waktu solat rasmi daripada e-Solat JAKIM & sempadan pentadbiran Malaysia (lihat `app/src/main/assets/MAP_DATA_ATTRIBUTION.txt`).
+Lihat [CONTRIBUTING.md](CONTRIBUTING.md) jika anda ingin menyumbang kepada sasaran komuniti seterusnya:
+- [x] Enjin pelbagai laluan (OSRM + Valhalla + Elak Tol + Laluan Singgah Solat).
+- [x] Pertimbangan Fiqh Musafir 2 Marhalah (`Takdim`, `Takhir`, `Qasar`) & Doa Menaiki Kenderaan Qari Lelaki.
+- [x] Kereta Kuning Mesh 3D Interaktif, Live Traffic Jam, Amaran Lebuh Raya `>= 80 km/j`, & Sinopsis Perjalanan.
+- [ ] Penyegerakan awan masa nyata (*Supabase / PostGIS*) supaya laporan 8 kategori insiden jalanan & status kemudahan surau dikongsi serentak merentas semua peranti pengguna.
+- [ ] Panduan suara arahan belokan Bahasa Melayu Malaysia semula jadi & panduan lorong (*lane guidance*).
+- [ ] Pakej peta & penghalaan luar talian penuh Malaysia (*Offline PMTiles*).
+
+---
+
+## Atribusi Data, Lesen & Kredit Pencipta
+
+- Data peta © [Penyumbang OpenStreetMap](https://www.openstreetmap.org/copyright) (ODbL) & jubin vektor oleh [OpenFreeMap](https://openfreemap.org/).
+- Data waktu solat rasmi daripada e-Solat JAKIM & bacaan ayat Al-Quran oleh Qari menerusi arkib terbuka EveryAyah.
+- Sebahagian seni bina peta 3D, lapisan trafik, dan keserasian Android Auto diadaptasi daripada projek sumber terbuka **Vela Maps** (GPLv3).
 - Kod sumber aplikasi ini dilesenkan di bawah **[GNU General Public License v3.0 (GPL-3.0)](LICENSE)**.
-
----
-
-## Kredit Pencipta
 
 > **Pemanduan cara Malaysia. Aplikasi Android dicipta oleh ajid77 dan boleh didownload dari (https://github.com/ajid77/LaluMana) Diinspirasi dari code "Vela Map"**
