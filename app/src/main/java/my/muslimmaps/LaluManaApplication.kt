@@ -12,6 +12,7 @@ class LaluManaApplication : Application() {
         super.onCreate()
         MapLibre.getInstance(this)
         GuidanceState.markAppSessionStarted(SystemClock.elapsedRealtime())
+        GuidanceState.initAudioMode(this)
         GoogleLiveTrafficRepository.initAndReadEnabled(this)
         DoaKenderaanManager.precacheQariAudioAsync(this)
     }

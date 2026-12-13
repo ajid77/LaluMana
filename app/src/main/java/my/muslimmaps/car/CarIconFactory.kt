@@ -15,8 +15,9 @@ internal object CarIconFactory {
     private val maneuverCache = ConcurrentHashMap<Int, CarIcon>()
     private val symbolCache = ConcurrentHashMap<String, CarIcon>()
 
-    val voiceOnIcon: CarIcon by lazy { buildVoiceIcon(muted = false) }
-    val voiceMutedIcon: CarIcon by lazy { buildVoiceIcon(muted = true) }
+    val voiceOnIcon: CarIcon by lazy { buildVoiceIcon(mode = 0) }
+    val voiceAlertsOnlyIcon: CarIcon by lazy { buildVoiceIcon(mode = 1) }
+    val voiceMutedIcon: CarIcon by lazy { buildVoiceIcon(mode = 2) }
     val mosqueIcon: CarIcon by lazy { buildMosqueIcon() }
     val prayerClockIcon: CarIcon by lazy { buildPrayerClockIcon() }
     val trafficOnIcon: CarIcon by lazy { buildTrafficLightsIcon(active = true) }
@@ -83,12 +84,17 @@ internal object CarIconFactory {
         CarIcon.Builder(IconCompat.createWithBitmap(bmp)).build()
     }
 
-    private fun buildVoiceIcon(muted: Boolean): CarIcon {
+    private fun buildVoiceIcon(mode: Int): CarIcon {
         val size = 64
         val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
+        val tint = when (mode) {
+            1 -> Color.rgb(255, 202, 40)   // Amaran sahaja (Amber/Kuning)
+            2 -> Color.rgb(255, 112, 67)   // Senyap (Merah-Jingga)
+            else -> Color.WHITE            // Notifikasi Penuh
+        }
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (muted) Color.rgb(255, 112, 67) else Color.WHITE
+            color = tint
             style = Paint.Style.STROKE
             strokeWidth = 5.5f
             strokeCap = Paint.Cap.ROUND
@@ -99,12 +105,24 @@ internal object CarIconFactory {
             lineTo(36f, 50f); lineTo(24f, 39f); lineTo(14f, 39f); close()
         }
         canvas.drawPath(speaker, paint)
-        if (muted) {
-            canvas.drawLine(43f, 23f, 55f, 41f, paint)
-            canvas.drawLine(55f, 23f, 43f, 41f, paint)
-        } else {
-            canvas.drawArc(34f, 20f, 48f, 44f, -45f, 90f, false, paint)
-            canvas.drawArc(38f, 14f, 56f, 50f, -45f, 90f, false, paint)
+        when (mode) {
+            1 -> {
+                // Tanda seru (!) di sebelah pembesar suara untuk "Amaran sahaja"
+                canvas.drawLine(48f, 18f, 48f, 36f, paint)
+                val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = tint
+                    style = Paint.Style.FILL
+                }
+                canvas.drawCircle(48f, 46f, 3.3f, dotPaint)
+            }
+            2 -> {
+                canvas.drawLine(43f, 23f, 55f, 41f, paint)
+                canvas.drawLine(55f, 23f, 43f, 41f, paint)
+            }
+            else -> {
+                canvas.drawArc(34f, 20f, 48f, 44f, -45f, 90f, false, paint)
+                canvas.drawArc(38f, 14f, 56f, 50f, -45f, 90f, false, paint)
+            }
         }
         return CarIcon.Builder(IconCompat.createWithBitmap(bmp)).build()
     }

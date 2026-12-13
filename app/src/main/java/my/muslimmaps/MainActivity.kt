@@ -72,6 +72,7 @@ import my.muslimmaps.navigation.FamousMaleQari
 import my.muslimmaps.navigation.GuidanceSnapshot
 import my.muslimmaps.navigation.GuidanceState
 import my.muslimmaps.navigation.LiveTrafficGrade
+import my.muslimmaps.navigation.NavAudioMode
 import my.muslimmaps.navigation.MapTrafficPin
 import my.muslimmaps.navigation.NavigationDestination
 import my.muslimmaps.navigation.NavigationTrackingService
@@ -297,6 +298,32 @@ private object AppVectorIcons {
             .build()
     }
 
+    val volumeAlertsOnly: ImageVector by lazy {
+        ImageVector.Builder(name = "VolumeAlertsOnly", defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)
+            .path(fill = SolidColor(Color(0xFFD97706))) {
+                moveTo(4f, 9.5f)
+                horizontalLineTo(8f)
+                lineTo(13f, 5f)
+                verticalLineTo(19f)
+                lineTo(8f, 14.5f)
+                horizontalLineTo(4f)
+                close()
+            }
+            .path(stroke = SolidColor(Color(0xFFD97706)), strokeLineWidth = 2.4f, strokeLineCap = StrokeCap.Round) {
+                moveTo(18f, 7f)
+                lineTo(18f, 13f)
+            }
+            .path(fill = SolidColor(Color(0xFFD97706))) {
+                moveTo(18f, 17.5f)
+                curveToRelative(-0.83f, 0f, -1.5f, -0.67f, -1.5f, -1.5f)
+                reflectiveCurveToRelative(0.67f, -1.5f, 1.5f, -1.5f)
+                reflectiveCurveToRelative(1.5f, 0.67f, 1.5f, 1.5f)
+                reflectiveCurveToRelative(-0.67f, 1.5f, -1.5f, 1.5f)
+                close()
+            }
+            .build()
+    }
+
     val volumeMuted: ImageVector by lazy {
         ImageVector.Builder(name = "VolumeMuted", defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)
             .path(fill = SolidColor(Color(0xFFC62828))) {
@@ -315,6 +342,12 @@ private object AppVectorIcons {
                 lineTo(16f, 14.5f)
             }
             .build()
+    }
+
+    fun audioIconFor(mode: NavAudioMode): ImageVector = when (mode) {
+        NavAudioMode.FULL -> volumeOn
+        NavAudioMode.ALERTS_ONLY -> volumeAlertsOnly
+        NavAudioMode.SILENT -> volumeMuted
     }
 
     val moonStar: ImageVector by lazy {
@@ -631,6 +664,8 @@ private fun LaluManaHome(
     }
     var doaSettings by remember { mutableStateOf(DoaKenderaanManager.readSettings(context)) }
     var showDoaSettingsDialog by remember { mutableStateOf(false) }
+    var showNavAudioMenu by remember { mutableStateOf(false) }
+    var showMainAudioMenu by remember { mutableStateOf(false) }
     var showAndroidAutoDialog by remember { mutableStateOf(false) }
     var quickTags by remember { mutableStateOf(QuickTagRepository.readAll(context)) }
     var editingQuickTag by remember { mutableStateOf<SavedQuickTag?>(null) }
@@ -1758,18 +1793,58 @@ private fun LaluManaHome(
                             )
                         }
 
-                        Surface(
-                            onClick = { GuidanceState.toggleVoiceMute() },
-                            shape = RoundedCornerShape(15.dp),
-                            color = Color.White.copy(alpha = 0.78f),
-                            modifier = Modifier.size(30.dp),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = if (guidanceSnapshot.voiceMuted) AppVectorIcons.volumeMuted else AppVectorIcons.volumeOn,
-                                    contentDescription = if (guidanceSnapshot.voiceMuted) "Suara dimatikan" else "Suara aktif",
-                                    modifier = Modifier.size(16.dp),
-                                )
+                        Box {
+                            Surface(
+                                onClick = { showNavAudioMenu = true },
+                                shape = RoundedCornerShape(15.dp),
+                                color = Color.White.copy(alpha = 0.85f),
+                                modifier = Modifier.size(32.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = AppVectorIcons.audioIconFor(guidanceSnapshot.audioMode),
+                                        contentDescription = guidanceSnapshot.audioMode.titleMs,
+                                        tint = Color.Unspecified,
+                                        modifier = Modifier.size(17.dp),
+                                    )
+                                }
+                            }
+                            DropdownMenu(
+                                expanded = showNavAudioMenu,
+                                onDismissRequest = { showNavAudioMenu = false },
+                            ) {
+                                NavAudioMode.entries.forEach { modeItem ->
+                                    val isCurrent = guidanceSnapshot.audioMode == modeItem
+                                    DropdownMenuItem(
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = AppVectorIcons.audioIconFor(modeItem),
+                                                contentDescription = null,
+                                                tint = Color.Unspecified,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        },
+                                        text = {
+                                            Column {
+                                                Text(
+                                                    text = modeItem.titleMs,
+                                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                                                    softWrap = true,
+                                                )
+                                                Text(
+                                                    text = modeItem.subtitleMs,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    softWrap = true,
+                                                )
+                                            }
+                                        },
+                                        onClick = {
+                                            GuidanceState.setAudioMode(modeItem, context)
+                                            showNavAudioMenu = false
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
@@ -2445,17 +2520,80 @@ private fun LaluManaHome(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Text(
-                                text = "Laporan trafik aktif: $activeReportsCount",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                            Text(
-                                text = "Mod Musafir: ${musafirMode.shortTitle}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFF065F46),
-                                fontWeight = FontWeight.SemiBold,
-                            )
+                            Box {
+                                OutlinedButton(
+                                    onClick = { showMainAudioMenu = true },
+                                    contentPadding = PaddingValues(horizontal = 9.dp, vertical = 4.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = AppVectorIcons.audioIconFor(guidanceSnapshot.audioMode),
+                                        contentDescription = null,
+                                        tint = Color.Unspecified,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                    Spacer(Modifier.width(5.dp))
+                                    Text(
+                                        text = guidanceSnapshot.audioMode.shortBadge,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        softWrap = true,
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = showMainAudioMenu,
+                                    onDismissRequest = { showMainAudioMenu = false },
+                                ) {
+                                    NavAudioMode.entries.forEach { modeItem ->
+                                        val isCurrent = guidanceSnapshot.audioMode == modeItem
+                                        DropdownMenuItem(
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = AppVectorIcons.audioIconFor(modeItem),
+                                                    contentDescription = null,
+                                                    tint = Color.Unspecified,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            },
+                                            text = {
+                                                Column {
+                                                    Text(
+                                                        text = modeItem.titleMs,
+                                                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                                                        softWrap = true,
+                                                    )
+                                                    Text(
+                                                        text = modeItem.subtitleMs,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        softWrap = true,
+                                                    )
+                                                }
+                                            },
+                                            onClick = {
+                                                GuidanceState.setAudioMode(modeItem, context)
+                                                showMainAudioMenu = false
+                                                message = "Audio ditetapkan kepada '${modeItem.titleMs}' (Doa kekal dimainkan)"
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    text = "Mod Musafir: ${musafirMode.shortTitle}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFF065F46),
+                                    fontWeight = FontWeight.SemiBold,
+                                    softWrap = true,
+                                )
+                                Text(
+                                    text = "Laporan aktif: $activeReportsCount",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    softWrap = true,
+                                )
+                            }
                         }
 
                         message?.let { msg ->
@@ -2474,7 +2612,7 @@ private fun LaluManaHome(
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text(
-                                text = "LaluMana? v1.0.0 | OSM + Trafik Live",
+                                text = "LaluMana? v1.0.1 | OSM + Trafik Live",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.82f),
                                 softWrap = true,
@@ -2846,13 +2984,15 @@ private fun LaluManaHome(
             )
         }
 
-        // Dialog Tetapan Bacaan Doa Menaiki Kenderaan & Pilihan Lalai Jamak/Qasar
+        // Dialog Tetapan Notifikasi Audio, Bacaan Doa Menaiki Kenderaan & Pilihan Lalai Jamak/Qasar
         if (showDoaSettingsDialog) {
             DoaAndMusafirSettingsDialog(
+                initialAudioMode = guidanceSnapshot.audioMode,
                 initialDoa = doaSettings,
                 initialMusafirMode = musafirMode,
                 onDismiss = { showDoaSettingsDialog = false },
-                onSave = { updatedDoa, updatedMode ->
+                onSave = { updatedAudioMode, updatedDoa, updatedMode ->
+                    GuidanceState.setAudioMode(updatedAudioMode, context)
                     DoaKenderaanManager.saveSettings(context, updatedDoa)
                     doaSettings = updatedDoa
                     if (updatedMode != musafirMode) {
@@ -3278,12 +3418,14 @@ private fun QuickTagAddressEditorDialog(
 
 @Composable
 private fun DoaAndMusafirSettingsDialog(
+    initialAudioMode: NavAudioMode,
     initialDoa: DoaSettings,
     initialMusafirMode: MusafirPrayerMode,
     onDismiss: () -> Unit,
-    onSave: (DoaSettings, MusafirPrayerMode) -> Unit,
+    onSave: (NavAudioMode, DoaSettings, MusafirPrayerMode) -> Unit,
 ) {
     val context = LocalContext.current
+    var chosenAudioMode by remember { mutableStateOf(initialAudioMode) }
     var selectedMode by remember { mutableStateOf(initialDoa.mode) }
     var selectedQari by remember { mutableStateOf(initialDoa.qari) }
     var distanceInput by remember { mutableStateOf(initialDoa.minDistanceKm.toString()) }
@@ -3419,9 +3561,62 @@ private fun DoaAndMusafirSettingsDialog(
                 HorizontalDivider()
 
                 Text(
+                    text = "Mod Notifikasi Audio Alert:",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    softWrap = true,
+                )
+
+                NavAudioMode.entries.forEach { audioOpt ->
+                    val isAudioPicked = chosenAudioMode == audioOpt
+                    Surface(
+                        onClick = { chosenAudioMode = audioOpt },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isAudioPicked) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        border = if (isAudioPicked) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                imageVector = AppVectorIcons.audioIconFor(audioOpt),
+                                contentDescription = null,
+                                tint = Color.Unspecified,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = audioOpt.titleMs,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Bold,
+                                    softWrap = true,
+                                )
+                                Text(
+                                    text = audioOpt.subtitleMs,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    softWrap = true,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider()
+
+                Text(
                     text = "Bila Doa Menaiki Kenderaan dibacakan:",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
+                    softWrap = true,
+                )
+                Text(
+                    text = "Bacaan doa tetap akan dimainkan mengikut jadual ini tidak kira Notifikasi Audio berada pada mod Penuh, Amaran sahaja, mahupun Senyap.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFF065F46),
                     softWrap = true,
                 )
 
@@ -3429,7 +3624,6 @@ private fun DoaAndMusafirSettingsDialog(
                     DoaTriggerMode.EVERY_START to "1. Setiap kali navigasi bermula",
                     DoaTriggerMode.ONCE_A_DAY to "2. Sehari sekali",
                     DoaTriggerMode.MIN_DISTANCE to "3. Hanya perjalanan melebihi jarak minima",
-                    DoaTriggerMode.DISABLED to "Matikan bacaan suara doa",
                 ).forEach { (modeOption, label) ->
                     val active = selectedMode == modeOption
                     Surface(
@@ -3562,6 +3756,7 @@ private fun DoaAndMusafirSettingsDialog(
                     val cleanKm = distanceInput.filter { it.isDigit() }.toIntOrNull()?.coerceIn(1, 500)
                         ?: DoaSettings.DEFAULT_MIN_DISTANCE_KM
                     onSave(
+                        chosenAudioMode,
                         DoaSettings(mode = selectedMode, minDistanceKm = cleanKm, qari = selectedQari),
                         chosenMusafir,
                     )

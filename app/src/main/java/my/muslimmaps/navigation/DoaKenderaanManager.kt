@@ -70,7 +70,7 @@ enum class DoaTriggerMode(val id: String, val title: String) {
 
     companion object {
         fun fromId(id: String?): DoaTriggerMode =
-            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: EVERY_START
+            entries.firstOrNull { it != DISABLED && it.id.equals(id, ignoreCase = true) } ?: EVERY_START
     }
 }
 
@@ -142,7 +142,7 @@ object DoaKenderaanManager {
             DoaTriggerMode.EVERY_START -> true
             DoaTriggerMode.ONCE_A_DAY -> prefs.getString(KEY_LAST_DATE, "") != todayStr
             DoaTriggerMode.MIN_DISTANCE -> routeDistanceMeters >= settings.minDistanceKm * 1000.0
-            DoaTriggerMode.DISABLED -> false
+            DoaTriggerMode.DISABLED -> true
         }
 
         if (shouldPlay) {
@@ -267,7 +267,7 @@ object DoaKenderaanManager {
                 val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 7_500
                     readTimeout = 10_000
-                    setRequestProperty("User-Agent", "LaluMana/1.0.0 Android")
+                    setRequestProperty("User-Agent", "LaluMana/1.0.1 Android")
                 }
                 try {
                     if (conn.responseCode in 200..299) {

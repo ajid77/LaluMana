@@ -27,6 +27,7 @@ import androidx.lifecycle.LifecycleOwner
 import my.muslimmaps.navigation.GuidanceSnapshot
 import my.muslimmaps.navigation.GuidanceState
 import my.muslimmaps.navigation.LiveTrafficGrade
+import my.muslimmaps.navigation.NavAudioMode
 import my.muslimmaps.navigation.NavigationTrackingService
 import my.muslimmaps.navigation.RoutePoint
 import my.muslimmaps.traffic.GoogleLiveTrafficRepository
@@ -321,15 +322,24 @@ internal class MuslimMapsCarScreen(carContext: CarContext) : Screen(carContext) 
             }
             .build()
 
-    private fun buildVoiceToggleAction(): Action =
-        Action.Builder()
-            .setIcon(if (snapshot.voiceMuted) CarIconFactory.voiceMutedIcon else CarIconFactory.voiceOnIcon)
+    private fun buildVoiceToggleAction(): Action {
+        val icon = when (snapshot.audioMode) {
+            NavAudioMode.FULL -> CarIconFactory.voiceOnIcon
+            NavAudioMode.ALERTS_ONLY -> CarIconFactory.voiceAlertsOnlyIcon
+            NavAudioMode.SILENT -> CarIconFactory.voiceMutedIcon
+        }
+        return Action.Builder()
+            .setIcon(icon)
             .setOnClickListener {
-                GuidanceState.toggleVoiceMute()
-                val msg = if (GuidanceState.snapshot.voiceMuted) "Suara dimatikan" else "Suara diaktifkan"
-                CarToast.makeText(carContext, msg, CarToast.LENGTH_SHORT).show()
+                val nextMode = GuidanceState.cycleAudioMode(carContext)
+                CarToast.makeText(
+                    carContext,
+                    "Audio: ${nextMode.titleMs} (Doa kekal aktif)",
+                    CarToast.LENGTH_SHORT,
+                ).show()
             }
             .build()
+    }
 
     private fun stopNavigation() {
         GuidanceState.stop()

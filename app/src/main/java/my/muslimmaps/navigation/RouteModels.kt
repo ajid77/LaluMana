@@ -1,6 +1,50 @@
 package my.muslimmaps.navigation
 
+import android.content.Context
 import android.os.SystemClock
+
+/**
+ * 3 Mod Notifikasi Audio Navigasi LaluMana? (v1.0.1):
+ * - FULL ("Notifikasi Penuh"): Semua panduan belokan, ketibaan, serta amaran trafik/jalan raya.
+ * - ALERTS_ONLY ("Amaran sahaja"): Hanya amaran penting (Traffic Jam lebuh raya, Lencongan Wajib, & Insiden Komuniti).
+ * - SILENT ("Senyap"): Tiada suara navigasi atau amaran (Bacaan Doa Menaiki Kenderaan TETAP dimainkan mengikut jadual doa).
+ */
+enum class NavAudioMode(
+    val id: String,
+    val titleMs: String,
+    val subtitleMs: String,
+    val shortBadge: String,
+) {
+    FULL(
+        id = "FULL",
+        titleMs = "Notifikasi Penuh",
+        subtitleMs = "Semua arahan belokan, ketibaan & amaran jalanan",
+        shortBadge = "Audio: Notifikasi Penuh",
+    ),
+    ALERTS_ONLY(
+        id = "ALERTS_ONLY",
+        titleMs = "Amaran sahaja",
+        subtitleMs = "Hanya amaran penting (Traffic Jam, Lencongan & Insiden)",
+        shortBadge = "Audio: Amaran sahaja",
+    ),
+    SILENT(
+        id = "SILENT",
+        titleMs = "Senyap",
+        subtitleMs = "Senyapkan arahan & amaran (Bacaan doa tetap dimainkan)",
+        shortBadge = "Audio: Senyap",
+    );
+
+    fun nextMode(): NavAudioMode = when (this) {
+        FULL -> ALERTS_ONLY
+        ALERTS_ONLY -> SILENT
+        SILENT -> FULL
+    }
+
+    companion object {
+        fun fromId(id: String?): NavAudioMode =
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: FULL
+    }
+}
 
 enum class LiveTrafficGrade {
     LIGHT,
@@ -113,6 +157,7 @@ data class GuidanceSnapshot(
     val traveledFraction: Float = 0f,
     val liveTrafficGrade: LiveTrafficGrade? = null,
     val liveTrafficOverlayOn: Boolean = true,
+    val audioMode: NavAudioMode = NavAudioMode.FULL,
     val voiceMuted: Boolean = false,
     val doaBannerActive: Boolean = false,
     val musafirModeId: String = "JAMAK_TAKDIM",
@@ -193,7 +238,8 @@ object GuidanceState {
                 traveledFraction = 0f,
                 liveTrafficGrade = plan.trafficGrade,
                 liveTrafficOverlayOn = snapshot.liveTrafficOverlayOn,
-                voiceMuted = snapshot.voiceMuted,
+                audioMode = snapshot.audioMode,
+                voiceMuted = snapshot.audioMode == NavAudioMode.SILENT,
                 doaBannerActive = showDoaBanner,
                 musafirModeId = musafirModeId,
                 mandatoryRerouteNotice = keepRerouteNotice,
@@ -221,7 +267,8 @@ object GuidanceState {
                 currentLocation = cur.currentLocation,
                 bearingDegrees = cur.bearingDegrees,
                 liveTrafficOverlayOn = cur.liveTrafficOverlayOn,
-                voiceMuted = cur.voiceMuted,
+                audioMode = cur.audioMode,
+                voiceMuted = cur.audioMode == NavAudioMode.SILENT,
                 doaBannerActive = false,
                 musafirModeId = cur.musafirModeId,
                 mandatoryRerouteNotice = null,
@@ -298,8 +345,37 @@ object GuidanceState {
         }
     }
 
+    private const val AUDIO_PREFS = "user_settings"
+    private const val KEY_NAV_AUDIO_MODE = "nav_audio_mode"
+
+    fun initAudioMode(context: Context): NavAudioMode {
+        val saved = context.applicationContext
+            .getSharedPreferences(AUDIO_PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_NAV_AUDIO_MODE, NavAudioMode.FULL.id)
+        val mode = NavAudioMode.fromId(saved)
+        publish(snapshot.copy(audioMode = mode, voiceMuted = mode == NavAudioMode.SILENT))
+        return mode
+    }
+
+    fun setAudioMode(mode: NavAudioMode, context: Context? = null) {
+        context?.applicationContext
+            ?.getSharedPreferences(AUDIO_PREFS, Context.MODE_PRIVATE)
+            ?.edit()
+            ?.putString(KEY_NAV_AUDIO_MODE, mode.id)
+            ?.apply()
+        if (snapshot.audioMode != mode || snapshot.voiceMuted != (mode == NavAudioMode.SILENT)) {
+            publish(snapshot.copy(audioMode = mode, voiceMuted = mode == NavAudioMode.SILENT))
+        }
+    }
+
+    fun cycleAudioMode(context: Context? = null): NavAudioMode {
+        val next = snapshot.audioMode.nextMode()
+        setAudioMode(next, context)
+        return next
+    }
+
     fun toggleVoiceMute() {
-        publish(snapshot.copy(voiceMuted = !snapshot.voiceMuted))
+        cycleAudioMode(null)
     }
 
     fun stop() {
@@ -311,7 +387,8 @@ object GuidanceState {
                 currentLocation = snapshot.currentLocation,
                 bearingDegrees = snapshot.bearingDegrees,
                 liveTrafficOverlayOn = snapshot.liveTrafficOverlayOn,
-                voiceMuted = snapshot.voiceMuted,
+                audioMode = snapshot.audioMode,
+                voiceMuted = snapshot.audioMode == NavAudioMode.SILENT,
                 doaBannerActive = false,
                 musafirModeId = snapshot.musafirModeId,
                 mandatoryRerouteNotice = null,

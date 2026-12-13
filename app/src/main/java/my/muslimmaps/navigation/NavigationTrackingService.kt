@@ -59,6 +59,7 @@ class NavigationTrackingService : Service() {
     private var lastSpeedMps: Float = 0f
     private var lastHighSpeedJamAlertElapsedMs: Long = 0L
     private val handledBlockingHazardIds = HashSet<String>()
+    private val spokenApproachingHazardIds = HashSet<String>()
 
     private var tripInitialized = false
     private var tripStartElapsedMs: Long = 0L
@@ -214,6 +215,7 @@ class NavigationTrackingService : Service() {
             resetTripTelemetry()
             pitstopVisited = false
             handledBlockingHazardIds.clear()
+            spokenApproachingHazardIds.clear()
             GuidanceState.snapshot.route?.let { initialRoute ->
                 GuidanceState.snapshot.currentLocation?.let { startPt ->
                     recordNearbyIncidentsForSynopsis(startPt, initialRoute)
@@ -242,11 +244,11 @@ class NavigationTrackingService : Service() {
         return START_NOT_STICKY
     }
 
+    /**
+     * Bacaan Doa Menaiki Kenderaan TETAP dimainkan tanpa mengira mod Notifikasi Audio
+     * (sama ada Notifikasi Penuh, Amaran sahaja, mahupun Senyap).
+     */
     private fun playDoaMenaikiKenderaan() {
-        if (GuidanceState.snapshot.voiceMuted) {
-            GuidanceState.setDoaBannerActive(false)
-            return
-        }
         doaInProgress = true
         GuidanceState.setDoaBannerActive(true)
         requestNavAudioFocus()
@@ -330,14 +332,26 @@ class NavigationTrackingService : Service() {
     private fun recordNearbyIncidentsForSynopsis(here: RoutePoint, route: RoutePlan) {
         val activeReports = CommunityHazardRepository.readActiveReports(applicationContext)
         for (rep in activeReports) {
-            if (rep.id in encounteredIncidentIds) continue
             val repPt = RoutePoint(rep.latitude, rep.longitude)
-            val nearDriver = GeoMath.distanceMeters(here, repPt) <= 500.0
+            val distFromDriver = GeoMath.distanceMeters(here, repPt)
+            val nearDriver = distFromDriver <= 500.0
             val onCorridor = GeoMath.polylinePassesNear(route.geometry, 0, repPt, 250.0) != null
-            if (nearDriver || onCorridor) {
+
+            if (rep.id !in encounteredIncidentIds && (nearDriver || onCorridor)) {
                 encounteredIncidentIds += rep.id
                 val title = rep.hazardType.titleMs
                 encounteredIncidentCounts[title] = (encounteredIncidentCounts[title] ?: 0) + 1
+            }
+
+            if (rep.id !in spokenApproachingHazardIds && distFromDriver <= 420.0 && onCorridor) {
+                spokenApproachingHazardIds += rep.id
+                if (!doaInProgress && !pendingDoaRecitation) {
+                    speakInstruction(
+                        text = "Caution. ${rep.hazardType.titleMs} reported ahead.",
+                        utteranceId = "nav-hazard-${rep.id}",
+                        isAlert = true,
+                    )
+                }
             }
         }
     }
@@ -493,7 +507,7 @@ class NavigationTrackingService : Service() {
                 )
                 updatedJamAlert = alertObj
                 if (!doaInProgress) {
-                    speakInstruction("Caution! Heavy traffic jam ahead. Slow down.", "nav-jam-warning")
+                    speakInstruction("Caution! Heavy traffic jam ahead. Slow down.", "nav-jam-warning", isAlert = true)
                 }
                 serviceScope.launch {
                     delay(3_050L)
@@ -619,7 +633,7 @@ class NavigationTrackingService : Service() {
         isRerouting = true
         lastRerouteMillis = System.currentTimeMillis()
         if (!doaInProgress) {
-            speakInstruction("Route updated due to road hazard ahead", "nav-reroute")
+            speakInstruction("Route updated due to road hazard ahead", "nav-reroute", isAlert = true)
         }
         val keepStop = if (oldRoute.isPrayerStopRoute && !pitstopVisited) oldRoute.prayerStopPoint else null
         serviceScope.launch {
@@ -660,8 +674,14 @@ class NavigationTrackingService : Service() {
         }
     }
 
-    private fun speakInstruction(text: String, utteranceId: String) {
-        if (!ttsReady || GuidanceState.snapshot.voiceMuted) return
+    private fun speakInstruction(text: String, utteranceId: String, isAlert: Boolean = false) {
+        if (!ttsReady) return
+        val shouldSpeak = when (GuidanceState.snapshot.audioMode) {
+            NavAudioMode.FULL -> true
+            NavAudioMode.ALERTS_ONLY -> isAlert
+            NavAudioMode.SILENT -> false
+        }
+        if (!shouldSpeak) return
         val engine = tts ?: return
         engine.language = Locale.UK
         engine.setPitch(1.0f)
