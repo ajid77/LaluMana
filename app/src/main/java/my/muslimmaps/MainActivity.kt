@@ -1,6 +1,7 @@
 package my.muslimmaps
 
 import android.Manifest
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.location.Location
@@ -8,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Looper
+import android.view.WindowManager
 import android.media.AudioAttributes
 import android.speech.tts.TextToSpeech
 import androidx.activity.ComponentActivity
@@ -42,6 +44,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
@@ -627,6 +630,7 @@ private fun LaluManaHome(
     onExternalConsumed: () -> Unit = {},
 ) {
     val context = LocalContext.current
+    val localView = LocalView.current
     val owner = LocalLifecycleOwner.current
     val focusManager = LocalFocusManager.current
     val density = LocalDensity.current
@@ -763,6 +767,22 @@ private fun LaluManaHome(
             destination != null -> {
                 returnToMainMenu()
             }
+        }
+    }
+
+    // Pastikan skrin telefon sentiasa menyala (ALWAYS ON) sepanjang mod navigasi aktif
+    DisposableEffect(navigating, localView) {
+        val window = (context as? Activity)?.window
+        if (navigating) {
+            localView.keepScreenOn = true
+            window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            localView.keepScreenOn = false
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            localView.keepScreenOn = false
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
     }
 
@@ -1446,115 +1466,140 @@ private fun LaluManaHome(
                     )
                 }
 
-                // Search Bar di bawah Kompas Qiblat (menyokong wrap teks & butang pilihan carian Masjid berdekatan)
+                // Destinasi Search Bar Berbingkai Kontras Tinggi (agar kotak destinasi jauh lebih menyerlah di atas peta)
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    tonalElevation = 4.dp,
-                    shadowElevation = 6.dp,
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.98f),
+                    border = BorderStroke(1.8.dp, Color(0xFF059669)),
+                    tonalElevation = 6.dp,
+                    shadowElevation = 10.dp,
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Row(
+                        // Kotak Input Destinasi Dalam (Framed Destination Input Box) yang menyerlah
+                        Surface(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            shape = RoundedCornerShape(15.dp),
+                            color = Color(0xFFECFDF5),
+                            border = BorderStroke(1.6.dp, Color(0xFF10B981)),
+                            shadowElevation = 2.dp,
                         ) {
-                            if (destination != null) {
-                                Surface(
-                                    onClick = { returnToMainMenu() },
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = MaterialTheme.colorScheme.surfaceVariant,
-                                    modifier = Modifier.size(30.dp),
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = AppVectorIcons.backArrow,
-                                            contentDescription = "Kembali ke menu utama",
-                                            modifier = Modifier.size(16.dp),
-                                        )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                if (destination != null) {
+                                    Surface(
+                                        onClick = { returnToMainMenu() },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = Color.White,
+                                        border = BorderStroke(1.dp, Color(0xFF10B981)),
+                                        modifier = Modifier.size(34.dp),
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = AppVectorIcons.backArrow,
+                                                contentDescription = "Kembali ke menu utama",
+                                                tint = Color(0xFF065F46),
+                                                modifier = Modifier.size(17.dp),
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = Color(0xFF059669),
+                                        modifier = Modifier.size(34.dp),
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = AppVectorIcons.search,
+                                                contentDescription = "Cari destinasi",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
                                     }
                                 }
-                            } else {
-                                Icon(
-                                    imageVector = AppVectorIcons.search,
-                                    contentDescription = "Cari destinasi",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
 
-                            Box(
-                                modifier = Modifier.weight(1f),
-                                contentAlignment = Alignment.CenterStart,
-                            ) {
-                                if (query.isEmpty()) {
-                                    val hintText = if (mosqueOnlyFilter) {
-                                        "Cari lokasi masjid atau surau berdekatan dengan anda..."
-                                    } else if (location == null) {
-                                        "Sedang mengesan lokasi GPS anda sebelum mencari destinasi..."
-                                    } else {
-                                        "Ke mana anda ingin tuju? Taip nama tempat atau masjid..."
+                                Box(
+                                    modifier = Modifier.weight(1f),
+                                    contentAlignment = Alignment.CenterStart,
+                                ) {
+                                    if (query.isEmpty()) {
+                                        val hintText = if (mosqueOnlyFilter) {
+                                            "Cari lokasi masjid atau surau berdekatan dengan anda..."
+                                        } else if (location == null) {
+                                            "Sedang mengesan lokasi GPS anda sebelum mencari destinasi..."
+                                        } else {
+                                            "Ke mana anda ingin tuju? Taip nama tempat atau masjid..."
+                                        }
+                                        Text(
+                                            text = hintText,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            lineHeight = 18.sp,
+                                            color = Color(0xFF065F46),
+                                            softWrap = true,
+                                        )
                                     }
-                                    Text(
-                                        text = hintText,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        lineHeight = 16.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        softWrap = true,
-                                        
+                                    BasicTextField(
+                                        value = query,
+                                        onValueChange = { next ->
+                                            suppressSuggestionFetch = false
+                                            query = next
+                                        },
+                                        textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                            color = Color(0xFF111827),
+                                            fontWeight = FontWeight.Bold,
+                                            lineHeight = 20.sp,
+                                        ),
+                                        cursorBrush = SolidColor(Color(0xFF059669)),
+                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                        keyboardActions = KeyboardActions(onSearch = { submitDirectSearch(query) }),
+                                        modifier = Modifier.fillMaxWidth(),
                                     )
                                 }
-                                BasicTextField(
-                                    value = query,
-                                    onValueChange = { next ->
-                                        suppressSuggestionFetch = false
-                                        query = next
-                                    },
-                                    textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        lineHeight = 18.sp,
-                                    ),
-                                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                    keyboardActions = KeyboardActions(onSearch = { submitDirectSearch(query) }),
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            }
 
-                            if (searchingSuggestions) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp,
-                                )
-                            }
+                                if (searchingSuggestions) {
+                                    CircularProgressIndicator(
+                                        color = Color(0xFF059669),
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.2.dp,
+                                    )
+                                }
 
-                            if (query.isNotEmpty()) {
-                                Surface(
-                                    onClick = {
-                                        suppressSuggestionFetch = true
-                                        query = ""
-                                        if (!mosqueOnlyFilter) {
-                                            suggestions = emptyList()
-                                            showSuggestions = false
+                                if (query.isNotEmpty()) {
+                                    Surface(
+                                        onClick = {
+                                            suppressSuggestionFetch = true
+                                            query = ""
+                                            if (!mosqueOnlyFilter) {
+                                                suggestions = emptyList()
+                                                showSuggestions = false
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = Color.White,
+                                        border = BorderStroke(1.dp, Color(0xFFA7F3D0)),
+                                        modifier = Modifier.size(28.dp),
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = AppVectorIcons.closeX,
+                                                contentDescription = "Padam carian",
+                                                tint = Color(0xFF065F46),
+                                                modifier = Modifier.size(14.dp),
+                                            )
                                         }
-                                    },
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = MaterialTheme.colorScheme.surfaceVariant,
-                                    modifier = Modifier.size(28.dp),
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = AppVectorIcons.closeX,
-                                            contentDescription = "Padam carian",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(14.dp),
-                                        )
                                     }
                                 }
                             }
@@ -2612,7 +2657,7 @@ private fun LaluManaHome(
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text(
-                                text = "LaluMana? v1.0.1 | OSM + Trafik Live",
+                                text = "LaluMana? v1.0.2 | Skrin Sentiasa ON",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.82f),
                                 softWrap = true,
@@ -2622,7 +2667,7 @@ private fun LaluManaHome(
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                             ) {
                                 Text(
-                                    text = "Status Android Auto",
+                                    text = "Aktifkan Android Auto",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
                                     softWrap = true,
@@ -3140,15 +3185,28 @@ private fun AndroidAutoReadinessDialog(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
-    val status: AndroidAutoCheckResult = remember { CarAutoReadiness.inspect(context) }
+    val owner = LocalLifecycleOwner.current
+    var status by remember { mutableStateOf(CarAutoReadiness.inspect(context)) }
+
+    // Semak semula status secara langsung setiap kali pengguna kembali dari skrin Tetapan / King Installer
+    DisposableEffect(owner) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                status = CarAutoReadiness.inspect(context)
+            }
+        }
+        owner.lifecycle.addObserver(obs)
+        onDispose { owner.lifecycle.removeObserver(obs) }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                text = "Kesediaan Android Auto (Kaedah Vela)",
+                text = "Pengaktifan Penuh Android Auto Malaysia",
                 style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
+                fontWeight = FontWeight.ExtraBold,
+                softWrap = true,
             )
         },
         text = {
@@ -3162,7 +3220,7 @@ private fun AndroidAutoReadinessDialog(
                     shape = RoundedCornerShape(12.dp),
                     color = if (status.isReadyForCar) Color(0xFFECFDF5) else Color(0xFFFFFBEB),
                     border = BorderStroke(
-                        1.dp,
+                        1.4.dp,
                         if (status.isReadyForCar) Color(0xFF10B981) else Color(0xFFF59E0B),
                     ),
                     modifier = Modifier.fillMaxWidth(),
@@ -3173,67 +3231,107 @@ private fun AndroidAutoReadinessDialog(
                     ) {
                         Text(
                             text = if (status.isReadyForCar) {
-                                "Rekod Pemasang: Sedia untuk Android Auto"
+                                "STATUS: SEDIA UNTUK SKRIN KERETA ANDROID AUTO"
                             } else {
-                                "Rekod Pemasang: Belum didaftarkan sebagai Google Play"
+                                "STATUS: PERLU PENDAFTARAN PEMASANG PLAY STORE"
                             },
                             style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.ExtraBold,
                             color = if (status.isReadyForCar) Color(0xFF065F46) else Color(0xFFB45309),
+                            softWrap = true,
                         )
                         val gmsStatus = when {
-                            status.playServicesIsSystem -> "Sistem (OK)"
+                            status.playServicesIsSystem -> "Sistem Rasmi (OK)"
                             status.playServicesInstalled -> "Sandboxed"
                             else -> "Tiada"
                         }
                         val autoStatus = if (status.androidAutoInstalled) "Dipasang (OK)" else "Tidak ditemui"
-                        val instPkg = status.installingPackage ?: "tiada (sideload)"
-                        val initPkg = status.initiatingPackage ?: "tiada (sideload)"
-                        Text(text = "Google Play Services: $gmsStatus", style = MaterialTheme.typography.bodySmall)
-                        Text(text = "Aplikasi Android Auto: $autoStatus", style = MaterialTheme.typography.bodySmall)
-                        Text(text = "Installing pkg: $instPkg", style = MaterialTheme.typography.bodySmall)
-                        Text(text = "Initiating pkg: $initPkg", style = MaterialTheme.typography.bodySmall)
+                        val bgLocStatus = if (status.backgroundLocationGranted) "Sepanjang Masa (OK)" else "Perlu 'Allow all the time'"
+                        val batStatus = if (status.batteryUnrestricted) "Tiada Sekatan (OK)" else "Perlu 'Unrestricted'"
+                        val instPkg = status.installingPackage ?: "sideload biasa"
+                        val initPkg = status.initiatingPackage ?: "sideload biasa"
+
+                        Text(text = "1. Google Play Services: $gmsStatus", style = MaterialTheme.typography.bodySmall, softWrap = true)
+                        Text(text = "2. Aplikasi Android Auto: $autoStatus", style = MaterialTheme.typography.bodySmall, softWrap = true)
+                        Text(text = "3. GPS Latar Belakang: $bgLocStatus", style = MaterialTheme.typography.bodySmall, softWrap = true)
+                        Text(text = "4. Optimasi Bateri: $batStatus", style = MaterialTheme.typography.bodySmall, softWrap = true)
+                        Text(text = "5. Pemasang (Installer): $instPkg / $initPkg", style = MaterialTheme.typography.bodySmall, softWrap = true)
                     }
                 }
 
                 Text(
-                    text = "Mengikut penemuan Vela Maps, Android Auto menyemak sama ada APK navigasi dipasang oleh 'com.android.vending' (Google Play). Untuk memaparkan LaluMana? di skrin kereta:",
-                    style = MaterialTheme.typography.bodySmall,
+                    text = "Panduan Pantas Pengguna Malaysia (Proton / Perodua / Honda / Toyota / Player Android):",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF065F46),
+                    softWrap = true,
                 )
                 Text(
-                    text = "1. Tekan 'Kongsi APK ke King Installer' di bawah dan pilih King Installer (set installer package: com.android.vending) untuk memasang semula APK ini.",
+                    text = "- Langkah A: Benarkan Bateri 'Tiada Sekatan' & Lokasi 'Sepanjang Masa' supaya peta kereta terus bergerak apabila skrin telefon terkunci.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    softWrap = true,
                 )
                 Text(
-                    text = "2. Buka Tetapan Android Auto -> ketik Version 10 kali -> Developer settings -> aktifkan Unknown sources.",
+                    text = "- Langkah B: Android Auto menyembunyikan aplikasi navigasi luar Play Store melainkan dipasang melalui King Installer dengan kod pakej 'com.android.vending'. Tekan butang Kongsi APK di bawah (kod 'com.android.vending' disalin automatik ke clipboard anda!).",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    softWrap = true,
                 )
                 Text(
-                    text = "3. Force stop aplikasi Android Auto sekali dan sambung semula ke kereta.",
+                    text = "- Langkah C: Dalam Tetapan Android Auto -> ketik Version 10 kali -> Developer settings -> aktifkan 'Unknown sources' & set Application Mode ke 'Developer', kemudian Force Stop Android Auto sekali.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    softWrap = true,
                 )
+
+                if (!status.batteryUnrestricted) {
+                    FilledTonalButton(
+                        onClick = { CarAutoReadiness.requestUnrestrictedBattery(context) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("1. Benarkan Bateri Tanpa Sekatan (Wajib Kereta)", softWrap = true)
+                    }
+                }
+
+                if (!status.backgroundLocationGranted) {
+                    FilledTonalButton(
+                        onClick = { CarAutoReadiness.openAppDetailsSettings(context) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("2. Set Lokasi 'Allow All The Time'", softWrap = true)
+                    }
+                }
 
                 Button(
                     onClick = { CarAutoReadiness.shareInstalledApkForKingInstaller(context) },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF059669)),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("Kongsi APK ke King Installer")
+                    Text(
+                        text = "Kongsi APK ke King Installer (Salin com.android.vending)",
+                        fontWeight = FontWeight.Bold,
+                        softWrap = true,
+                    )
+                }
+
+                if (!status.kingInstallerPresent) {
+                    OutlinedButton(
+                        onClick = { CarAutoReadiness.openKingInstallerDownloadPage(context) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Muat Turun King Installer (GitHub Rasmi)", softWrap = true)
+                    }
                 }
 
                 OutlinedButton(
                     onClick = { CarAutoReadiness.openAndroidAutoSettings(context) },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("Buka Tetapan Android Auto")
+                    Text("Buka Tetapan Android Auto Telefon", softWrap = true)
                 }
             }
         },
         confirmButton = {
             TextButton(onClick = onDismiss) {
-                Text("Tutup")
+                Text("Selesai", fontWeight = FontWeight.Bold)
             }
         },
     )

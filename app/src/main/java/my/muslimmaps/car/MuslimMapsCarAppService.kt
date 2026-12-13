@@ -8,6 +8,8 @@ import androidx.car.app.CarToast
 import androidx.car.app.Screen
 import androidx.car.app.Session
 import androidx.car.app.SessionInfo
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
 import androidx.car.app.model.Action
 import androidx.car.app.model.ActionStrip
 import androidx.car.app.model.Template
@@ -63,7 +65,31 @@ private class MuslimMapsCarSession : Session() {
     private val sessionScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var mainScreen: MuslimMapsCarScreen? = null
 
+    init {
+        lifecycle.addObserver(object : DefaultLifecycleObserver {
+            override fun onCreate(owner: LifecycleOwner) {
+                runCatching {
+                    ContextCompat.startForegroundService(
+                        carContext,
+                        Intent(carContext, NavigationTrackingService::class.java)
+                            .setAction(NavigationTrackingService.ACTION_HOLD_FOR_CAR),
+                    )
+                }
+            }
+
+            override fun onDestroy(owner: LifecycleOwner) {
+                runCatching {
+                    carContext.startService(
+                        Intent(carContext, NavigationTrackingService::class.java)
+                            .setAction(NavigationTrackingService.ACTION_RELEASE_CAR),
+                    )
+                }
+            }
+        })
+    }
+
     override fun onCreateScreen(intent: Intent): Screen {
+        GuidanceState.initAudioMode(carContext)
         GoogleLiveTrafficRepository.initAndReadEnabled(carContext)
         val screen = MuslimMapsCarScreen(carContext)
         mainScreen = screen
@@ -151,7 +177,7 @@ private class MuslimMapsCarSession : Session() {
             connectTimeout = 7_000
             readTimeout = 7_000
             setRequestProperty("Accept", "application/json")
-            setRequestProperty("User-Agent", "LaluMana/0.4.1 AndroidAuto")
+            setRequestProperty("User-Agent", "LaluMana/1.0.2 AndroidAuto")
         }
         return try {
             if (conn.responseCode !in 200..299) return null

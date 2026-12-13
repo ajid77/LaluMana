@@ -45,6 +45,7 @@ class NavigationTrackingService : Service() {
     private var pendingDoaRecitation = false
     private var doaInProgress = false
     private var pitstopVisited = false
+    private var carSessionHolding = false
 
     private var lastSpokenStep = -1
     private var offRouteCount = 0
@@ -151,10 +152,32 @@ class NavigationTrackingService : Service() {
     @SuppressLint("MissingPermission")
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
+            ACTION_HOLD_FOR_CAR -> {
+                carSessionHolding = true
+                val noteText = if (GuidanceState.snapshot.active) "Following your route" else "Android Auto disambungkan"
+                val carNote = notification(noteText)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    startForeground(NOTIFICATION_ID, carNote, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
+                } else {
+                    startForeground(NOTIFICATION_ID, carNote)
+                }
+                return START_STICKY
+            }
+            ACTION_RELEASE_CAR -> {
+                carSessionHolding = false
+                if (!GuidanceState.snapshot.active) {
+                    stopSelf()
+                }
+                return START_NOT_STICKY
+            }
             ACTION_STOP_NAVIGATION -> {
                 DoaKenderaanManager.stopActivePlayback()
                 GuidanceState.stop()
-                stopSelf()
+                if (carSessionHolding) {
+                    updateForegroundNotification("Android Auto disambungkan")
+                } else {
+                    stopSelf()
+                }
                 return START_NOT_STICKY
             }
             ACTION_SNOOZE_ARRIVAL -> {
@@ -388,7 +411,9 @@ class NavigationTrackingService : Service() {
         val old = GuidanceState.snapshot
         val route = old.route ?: return
         if (!old.active || route.steps.isEmpty()) {
-            stopSelf()
+            if (!carSessionHolding) {
+                stopSelf()
+            }
             return
         }
 
@@ -765,6 +790,8 @@ class NavigationTrackingService : Service() {
         private const val HIGHWAY_CRUISING_THRESHOLD_KMH = 80f
         private const val JAM_ALERT_COOLDOWN_MS = 90_000L
         const val ACTION_STOP_NAVIGATION = "my.muslimmaps.navigation.STOP"
+        const val ACTION_HOLD_FOR_CAR = "my.muslimmaps.navigation.HOLD_FOR_CAR"
+        const val ACTION_RELEASE_CAR = "my.muslimmaps.navigation.RELEASE_CAR"
         const val ACTION_SNOOZE_ARRIVAL = "my.muslimmaps.navigation.SNOOZE_ARRIVAL"
         const val ACTION_FORCE_ARRIVAL_PROMPT = "my.muslimmaps.navigation.FORCE_ARRIVAL_PROMPT"
         const val ACTION_SKIP_DOA = "my.muslimmaps.navigation.SKIP_DOA"

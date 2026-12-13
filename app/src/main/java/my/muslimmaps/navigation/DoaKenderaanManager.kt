@@ -16,42 +16,48 @@ import java.util.Locale
 import java.util.concurrent.Executors
 
 /**
- * Pilihan Qari Lelaki Terkenal & Berpengaruh Dunia (bacaan tulen Surah Az-Zukhruf 43:13-14 dari arkib EveryAyah.com):
- * Dimuat turun & disimpan ke dalam cache tempatan peranti supaya mainan seterusnya berjalan serta-merta walaupun luar talian.
+ * Pilihan Qari Lelaki Terkenal & Berpengaruh Dunia untuk Doa Memulakan Perjalanan Versi Pendek:
+ * Menggabungkan sebahagian Surah Az-Zukhruf ayat 13 (bermula tepat pada "Subhanallazi sakh-khara lana...")
+ * dan ayat 14 ("Wa inna ila Rabbina lamunqalibun"), tanpa mukadimah awal ayat 13 & tanpa Bismillah penuh.
  */
 enum class FamousMaleQari(
     val id: String,
     val displayName: String,
     val roleSubtitle: String,
     val everyAyahFolder: String,
+    val ayah13DuaStartRatio: Float,
 ) {
     MISHARY_ALAFASY(
         id = "MISHARY_ALAFASY",
         displayName = "Sheikh Mishary Rashid Alafasy",
         roleSubtitle = "Imam Masjid Al-Kabir, Kuwait",
         everyAyahFolder = "Alafasy_128kbps",
+        ayah13DuaStartRatio = 0.45f,
     ),
     ABDURRAHMAN_SUDAIS(
         id = "ABDURRAHMAN_SUDAIS",
         displayName = "Sheikh Abdurrahman As-Sudais",
         roleSubtitle = "Imam Besar Masjidil Haram, Makkah",
         everyAyahFolder = "Abdurrahmaan_As-Sudais_192kbps",
+        ayah13DuaStartRatio = 0.44f,
     ),
     MAHER_AL_MUAIQLY(
         id = "MAHER_AL_MUAIQLY",
         displayName = "Sheikh Maher Al-Muaiqly",
         roleSubtitle = "Imam Masjidil Haram, Makkah",
         everyAyahFolder = "MaherAlMuaiqly128kbps",
+        ayah13DuaStartRatio = 0.45f,
     ),
     SAAD_AL_GHAMDI(
         id = "SAAD_AL_GHAMDI",
         displayName = "Sheikh Saad Al-Ghamdi",
         roleSubtitle = "Qari & Mantan Imam Masjid Nabawi",
         everyAyahFolder = "Ghamadi_40kbps",
+        ayah13DuaStartRatio = 0.45f,
     );
 
-    fun ayahUrls(): List<Pair<String, String>> = listOf(
-        "001001.mp3" to "https://everyayah.com/data/$everyAyahFolder/001001.mp3",
+    /** Hanya muat turun & mainkan Ayat 13 (dipotong terus ke bahagian doa) + Ayat 14 bagi versi pendek yang padat. */
+    fun shortAyahUrls(): List<Pair<String, String>> = listOf(
         "043013.mp3" to "https://everyayah.com/data/$everyAyahFolder/043013.mp3",
         "043014.mp3" to "https://everyayah.com/data/$everyAyahFolder/043014.mp3",
     )
@@ -83,7 +89,7 @@ data class DoaSettings(
         DoaTriggerMode.EVERY_START -> "Doa: Setiap Kali"
         DoaTriggerMode.ONCE_A_DAY -> "Doa: 1x Sehari"
         DoaTriggerMode.MIN_DISTANCE -> "Doa: >${minDistanceKm} km"
-        DoaTriggerMode.DISABLED -> "Doa: Mati"
+        DoaTriggerMode.DISABLED -> "Doa: Setiap Kali"
     }
 
     companion object {
@@ -98,12 +104,13 @@ object DoaKenderaanManager {
     private const val KEY_QARI = "doa_male_qari"
     private const val KEY_LAST_DATE = "doa_last_recited_date"
 
-    const val ARABIC_TEXT = "\u0628\u0650\u0633\u0652\u0645\u0650 \u0627\u0644\u0644\u064E\u0651\u0647\u0650 \u060C \u0633\u064F\u0628\u0652\u062D\u064E\u0627\u0646\u064E \u0627\u0644\u064E\u0651\u0630\u0650\u064A \u0633\u064E\u062E\u064E\u0651\u0631\u064E \u0644\u064E\u0646\u064E\u0627 \u0647\u064E\u0670\u0630\u064E\u0627 \u0648\u064E\u0645\u064E\u0627 \u0643\u064F\u0646\u064E\u0651\u0627 \u0644\u064E\u0647\u064F \u0645\u064F\u0642\u0652\u0631\u0650\u0646\u0650\u064A\u0646\u064E \u060C \u0648\u064E\u0625\u0650\u0646\u064E\u0651\u0627 \u0625\u0650\u0644\u064E\u0649\u0670 \u0631\u064E\u0628\u0650\u0651\u0646\u064E\u0627 \u0644\u064E\u0645\u064F\u0646\u0652\u0642\u064E\u0644\u0650\u0628\u064F\u0648\u0646\u064E"
-    const val ARABIC_TTS_SCRIPT = "\u0628\u0650\u0633\u0652\u0645\u0650 \u0627\u0644\u0644\u064E\u0651\u0647\u0650 \u0627\u0644\u0631\u064E\u0651\u062D\u0652\u0645\u064E\u0646\u0650 \u0627\u0644\u0631\u064E\u0651\u062D\u0650\u064A\u0645\u0650 . \u0633\u064F\u0628\u0652\u062D\u064E\u0627\u0646\u064E \u0627\u0644\u064E\u0651\u0630\u0650\u064A \u0633\u064E\u062E\u064E\u0651\u0631\u064E \u0644\u064E\u0646\u064E\u0627 \u0647\u064E\u0630\u064E\u0627 \u0648\u064E\u0645\u064E\u0627 \u0643\u064F\u0646\u064E\u0651\u0627 \u0644\u064E\u0647\u064F \u0645\u064F\u0642\u0652\u0631\u0650\u0646\u0650\u064A\u0646\u064E \u060C \u0648\u064E\u0625\u0650\u0646\u064E\u0651\u0627 \u0625\u0650\u0644\u064E\u0649 \u0631\u064E\u0628\u0650\u0651\u0646\u064E\u0627 \u0644\u064E\u0645\u064F\u0646\u0652\u0642\u064E\u0644\u0650\u0628\u064F\u0648\u0646\u064E"
+    // Versi Pendek: Sebahagian Surah Az-Zukhruf (43:13) + Ayat 14
+    const val ARABIC_TEXT = "\u0633\u064F\u0628\u0652\u062D\u064E\u0627\u0646\u064E \u0627\u0644\u064E\u0651\u0630\u0650\u064A \u0633\u064E\u062E\u064E\u0651\u0631\u064E \u0644\u064E\u0646\u064E\u0627 \u0647\u064E\u0670\u0630\u064E\u0627 \u0648\u064E\u0645\u064E\u0627 \u0643\u064F\u0646\u064E\u0651\u0627 \u0644\u064E\u0647\u064F \u0645\u064F\u0642\u0652\u0631\u0650\u0646\u0650\u064A\u0646\u064E \u060C \u0648\u064E\u0625\u0650\u0646\u064E\u0651\u0627 \u0625\u0650\u0644\u064E\u0649\u0670 \u0631\u064E\u0628\u0650\u0651\u0646\u064E\u0627 \u0644\u064E\u0645\u064F\u0646\u0652\u0642\u064E\u0644\u0650\u0628\u064F\u0648\u0646\u064E"
+    const val ARABIC_TTS_SCRIPT = "\u0633\u064F\u0628\u0652\u062D\u064E\u0627\u0646\u064E \u0627\u0644\u064E\u0651\u0630\u0650\u064A \u0633\u064E\u062E\u064E\u0651\u0631\u064E \u0644\u064E\u0646\u064E\u0627 \u0647\u064E\u0630\u064E\u0627 \u0648\u064E\u0645\u064E\u0627 \u0643\u064F\u0646\u064E\u0651\u0627 \u0644\u064E\u0647\u064F \u0645\u064F\u0642\u0652\u0631\u0650\u0646\u0650\u064A\u0646\u064E \u060C \u0648\u064E\u0625\u0650\u0646\u064E\u0651\u0627 \u0625\u0650\u0644\u064E\u0649 \u0631\u064E\u0628\u0650\u0651\u0646\u064E\u0627 \u0644\u064E\u0645\u064F\u0646\u0652\u0642\u064E\u0644\u0650\u0628\u064F\u0648\u0646\u064E"
     const val RUMI_TEXT =
-        "Bismillah. Subhanallazi sakh-khara lana haza wa ma kunna lahu muqrinin, wa inna ila Rabbina lamunqalibun."
+        "Subhanallazi sakh-khara lana haza wa ma kunna lahu muqrinin, wa inna ila Rabbina lamunqalibun. (Az-Zukhruf 43:13-14)"
     const val PHONETIC_MALAY_TTS =
-        "Bismillaahirrahmaanirrahiim. Subhaanallazii sakh-khara lanaa haazaa, wa maa kunnaa lahuu muqriniin. Wa innaa ilaa rabbinaa lamunqalibuun."
+        "Subhaanallazii sakh-khara lanaa haazaa, wa maa kunnaa lahuu muqriniin. Wa innaa ilaa rabbinaa lamunqalibuun."
     const val MALAY_MEANING =
         "Maha Suci Allah yang telah memudahkan kenderaan ini untuk kami, sedang kami sebelum itu tidak terdaya menguasainya, dan sesungguhnya kepada Tuhan kamilah kami akan kembali."
 
@@ -186,12 +193,13 @@ object DoaKenderaanManager {
             val files = runCatching { ensureCachedFiles(appCtx, qari) }.getOrNull()
             if (playbackSessionToken != token) return@execute
 
-            if (files != null && files.size == 3 && files.all { it.exists() && it.length() > 800L }) {
+            if (files != null && files.size == 2 && files.all { it.exists() && it.length() > 800L }) {
                 mainHandler.post {
                     if (playbackSessionToken != token) return@post
-                    playSequentialMp3s(
+                    playShortCombinedAyahs(
                         files = files,
                         index = 0,
+                        qari = qari,
                         token = token,
                         audioAttributes = audioAttributes,
                         onFinished = onComplete,
@@ -217,9 +225,10 @@ object DoaKenderaanManager {
         }
     }
 
-    private fun playSequentialMp3s(
+    private fun playShortCombinedAyahs(
         files: List<File>,
         index: Int,
+        qari: FamousMaleQari,
         token: Long,
         audioAttributes: AudioAttributes,
         onFinished: () -> Unit,
@@ -241,7 +250,7 @@ object DoaKenderaanManager {
             mp.setOnCompletionListener { completed ->
                 runCatching { completed.release() }
                 if (activePlayer === completed) activePlayer = null
-                playSequentialMp3s(files, index + 1, token, audioAttributes, onFinished, onErrorFallback)
+                playShortCombinedAyahs(files, index + 1, qari, token, audioAttributes, onFinished, onErrorFallback)
             }
             mp.setOnErrorListener { errored, _, _ ->
                 runCatching { errored.release() }
@@ -250,6 +259,14 @@ object DoaKenderaanManager {
                 true
             }
             mp.prepare()
+            // Bagi Ayat 13 (index == 0), langkau mukadimah awal ("Litastawu 'ala zuhurihi...") terus ke "Subhanallazi sakh-khara lana..."
+            if (index == 0) {
+                val durMs = mp.duration
+                if (durMs > 3_500) {
+                    val seekMs = (durMs * qari.ayah13DuaStartRatio).toInt().coerceIn(1_200, durMs - 2_000)
+                    mp.seekTo(seekMs)
+                }
+            }
             mp.start()
         }.onFailure {
             activePlayer = null
@@ -259,15 +276,15 @@ object DoaKenderaanManager {
 
     private fun ensureCachedFiles(context: Context, qari: FamousMaleQari): List<File> {
         val dir = File(context.filesDir, "doa_qari_cache/${qari.id}").apply { mkdirs() }
-        val result = ArrayList<File>(3)
-        for ((fileName, urlStr) in qari.ayahUrls()) {
+        val result = ArrayList<File>(2)
+        for ((fileName, urlStr) in qari.shortAyahUrls()) {
             val target = File(dir, fileName)
             if (!target.exists() || target.length() < 800L) {
                 val tmp = File(dir, "$fileName.tmp")
                 val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 7_500
                     readTimeout = 10_000
-                    setRequestProperty("User-Agent", "LaluMana/1.0.1 Android")
+                    setRequestProperty("User-Agent", "LaluMana/1.0.2 Android")
                 }
                 try {
                     if (conn.responseCode in 200..299) {
@@ -318,7 +335,7 @@ object DoaKenderaanManager {
             tts.language = pickedArabic
             selectMaleVoiceForLanguage("ar")?.let { v -> runCatching { tts.voice = v } }
             tts.setPitch(0.80f)
-            tts.setSpeechRate(0.85f)
+            tts.setSpeechRate(0.88f)
             tts.speak(ARABIC_TTS_SCRIPT, queueMode, null, utteranceId)
             return
         }
@@ -331,7 +348,7 @@ object DoaKenderaanManager {
             tts.language = pickedMalay
             selectMaleVoiceForLanguage(pickedMalay.language)?.let { v -> runCatching { tts.voice = v } }
             tts.setPitch(0.78f)
-            tts.setSpeechRate(0.88f)
+            tts.setSpeechRate(0.90f)
             tts.speak(PHONETIC_MALAY_TTS, queueMode, null, utteranceId)
             return
         }
@@ -339,7 +356,7 @@ object DoaKenderaanManager {
         tts.language = Locale.UK
         selectMaleVoiceForLanguage("en")?.let { v -> runCatching { tts.voice = v } }
         tts.setPitch(0.78f)
-        tts.setSpeechRate(0.86f)
+        tts.setSpeechRate(0.88f)
         tts.speak(PHONETIC_MALAY_TTS, queueMode, null, utteranceId)
     }
 }

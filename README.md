@@ -1,7 +1,7 @@
 # LaluMana?
 
 [![Build LaluMana APK](https://github.com/ajid77/lalumana/actions/workflows/android.yml/badge.svg)](https://github.com/ajid77/lalumana/actions/workflows/android.yml)
-[![Release](https://img.shields.io/badge/Version-v1.0.1-059669.svg)](https://github.com/ajid77/lalumana/releases)
+[![Release](https://img.shields.io/badge/Version-v1.0.2-059669.svg)](https://github.com/ajid77/lalumana/releases)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-green.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Android%20%7C%20Android%20Auto-blue.svg)](#5-sokongan-penuh-android-auto--instrument-cluster)
 
@@ -11,7 +11,7 @@
 
 ---
 
-## Ciri-Ciri Utama (v1.0.1)
+## Ciri-Ciri Utama (v1.0.2)
 
 ### 1. Fiqh Musafir Pintar, Laluan Singgah Solat & Doa Menaiki Kenderaan
 - **Pertimbangan Automatik 2 Marhalah (`>= 81 km`):** Mengesan perjalanan jauh secara automatik dan membolehkan pemandu memilih mod **`Takdim`**, **`Takhir`**, atau **`Ikut Waktu`** (turut menyokong suis manual *"Saya Musafir"* bagi perjalanan pendek jika sudah berada di luar mukim).
@@ -19,7 +19,7 @@
   - **Jamak Takhir + Qasar:** Melangkau hentian waktu pertama (mengingatkan niat Jamak Takhir), mengutamakan laluan terus jika sempat tiba sebelum waktu kedua tamat, atau mencari hentian dalam waktu kedua (Asar/Isyak) bagi perjalanan ultra-jauh.
   - **Pengecualian Subuh:** Sentiasa mencadangkan hentian Subuh sebelum Syuruk kerana Subuh tidak boleh dijamak atau diqasar.
 - **Bacaan Doa Menaiki Kenderaan (Suara Qari Lelaki Terkenal Dunia):**
-  - Membacakan *Surah Az-Zukhruf (43:13–14)* dengan *audio ducking* automatik oleh 4 pilihan Qari terkenal: **Sheikh Mishary Rashid Alafasy**, **Sheikh Abdurrahman As-Sudais**, **Sheikh Maher Al-Muaiqly**, dan **Sheikh Saad Al-Ghamdi** (disimpan dalam *cache* peranti untuk mainan luar talian + *fallback* TTS lelaki bernada dalam).
+  - Membacakan **versi pendek gabungan sebahagian Surah Az-Zukhruf ayat 13 & 14** (*Subhanallazi sakh-khara lana haza... wa inna ila Rabbina lamunqalibun*) dengan *audio ducking* automatik oleh 4 pilihan Qari terkenal: **Sheikh Mishary Rashid Alafasy**, **Sheikh Abdurrahman As-Sudais**, **Sheikh Maher Al-Muaiqly**, dan **Sheikh Saad Al-Ghamdi** (disimpan dalam *cache* peranti untuk mainan luar talian + *fallback* TTS lelaki bernada dalam).
   - **3 Mod Notifikasi Audio Alert (`Notifikasi Penuh`, `Amaran sahaja`, `Senyap`):** Pemandu bebas memilih sama ada mahu mendengar panduan penuh, amaran penting sahaja (Traffic Jam, Lencongan & Insiden Komuniti), atau mod senyap — **bacaan Doa Menaiki Kenderaan tetap akan dimainkan** mengikut jadual doa tanpa mengira mod audio mana yang dipilih.
   - Boleh ditetapkan kepada: **(1) Setiap kali navigasi bermula**, **(2) Sehari sekali**, atau **(3) Hanya perjalanan melebihi jarak minima** *(lalai `15 km`, boleh diubah bebas)*.
 - **Overlay Waktu Solat JAKIM & Kompas Kiblat Masa Nyata:**
@@ -30,6 +30,7 @@
 - **Model Poligon Kereta Kuning 3D Sebenar:** Berdiri timbul di atas jalan 3D (`58°` tilt), berubah perspektif secara langsung apabila peta diputar/dicondongkan, menyenget sedikit (*body-roll*) ketika membelok tajam, dan menyalakan **lampu brek LED merah** apabila memperlahankan kelajuan.
 - **Pintasan Ikon Lokasi Kebiasaan (`Home`, `Office`, `Tempat Kebiasaan`):** Kotak overlay berikon tulen di skrin mula — ketik untuk terus memandu ke destinasi harian, atau tekan lama / ketik ikon pensel untuk mengedit alamat dan koordinat lokasi.
 - **Banner Belokan Latar Peach & Anak Panah Hijau + Auto Word-Wrap:** Menggantikan teks arahan panjang dengan simbol vektor anak panah hijau besar di penjuru atas kiri, manakala semua teks UI menggunakan pembalutan baris automatik (*word-wrap*) tanpa terpotong.
+- **Kotak Bar Carian Destinasi Berkontras Tinggi & Skrin Sentiasa Menyala (Always-On):** Kotak input destinasi berbingkai hijau zamrud yang menyerlah di atas peta serta jaminan skrin telefon kekal menyala (`FLAG_KEEP_SCREEN_ON`) sepanjang mod navigasi aktif.
 - **Bar Telemetri Bawah Navigasi & Penamatan Selamat:** Memaparkan **ETA Tiba** masa nyata, **Tempoh Sesi Aplikasi (`H:mm:ss`)** semenjak aplikasi dibuka (reset apabila keluar aplikasi), serta butang bulat merah `X` dengan pengesahan *"Adakah anda pasti?"*.
 
 ### 3. Live Traffic Jam, Amaran Lebuh Raya & Pelaporan Komuniti 8 Keutamaan
@@ -66,7 +67,7 @@
 
 ### Pilihan A: Muat Turun Terus dari GitHub Releases / Actions
 1. Pergi ke halaman [**Releases**](https://github.com/ajid77/lalumana/releases) (atau tab [**Actions**](https://github.com/ajid77/lalumana/actions)) di repositori ini.
-2. Muat turun fail **`LaluMana-debug.apk`** daripada keluaran terkini **`v1.0.1`**.
+2. Muat turun fail **`LaluMana-debug.apk`** daripada keluaran terkini **`v1.0.2`**.
 3. Pasang pada peranti Android anda, buka **LaluMana?** sekali, dan benarkan akses **Lokasi (Precise)** serta **Notifikasi**.
 
 ### Cara Mengaktifkan LaluMana? di Android Auto (Sideload Kaedah Vela / King Installer)
@@ -93,7 +94,7 @@ Fail APK akan dijana di: `app/build/outputs/apk/debug/app-debug.apk`.
 
 ---
 
-## Struktur Modul Kod Sumber (`v1.0.1`)
+## Struktur Modul Kod Sumber (`v1.0.2`)
 
 - `app/src/main/java/my/muslimmaps/MainActivity.kt` — Skrin utama Jetpack Compose, carian OSM, pemilih laluan `Takdim`/`Takhir`, dan penyelarasan *overlay*.
 - `app/src/main/java/my/muslimmaps/ui/V1MajorFeaturesOverlay.kt` — Kotak ikon lokasi pantas (`Home`/`Office`/`Tempat Kebiasaan`), bar telemetri bawah, ikon Segi Tiga Kuning `ALERT` tanpa bulatan, pengesahan ketibaan, Sinopsis Perjalanan, dan kredit aplikasi.
