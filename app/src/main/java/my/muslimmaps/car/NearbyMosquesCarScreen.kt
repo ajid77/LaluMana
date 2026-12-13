@@ -31,6 +31,7 @@ import kotlinx.coroutines.launch
 import my.muslimmaps.mosque.NearbyPrayerPlace
 import my.muslimmaps.mosque.NearbyPrayerPlacesRepository
 import my.muslimmaps.navigation.CarOsrmRouter
+import my.muslimmaps.navigation.DoaKenderaanManager
 import my.muslimmaps.navigation.GuidanceState
 import my.muslimmaps.navigation.NavigationDestination
 import my.muslimmaps.navigation.NavigationTrackingService
@@ -217,10 +218,11 @@ internal class NearbyMosquesCarScreen(
                 )
             }.onSuccess { plan ->
                 mapRenderer.clearMosquePins()
-                GuidanceState.start(plan, origin)
+                val playDoa = DoaKenderaanManager.evaluateAndConsumeTrigger(carContext, plan.distanceMeters)
+                GuidanceState.start(plan, origin, showDoaBanner = playDoa)
                 ContextCompat.startForegroundService(
                     carContext,
-                    Intent(carContext, NavigationTrackingService::class.java)
+                    Intent(carContext, NavigationTrackingService::class.java).putExtra(NavigationTrackingService.EXTRA_PLAY_DOA, playDoa)
                 )
                 screenManager.popToRoot()
             }.onFailure {

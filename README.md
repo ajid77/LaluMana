@@ -8,7 +8,7 @@
 
 ---
 
-## Ciri-Ciri Utama (v0.3.9-beta13)
+## Ciri-Ciri Utama (v0.4.0-beta14)
 
 ### 1. Navigasi 3D Ala Waze & UI Mesra Pemandu
 - **Peralihan Kamera 2D ke 3D Sinematik:** Kamera peta mencondong secara automatik ke sudut pemanduan 3D (`58°` tilt) dengan **ikon Kereta Kuning** menghala mengikut arah jalan raya.

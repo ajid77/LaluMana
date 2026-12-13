@@ -18,6 +18,13 @@ data class RoutePlan(
     val steps: List<RouteStep>,
     val distanceMeters: Double,
     val durationSeconds: Double,
+    val routeBadge: String = "Terpantas",
+    val summaryRoad: String = "",
+    val hasToll: Boolean = false,
+    val isPrayerStopRoute: Boolean = false,
+    val prayerStopMosqueName: String? = null,
+    val prayerStopPoint: RoutePoint? = null,
+    val prayerStopDetail: String? = null,
 )
 
 data class GuidanceSnapshot(
@@ -30,6 +37,8 @@ data class GuidanceSnapshot(
     val remainingDistanceMeters: Double = 0.0,
     val remainingDurationSeconds: Long = 0L,
     val voiceMuted: Boolean = false,
+    val doaBannerActive: Boolean = false,
+    val musafirModeId: String = "JAMAK_TAKDIM",
 )
 
 object GuidanceState {
@@ -53,7 +62,12 @@ object GuidanceState {
         observers.forEach { it(value) }
     }
 
-    fun start(plan: RoutePlan, origin: RoutePoint? = snapshot.currentLocation) {
+    fun start(
+        plan: RoutePlan,
+        origin: RoutePoint? = snapshot.currentLocation,
+        showDoaBanner: Boolean = false,
+        musafirModeId: String = snapshot.musafirModeId,
+    ) {
         val initialStep = if (plan.steps.size > 1 && plan.steps[0].maneuver.equals("depart", ignoreCase = true)) 1 else 0
         val distToNext = if (origin != null && plan.steps.isNotEmpty()) {
             GeoMath.distanceMeters(origin, plan.steps[initialStep].point).toFloat()
@@ -80,8 +94,22 @@ object GuidanceState {
                 remainingDistanceMeters = plan.distanceMeters,
                 remainingDurationSeconds = plan.durationSeconds.toLong(),
                 voiceMuted = snapshot.voiceMuted,
+                doaBannerActive = showDoaBanner,
+                musafirModeId = musafirModeId,
             )
         )
+    }
+
+    fun setDoaBannerActive(active: Boolean) {
+        if (snapshot.doaBannerActive != active) {
+            publish(snapshot.copy(doaBannerActive = active))
+        }
+    }
+
+    fun setMusafirMode(modeId: String) {
+        if (snapshot.musafirModeId != modeId) {
+            publish(snapshot.copy(musafirModeId = modeId))
+        }
     }
 
     fun toggleVoiceMute() {
@@ -96,6 +124,8 @@ object GuidanceState {
                 currentLocation = snapshot.currentLocation,
                 bearingDegrees = snapshot.bearingDegrees,
                 voiceMuted = snapshot.voiceMuted,
+                doaBannerActive = false,
+                musafirModeId = snapshot.musafirModeId,
             )
         )
     }

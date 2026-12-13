@@ -30,13 +30,16 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import java.util.Locale
 
-/** Keeps GPS route progress, automatic rerouting, and Android Auto audio-ducked TTS alive in background. */
 class NavigationTrackingService : Service() {
     private lateinit var client: FusedLocationProviderClient
     private var audioManager: AudioManager? = null
     private var focusRequest: AudioFocusRequest? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+
+    private var pendingDoaRecitation = false
+    private var doaInProgress = false
+    private var pitstopVisited = false
 
     private var lastSpokenStep = -1
     private var offRouteCount = 0
@@ -68,22 +71,58 @@ class NavigationTrackingService : Service() {
                 tts?.setAudioAttributes(navAudioAttributes)
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {}
-                    override fun onDone(utteranceId: String?) { abandonNavAudioFocus() }
+                    override fun onDone(utteranceId: String?) {
+                        handleUtteranceFinished(utteranceId)
+                    }
                     @Deprecated("Deprecated in Java")
-                    override fun onError(utteranceId: String?) { abandonNavAudioFocus() }
+                    override fun onError(utteranceId: String?) {
+                        handleUtteranceFinished(utteranceId)
+                    }
                 })
                 ttsReady = true
+                if (pendingDoaRecitation) {
+                    pendingDoaRecitation = false
+                    playDoaMenaikiKenderaan()
+                }
             }
         }
         createNotificationChannel()
     }
 
+    private fun handleUtteranceFinished(utteranceId: String?) {
+        if (utteranceId == DOA_UTTERANCE_ID) {
+            doaInProgress = false
+            serviceScope.launch {
+                tts?.language = Locale.UK
+                tts?.setSpeechRate(1.0f)
+                GuidanceState.setDoaBannerActive(false)
+            }
+        }
+        if (!doaInProgress) {
+            abandonNavAudioFocus()
+        }
+    }
+
     @SuppressLint("MissingPermission")
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP_NAVIGATION) {
-            GuidanceState.stop()
-            stopSelf()
-            return START_NOT_STICKY
+        when (intent?.action) {
+            ACTION_STOP_NAVIGATION -> {
+                GuidanceState.stop()
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_SKIP_DOA -> {
+                pendingDoaRecitation = false
+                if (doaInProgress) {
+                    doaInProgress = false
+                    tts?.stop()
+                    tts?.language = Locale.UK
+                    tts?.setSpeechRate(1.0f)
+                    abandonNavAudioFocus()
+                }
+                GuidanceState.setDoaBannerActive(false)
+                return START_NOT_STICKY
+            }
         }
 
         val initialNote = notification("Following your route")
@@ -91,6 +130,16 @@ class NavigationTrackingService : Service() {
             startForeground(NOTIFICATION_ID, initialNote, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
         } else {
             startForeground(NOTIFICATION_ID, initialNote)
+        }
+
+        val shouldPlayDoa = intent?.getBooleanExtra(EXTRA_PLAY_DOA, false) == true
+        if (shouldPlayDoa) {
+            pitstopVisited = false
+            if (ttsReady) {
+                playDoaMenaikiKenderaan()
+            } else {
+                pendingDoaRecitation = true
+            }
         }
 
         val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 1500L)
@@ -107,6 +156,22 @@ class NavigationTrackingService : Service() {
             stopSelf()
         }
         return START_NOT_STICKY
+    }
+
+    private fun playDoaMenaikiKenderaan() {
+        val engine = tts ?: return
+        if (GuidanceState.snapshot.voiceMuted) {
+            GuidanceState.setDoaBannerActive(false)
+            return
+        }
+        doaInProgress = true
+        GuidanceState.setDoaBannerActive(true)
+        requestNavAudioFocus()
+        DoaKenderaanManager.configureAndSpeakDoa(
+            tts = engine,
+            queueMode = TextToSpeech.QUEUE_FLUSH,
+            utteranceId = DOA_UTTERANCE_ID,
+        )
     }
 
     private val callback = object : LocationCallback() {
@@ -135,11 +200,16 @@ class NavigationTrackingService : Service() {
         }
 
         val here = RoutePoint(fix.latitude, fix.longitude)
+        route.prayerStopPoint?.let { stopPt ->
+            if (!pitstopVisited && GeoMath.distanceMeters(here, stopPt) < 85.0) {
+                pitstopVisited = true
+            }
+        }
+
         val nearestGeometry = if (route.geometry.isNotEmpty()) {
             route.geometry.indices.minByOrNull { GeoMath.distanceMeters(here, route.geometry[it]) } ?: 0
         } else 0
 
-        // Semak jika pemandu tersasar jauh daripada laluan (> 70m sebanyak 2 kali berturut-turut)
         val crossTrackDist = route.geometry.getOrNull(nearestGeometry)?.let { GeoMath.distanceMeters(here, it) } ?: 0.0
         if (crossTrackDist > 70.0) {
             offRouteCount++
@@ -194,9 +264,9 @@ class NavigationTrackingService : Service() {
             )
         )
 
-        updateForegroundNotification("${leftMeters.toInt()} m • ${route.steps[step].instruction}")
+        updateForegroundNotification("${leftMeters.toInt()} m - ${route.steps[step].instruction}")
 
-        if (lastSpokenStep != step && leftMeters < 750f) {
+        if (!doaInProgress && !pendingDoaRecitation && lastSpokenStep != step && leftMeters < 750f) {
             val roundedDist = ((leftMeters.toInt() / 10) * 10).coerceAtLeast(10)
             speakInstruction("In $roundedDist metres, ${route.steps[step].instruction}", "nav-step-$step")
             lastSpokenStep = step
@@ -212,7 +282,10 @@ class NavigationTrackingService : Service() {
     private fun triggerAutoReroute(here: RoutePoint, oldRoute: RoutePlan) {
         isRerouting = true
         lastRerouteMillis = System.currentTimeMillis()
-        speakInstruction("Recalculating route", "nav-reroute")
+        if (!doaInProgress) {
+            speakInstruction("Recalculating route", "nav-reroute")
+        }
+        val keepStop = if (oldRoute.isPrayerStopRoute && !pitstopVisited) oldRoute.prayerStopPoint else null
         serviceScope.launch {
             runCatching {
                 CarOsrmRouter.fetchRoute(
@@ -221,11 +294,19 @@ class NavigationTrackingService : Service() {
                         name = oldRoute.destinationName,
                         latitude = oldRoute.destination.latitude,
                         longitude = oldRoute.destination.longitude,
-                    )
+                    ),
+                    preservePitstopPoint = keepStop,
+                    preservePitstopName = oldRoute.prayerStopMosqueName,
+                    preserveBadge = oldRoute.routeBadge,
+                    preserveNote = oldRoute.prayerStopDetail,
                 )
             }.onSuccess { freshPlan ->
                 if (GuidanceState.snapshot.active) {
-                    GuidanceState.start(freshPlan, here)
+                    GuidanceState.start(
+                        plan = freshPlan,
+                        origin = here,
+                        showDoaBanner = GuidanceState.snapshot.doaBannerActive,
+                    )
                 }
             }
             isRerouting = false
@@ -235,8 +316,12 @@ class NavigationTrackingService : Service() {
 
     private fun speakInstruction(text: String, utteranceId: String) {
         if (!ttsReady || GuidanceState.snapshot.voiceMuted) return
+        val engine = tts ?: return
+        engine.language = Locale.UK
+        engine.setSpeechRate(1.0f)
         requestNavAudioFocus()
-        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+        val mode = if (doaInProgress) TextToSpeech.QUEUE_ADD else TextToSpeech.QUEUE_FLUSH
+        engine.speak(text, mode, null, utteranceId)
     }
 
     private fun requestNavAudioFocus() {
@@ -308,6 +393,9 @@ class NavigationTrackingService : Service() {
     companion object {
         private const val CHANNEL_ID = "lalumana_navigation"
         private const val NOTIFICATION_ID = 301
+        private const val DOA_UTTERANCE_ID = "nav-doa-kenderaan"
         const val ACTION_STOP_NAVIGATION = "my.muslimmaps.navigation.STOP"
+        const val ACTION_SKIP_DOA = "my.muslimmaps.navigation.SKIP_DOA"
+        const val EXTRA_PLAY_DOA = "my.muslimmaps.navigation.EXTRA_PLAY_DOA"
     }
 }

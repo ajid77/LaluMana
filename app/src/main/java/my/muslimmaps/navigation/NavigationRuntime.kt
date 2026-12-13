@@ -42,16 +42,33 @@ internal object GeoMath {
     }
 }
 
-/** Suspending OSRM wrapper shared by Android Auto mosque navigation and automatic off-route recalculation. */
+/** Suspending router wrapper shared by Android Auto mosque navigation and automatic off-route recalculation. */
 internal object CarOsrmRouter {
     private val repository = OsrmRoutingRepository()
 
-    suspend fun fetchRoute(origin: RoutePoint, destination: NavigationDestination): RoutePlan =
-        withContext(Dispatchers.IO) {
-            repository.route(
+    suspend fun fetchRoute(
+        origin: RoutePoint,
+        destination: NavigationDestination,
+        preservePitstopPoint: RoutePoint? = null,
+        preservePitstopName: String? = null,
+        preserveBadge: String? = null,
+        preserveNote: String? = null,
+    ): RoutePlan = withContext(Dispatchers.IO) {
+        if (preservePitstopPoint != null && !preservePitstopName.isNullOrBlank()) {
+            repository.routeViaPrayerStop(
                 start = origin,
+                mosquePoint = preservePitstopPoint,
+                mosqueName = preservePitstopName,
                 end = RoutePoint(destination.latitude, destination.longitude),
                 destinationName = destination.name,
-            )
+                badgeLabel = preserveBadge ?: "Singgah Solat",
+                prayerDetailNote = preserveNote.orEmpty(),
+            )?.let { return@withContext it }
         }
+        repository.route(
+            start = origin,
+            end = RoutePoint(destination.latitude, destination.longitude),
+            destinationName = destination.name,
+        )
+    }
 }

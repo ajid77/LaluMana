@@ -63,6 +63,7 @@ fun OpenMapPanel(
     navigationActive: Boolean,
     navigationLocation: RoutePoint?,
     navigationBearing: Float = 0f,
+    onSelectRouteOnMap: ((Int) -> Unit)? = null,
     onLongPress: (Double, Double) -> Unit,
     onMapReady: (MapLibreMap) -> Unit,
 ) {
@@ -71,6 +72,9 @@ fun OpenMapPanel(
     val mapView = remember(context) { MapView(context) }
     val latestLongPress by rememberUpdatedState(onLongPress)
     val latestMapReady by rememberUpdatedState(onMapReady)
+    val latestRoutes by rememberUpdatedState(routeAlternatives)
+    val latestNavActive by rememberUpdatedState(navigationActive)
+    val latestSelectRoute by rememberUpdatedState(onSelectRouteOnMap)
     var map by remember { mutableStateOf<MapLibreMap?>(null) }
     var centeredInitialGps by remember { mutableStateOf(false) }
     var wasNavigating by remember { mutableStateOf(false) }
@@ -93,6 +97,7 @@ fun OpenMapPanel(
             map = ready
             ready.setStyle(Style.Builder().fromUri("https://tiles.openfreemap.org/styles/liberty")) { style ->
                 style.addImage(DESTINATION_PIN_IMAGE, createDestinationPinBitmap())
+                style.addImage(PRAYER_STOP_PIN_IMAGE, createPrayerStopPinBitmap())
                 style.addImage(YELLOW_CAR_IMAGE, createYellowCarBitmap())
 
                 repeat(MAX_ROUTES) { index ->
@@ -100,21 +105,39 @@ fun OpenMapPanel(
                     style.addSource(GeoJsonSource(sourceId, FeatureCollection.fromFeatures(emptyArray())))
                     style.addLayer(
                         LineLayer("$sourceId-casing", sourceId).withProperties(
-                            lineColor(if (index == 0) "#0D47A1" else "#607D8B"),
-                            lineWidth(if (index == 0) 11f else 7f),
+                            lineColor("#607D8B"),
+                            lineWidth(7.5f),
                             lineCap(Property.LINE_CAP_ROUND),
                             lineJoin(Property.LINE_JOIN_ROUND),
                         )
                     )
                     style.addLayer(
                         LineLayer("$sourceId-layer", sourceId).withProperties(
-                            lineColor(if (index == 0) "#29B6F6" else "#B0BEC5"),
-                            lineWidth(if (index == 0) 7f else 4.5f),
+                            lineColor("#CFD8DC"),
+                            lineWidth(4.8f),
                             lineCap(Property.LINE_CAP_ROUND),
                             lineJoin(Property.LINE_JOIN_ROUND),
                         )
                     )
                 }
+
+                style.addSource(GeoJsonSource("selected-route", FeatureCollection.fromFeatures(emptyArray())))
+                style.addLayer(
+                    LineLayer("selected-route-casing", "selected-route").withProperties(
+                        lineColor("#0D47A1"),
+                        lineWidth(12f),
+                        lineCap(Property.LINE_CAP_ROUND),
+                        lineJoin(Property.LINE_JOIN_ROUND),
+                    )
+                )
+                style.addLayer(
+                    LineLayer("selected-route-layer", "selected-route").withProperties(
+                        lineColor("#29B6F6"),
+                        lineWidth(7.8f),
+                        lineCap(Property.LINE_CAP_ROUND),
+                        lineJoin(Property.LINE_JOIN_ROUND),
+                    )
+                )
 
                 style.addSource(GeoJsonSource("mosque-pins", FeatureCollection.fromFeatures(emptyArray())))
                 style.addLayer(
@@ -136,6 +159,25 @@ fun OpenMapPanel(
                     )
                 )
 
+                style.addSource(GeoJsonSource("prayer-stop-pin", FeatureCollection.fromFeatures(emptyArray())))
+                style.addLayer(
+                    CircleLayer("prayer-stop-target", "prayer-stop-pin").withProperties(
+                        circleColor("#059669"),
+                        circleOpacity(0.25f),
+                        circleRadius(13f),
+                        circleStrokeColor("#059669"),
+                        circleStrokeWidth(2f),
+                    )
+                )
+                style.addLayer(
+                    SymbolLayer("prayer-stop-symbol", "prayer-stop-pin").withProperties(
+                        iconImage(PRAYER_STOP_PIN_IMAGE),
+                        iconAnchor(Property.ICON_ANCHOR_BOTTOM),
+                        iconAllowOverlap(true),
+                        iconIgnorePlacement(true),
+                    )
+                )
+
                 style.addSource(GeoJsonSource("current-position", FeatureCollection.fromFeatures(emptyArray())))
                 style.addLayer(
                     CircleLayer("current-position-layer", "current-position").withProperties(
@@ -145,7 +187,6 @@ fun OpenMapPanel(
                         circleStrokeWidth(2.5f),
                     )
                 )
-                // Ikon Kereta Kuning 3D apabila navigasi bermula (rata di atas satah jalan ala Waze)
                 style.addLayer(
                     SymbolLayer("nav-yellow-car-layer", "current-position").withProperties(
                         iconImage(YELLOW_CAR_IMAGE),
@@ -180,6 +221,34 @@ fun OpenMapPanel(
 
                 ready.uiSettings.isRotateGesturesEnabled = true
                 ready.uiSettings.isTiltGesturesEnabled = true
+
+                ready.addOnMapClickListener { clickedLatLng ->
+                    val routes = latestRoutes
+                    val callback = latestSelectRoute
+                    if (!latestNavActive && routes.size > 1 && callback != null) {
+                        val tapPt = RoutePoint(clickedLatLng.latitude, clickedLatLng.longitude)
+                        val zoomScale = (16.0 - ready.cameraPosition.zoom).coerceIn(-2.0, 7.0)
+                        val thresholdMeters = 180.0 * Math.pow(1.85, zoomScale)
+                        var bestIdx = -1
+                        var bestDist = thresholdMeters
+                        routes.forEachIndexed { idx, plan ->
+                            val step = (plan.geometry.size / 90).coerceAtLeast(1)
+                            for (i in plan.geometry.indices step step) {
+                                val d = GeoMath.distanceMeters(tapPt, plan.geometry[i])
+                                if (d < bestDist) {
+                                    bestDist = d
+                                    bestIdx = idx
+                                }
+                            }
+                        }
+                        if (bestIdx >= 0) {
+                            callback(bestIdx)
+                            return@addOnMapClickListener true
+                        }
+                    }
+                    false
+                }
+
                 ready.addOnMapLongClickListener { point ->
                     latestLongPress(point.latitude, point.longitude)
                     true
@@ -230,7 +299,6 @@ fun OpenMapPanel(
             else -> ready.cameraPosition.bearing
         }
 
-        // Tukar antara titik biru (mod 2D biasa) dengan Ikon Kereta Kuning (mod navigasi 3D)
         style.getLayerAs<CircleLayer>("current-position-layer")?.setProperties(
             visibility(if (navigationActive) Property.NONE else Property.VISIBLE),
         )
@@ -245,11 +313,9 @@ fun OpenMapPanel(
             )
 
             val viewHeight = mapView.height.takeIf { h -> h > 0 } ?: 1600
-            // Anjak kereta ke bahagian bawah-tengah skrin supaya ufuk jalan 3D di hadapan luas seperti Waze
             val wazeForwardBiasPx = (viewHeight * 0.34).coerceIn(160.0, 520.0)
 
             if (navigationActive && !wasNavigating) {
-                // Animasi sinematik berubah dari 2D (rata) kepada 3D (58 darjah ala Waze) apabila navigasi bermula
                 wasNavigating = true
                 navTransitionEndMs = System.currentTimeMillis() + 1750L
                 val start2d = CameraPosition.Builder()
@@ -281,7 +347,6 @@ fun OpenMapPanel(
                     ready.animateCamera(CameraUpdateFactory.newCameraPosition(follow3d), 800)
                 }
             } else if (!navigationActive && wasNavigating) {
-                // Animasi lembut kembali dari 3D ke pandangan peta 2D apabila navigasi ditamatkan
                 wasNavigating = false
                 navTransitionEndMs = 0L
                 val backTo2d = CameraPosition.Builder()
@@ -306,6 +371,20 @@ fun OpenMapPanel(
                 ?: FeatureCollection.fromFeatures(emptyArray()),
         )
 
+        val activeIndex = if (selectedRouteIndex in routeAlternatives.indices) selectedRouteIndex else 0
+        val activePlan = routeAlternatives.getOrNull(activeIndex)
+
+        val stopPointToDisplay = if (navigationActive) {
+            activePlan?.prayerStopPoint
+        } else {
+            activePlan?.prayerStopPoint ?: routeAlternatives.firstOrNull { it.prayerStopPoint != null }?.prayerStopPoint
+        }
+        style.getSourceAs<GeoJsonSource>("prayer-stop-pin")?.setGeoJson(
+            stopPointToDisplay?.let { pt ->
+                FeatureCollection.fromFeature(Feature.fromGeometry(Point.fromLngLat(pt.longitude, pt.latitude)))
+            } ?: FeatureCollection.fromFeatures(emptyArray()),
+        )
+
         val mosqueFeatures = mosquePins.map {
             Feature.fromGeometry(Point.fromLngLat(it.longitude, it.latitude))
         }
@@ -316,11 +395,9 @@ fun OpenMapPanel(
         }
         style.getSourceAs<GeoJsonSource>("traffic-pins")?.setGeoJson(FeatureCollection.fromFeatures(trafficFeatures))
 
-        val activeIndex = if (selectedRouteIndex in routeAlternatives.indices) selectedRouteIndex else 0
         repeat(MAX_ROUTES) { index ->
-            val rawPoints = routeAlternatives.getOrNull(index)?.geometry.orEmpty()
-            // Semasa navigasi aktif, hanya lukis laluan pilihan utama supaya jalan 3D bersih
-            val points = if (navigationActive && index != activeIndex) emptyList() else rawPoints
+            val plan = routeAlternatives.getOrNull(index)
+            val points = if (navigationActive || index == activeIndex) emptyList() else plan?.geometry.orEmpty()
             val routeFeature = if (points.size >= 2) {
                 Feature.fromGeometry(LineString.fromLngLats(points.map { Point.fromLngLat(it.longitude, it.latitude) }))
             } else null
@@ -328,20 +405,36 @@ fun OpenMapPanel(
             style.getSourceAs<GeoJsonSource>(sourceId)?.setGeoJson(
                 routeFeature?.let { FeatureCollection.fromFeature(it) } ?: FeatureCollection.fromFeatures(emptyArray()),
             )
-            val isHighlighted = activeIndex == index
+            val isPrayerOption = plan?.isPrayerStopRoute == true
             style.getLayerAs<LineLayer>("$sourceId-casing")?.setProperties(
-                lineColor(if (isHighlighted) "#0D47A1" else "#78909C"),
-                lineWidth(if (isHighlighted) 11.5f else 7f),
+                lineColor(if (isPrayerOption) "#047857" else "#607D8B"),
+                lineWidth(7.5f),
             )
             style.getLayerAs<LineLayer>("$sourceId-layer")?.setProperties(
-                lineColor(if (isHighlighted) "#29B6F6" else "#CFD8DC"),
-                lineWidth(if (isHighlighted) 7.5f else 4.5f),
+                lineColor(if (isPrayerOption) "#6EE7B7" else "#B0BEC5"),
+                lineWidth(4.8f),
             )
         }
+
+        val selectedPoints = activePlan?.geometry.orEmpty()
+        val selectedFeature = if (selectedPoints.size >= 2) {
+            Feature.fromGeometry(LineString.fromLngLats(selectedPoints.map { Point.fromLngLat(it.longitude, it.latitude) }))
+        } else null
+        style.getSourceAs<GeoJsonSource>("selected-route")?.setGeoJson(
+            selectedFeature?.let { FeatureCollection.fromFeature(it) } ?: FeatureCollection.fromFeatures(emptyArray()),
+        )
+        val isPrayerSelected = activePlan?.isPrayerStopRoute == true
+        style.getLayerAs<LineLayer>("selected-route-casing")?.setProperties(
+            lineColor(if (isPrayerSelected) "#064E3B" else "#0D47A1"),
+            lineWidth(12f),
+        )
+        style.getLayerAs<LineLayer>("selected-route-layer")?.setProperties(
+            lineColor(if (isPrayerSelected) "#10B981" else "#29B6F6"),
+            lineWidth(7.8f),
+        )
     }
 }
 
-/** Lukis ikon Drop Pin merah berkontras tinggi dengan hujung bawah tepat pada koordinat lokasi. */
 private fun createDestinationPinBitmap(): Bitmap {
     val w = 96
     val h = 124
@@ -382,24 +475,61 @@ private fun createDestinationPinBitmap(): Bitmap {
     return bmp
 }
 
-/**
- * Lukis ikon Kereta Kuning gaya Waze (pandangan atas 3D menghadap Utara/0 darjah)
- * lengkap dengan bayang jalan, tayar, cermin sisi, cermin hadapan/belakang, dan lampu.
- */
+private fun createPrayerStopPinBitmap(): Bitmap {
+    val w = 92
+    val h = 118
+    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bmp)
+
+    val cx = w / 2f
+    val headCy = 40f
+    val headR = 32f
+    val tipY = h - 4f
+
+    val pinPath = Path().apply {
+        moveTo(cx, tipY)
+        cubicTo(cx - 15f, tipY - 24f, cx - headR, headCy + 17f, cx - headR, headCy)
+        arcTo(cx - headR, headCy - headR, cx + headR, headCy + headR, 180f, 180f, false)
+        cubicTo(cx + headR, headCy + 17f, cx + 15f, tipY - 24f, cx, tipY)
+        close()
+    }
+
+    val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.parseColor("#059669")
+    }
+    val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 5.5f
+        strokeJoin = Paint.Join.ROUND
+        color = Color.WHITE
+    }
+    val domePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.WHITE
+    }
+
+    canvas.drawPath(pinPath, fillPaint)
+    canvas.drawPath(pinPath, borderPaint)
+
+    canvas.drawArc(RectF(cx - 13f, headCy - 9f, cx + 13f, headCy + 13f), 180f, 180f, true, domePaint)
+    canvas.drawRect(RectF(cx - 14f, headCy + 2f, cx + 14f, headCy + 13f), domePaint)
+    canvas.drawRect(RectF(cx - 1.8f, headCy - 16f, cx + 1.8f, headCy - 7f), domePaint)
+    return bmp
+}
+
 internal fun createYellowCarBitmap(): Bitmap {
     val w = 104
     val h = 124
     val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bmp)
 
-    // Bayang lembut di bawah kereta supaya kelihatan timbul di atas jalan 3D
     val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
         color = Color.argb(72, 0, 0, 0)
     }
     canvas.drawOval(RectF(20f, 16f, 84f, 114f), shadowPaint)
 
-    // 4 tayar hitam di sisi badan kereta
     val tirePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
         color = Color.parseColor("#1F2937")
@@ -409,7 +539,6 @@ internal fun createYellowCarBitmap(): Bitmap {
     canvas.drawRoundRect(RectF(19f, 76f, 28f, 96f), 4f, 4f, tirePaint)
     canvas.drawRoundRect(RectF(76f, 76f, 85f, 96f), 4f, 4f, tirePaint)
 
-    // Badan utama kereta warna Kuning terang + garisan sempadan gelap yang kemas
     val bodyRect = RectF(24f, 12f, 80f, 108f)
     val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
@@ -422,7 +551,6 @@ internal fun createYellowCarBitmap(): Bitmap {
     }
     canvas.drawRoundRect(bodyRect, 20f, 20f, bodyPaint)
 
-    // Cermin sisi kiri & kanan berwarna kuning
     canvas.drawRoundRect(RectF(17f, 42f, 25f, 50f), 3f, 3f, bodyPaint)
     canvas.drawRoundRect(RectF(17f, 42f, 25f, 50f), 3f, 3f, bodyOutline)
     canvas.drawRoundRect(RectF(79f, 42f, 87f, 50f), 3f, 3f, bodyPaint)
@@ -430,7 +558,6 @@ internal fun createYellowCarBitmap(): Bitmap {
 
     canvas.drawRoundRect(bodyRect, 20f, 20f, bodyOutline)
 
-    // Cermin hadapan (windshield) gelap
     val glassPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
         color = Color.parseColor("#1E293B")
@@ -444,14 +571,12 @@ internal fun createYellowCarBitmap(): Bitmap {
     }
     canvas.drawPath(frontWindshield, glassPaint)
 
-    // Bumbung kereta kuning cerah (kesan kilauan 3D)
     val roofPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
         color = Color.parseColor("#FFF176")
     }
     canvas.drawRoundRect(RectF(34f, 51f, 70f, 77f), 8f, 8f, roofPaint)
 
-    // Cermin belakang
     val rearWindow = Path().apply {
         moveTo(35f, 79f)
         lineTo(69f, 79f)
@@ -461,7 +586,6 @@ internal fun createYellowCarBitmap(): Bitmap {
     }
     canvas.drawPath(rearWindow, glassPaint)
 
-    // Lampu hadapan putih-kuning & lampu brek belakang merah
     val headlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
         color = Color.parseColor("#FFFDE7")
@@ -479,6 +603,7 @@ internal fun createYellowCarBitmap(): Bitmap {
     return bmp
 }
 
-private const val MAX_ROUTES = 3
+private const val MAX_ROUTES = 4
 private const val DESTINATION_PIN_IMAGE = "destination-drop-pin"
+private const val PRAYER_STOP_PIN_IMAGE = "prayer-stop-mosque-pin"
 internal const val YELLOW_CAR_IMAGE = "navigation-yellow-car"

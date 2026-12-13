@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Looper
+import android.speech.tts.TextToSpeech
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -16,6 +17,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -58,6 +61,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import my.muslimmaps.mosque.NearbyPrayerPlace
 import my.muslimmaps.mosque.NearbyPrayerPlacesRepository
+import my.muslimmaps.navigation.DoaKenderaanManager
+import my.muslimmaps.navigation.DoaSettings
+import my.muslimmaps.navigation.DoaTriggerMode
 import my.muslimmaps.navigation.GuidanceSnapshot
 import my.muslimmaps.navigation.GuidanceState
 import my.muslimmaps.navigation.MapTrafficPin
@@ -597,10 +603,22 @@ private fun LaluManaHome(
     var selectedPlaceInfo by remember { mutableStateOf<SelectedPlaceInfo?>(null) }
     var lastSearchResults by remember { mutableStateOf<List<PlaceSuggestion>>(emptyList()) }
     var previewSilentRoute by remember { mutableStateOf<RoutePlan?>(null) }
-    var prayerForecast by remember { mutableStateOf<PrayerInterceptForecast?>(null) }
+    var baseDirectRoutes by remember { mutableStateOf<List<RoutePlan>>(emptyList()) }
+    var journeyAdvice by remember { mutableStateOf<JourneyPrayerAdvice?>(null) }
+    var prayerAdviceLoading by remember { mutableStateOf(false) }
+    var livePrayerOverlay by remember { mutableStateOf<LivePrayerOverlayModel?>(null) }
+
+    var musafirMode by remember {
+        mutableStateOf(MusafirPrayerMode.fromId(prefs.getString("musafir_prayer_mode", MusafirPrayerMode.JAMAK_TAKDIM.id)))
+    }
+    var manualMusafirOverride by remember {
+        mutableStateOf(prefs.getBoolean("manual_musafir_override", false))
+    }
+    var doaSettings by remember { mutableStateOf(DoaKenderaanManager.readSettings(context)) }
+    var showDoaSettingsDialog by remember { mutableStateOf(false) }
 
     var routeAlternatives by remember { mutableStateOf<List<RoutePlan>>(emptyList()) }
-    var selectedRouteIndex by remember { mutableIntStateOf(-1) }
+    var selectedRouteIndex by remember { mutableIntStateOf(0) }
     var route by remember { mutableStateOf<RoutePlan?>(GuidanceState.snapshot.route) }
     var routeLoading by remember { mutableStateOf(false) }
     var routeError by remember { mutableStateOf<String?>(null) }
@@ -646,10 +664,13 @@ private fun LaluManaHome(
         destination = null
         selectedPlaceInfo = null
         previewSilentRoute = null
-        prayerForecast = null
+        baseDirectRoutes = emptyList()
+        journeyAdvice = null
+        prayerAdviceLoading = false
+        livePrayerOverlay = null
         droppedReportPoint = null
         routeAlternatives = emptyList()
-        selectedRouteIndex = -1
+        selectedRouteIndex = 0
         route = null
         routeError = null
         routeLoading = false
@@ -678,7 +699,9 @@ private fun LaluManaHome(
             }
             routeAlternatives.isNotEmpty() -> {
                 routeAlternatives = emptyList()
-                selectedRouteIndex = -1
+                baseDirectRoutes = emptyList()
+                journeyAdvice = null
+                selectedRouteIndex = 0
                 route = null
                 routeError = null
                 message = null
@@ -812,7 +835,7 @@ private fun LaluManaHome(
         runCatching { mosqueRepo.findNearby(fixForMosques) }.onSuccess { mosqueList = it }
     }
 
-    // Kira waktu solat seterusnya & masjid berdekatan sepanjang laluan apabila navigasi dimulai
+    // Kira waktu solat seterusnya & masjid berdekatan sepanjang laluan apabila navigasi dimulai (peka Jamak Takdim / Takhir / Qasar)
     val activePlanForForecast: RoutePlan? = if (navigating) route else null
     val minuteTick = now.toEpochSecond() / 60L
     val driverGridKey = remember(activeLat, activeLon) {
@@ -824,41 +847,28 @@ private fun LaluManaHome(
     LaunchedEffect(
         navigating,
         activePlanForForecast,
+        musafirMode,
+        manualMusafirOverride,
         driverGridKey,
         minuteTick,
     ) {
         val plan = activePlanForForecast
         if (!navigating || plan == null) {
-            prayerForecast = null
+            livePrayerOverlay = null
             return@LaunchedEffect
         }
         val dLat = activeLat ?: return@LaunchedEffect
         val dLon = activeLon ?: return@LaunchedEffect
         val driverPt = RoutePoint(dLat, dLon)
-        val target = NavigationDestination(plan.destinationName, plan.destination.latitude, plan.destination.longitude)
-
-        if (prayerForecast == null) {
-            prayerForecast = PrayerInterceptForecast(
-                prayerName = "",
-                prayerClock = "",
-                prayerDateTime = null,
-                zoneCode = "",
-                minutesUntilPrayer = 0L,
-                arrivesBeforePrayer = false,
-                estimatedAreaLabel = target.name,
-                interceptPoint = RoutePoint(target.latitude, target.longitude),
-                nearbyMosques = emptyList(),
-                loading = true,
-            )
-        }
 
         val computed = runCatching {
-            computePrayerInterceptForecast(
-                driverOrigin = driverPt,
-                target = target,
+            PrayerJourneyPlanner.evaluateLiveOverlay(
+                driverPt = driverPt,
                 plan = plan,
                 liveRemainingSeconds = guidanceSnapshot.remainingDurationSeconds,
-                nowZdt = now,
+                selectedMode = musafirMode,
+                manualMusafirOverride = manualMusafirOverride,
+                now = now,
                 zones = zones,
                 zoneResolver = zoneResolver,
                 prayerRepo = prayerRepo,
@@ -867,7 +877,7 @@ private fun LaluManaHome(
         }.getOrNull()
 
         if (navigating && computed != null) {
-            prayerForecast = computed
+            livePrayerOverlay = computed
         }
     }
 
@@ -994,10 +1004,13 @@ private fun LaluManaHome(
         showSuggestions = false
         focusManager.clearFocus()
         routeAlternatives = emptyList()
-        selectedRouteIndex = -1
+        baseDirectRoutes = emptyList()
+        journeyAdvice = null
+        prayerAdviceLoading = false
+        selectedRouteIndex = 0
         route = null
         previewSilentRoute = null
-        prayerForecast = null
+        livePrayerOverlay = null
         routeError = null
         message = null
 
@@ -1088,23 +1101,104 @@ private fun LaluManaHome(
         return origin to alternatives
     }
 
-    fun applyRouteOptions(origin: RoutePoint, options: List<RoutePlan>) {
-        if (options.isEmpty()) error("Tiada laluan pemanduan ditemui ke lokasi ini")
-        routeAlternatives = options
-        selectedRouteIndex = -1
-        route = null
+    fun fitMapToAllRoutes(origin: RoutePoint, options: List<RoutePlan>) {
+        if (options.isEmpty()) return
         map?.let { ready ->
             val bounds = LatLngBounds.Builder().apply {
                 include(LatLng(origin.latitude, origin.longitude))
                 options.flatMap { it.geometry }.forEach { include(LatLng(it.latitude, it.longitude)) }
             }.build()
             val topPad = topMapPaddingPx.toInt()
-            val bottomPad = previewBottomPaddingPx.toInt()
+            val bottomPad = with(density) { 335.dp.toPx().toInt() }
             runCatching {
-                ready.animateCamera(CameraUpdateFactory.newLatLngBounds(bounds, 56, topPad, 56, bottomPad), 650)
+                ready.animateCamera(CameraUpdateFactory.newLatLngBounds(bounds, 54, topPad, 54, bottomPad), 650)
             }
         }
-        message = "${options.size} pilihan laluan | ketik laluan untuk mula memandu"
+    }
+
+    suspend fun rebuildCombinedRoutesWithFiqh(
+        origin: RoutePoint,
+        target: NavigationDestination,
+        directOptions: List<RoutePlan>,
+        chosenMode: MusafirPrayerMode,
+        manualOverride: Boolean,
+        animateBounds: Boolean,
+    ) {
+        if (directOptions.isEmpty()) return
+        prayerAdviceLoading = true
+        val advice = runCatching {
+            PrayerJourneyPlanner.evaluateJourney(
+                origin = origin,
+                destination = target,
+                fastestRoute = directOptions.first(),
+                selectedMode = chosenMode,
+                manualMusafirOverride = manualOverride,
+                now = ZonedDateTime.now(MALAYSIA_ZONE),
+                zones = zones,
+                zoneResolver = zoneResolver,
+                prayerRepo = prayerRepo,
+                mosqueRepo = mosqueRepo,
+                routingRepo = routingRepo,
+            )
+        }.getOrNull()
+        prayerAdviceLoading = false
+        journeyAdvice = advice
+
+        val combined = buildList {
+            val prayerRoute = advice?.recommendedPrayerRoute
+            if (prayerRoute != null && advice.preferDirectRouteFirst) {
+                // Contohnya Jamak Takhir atau sempat tiba sebelum masuk waktu: Laluan Terpantas #1, Singgah Masjid sebagai pilihan tambahan
+                add(directOptions.first())
+                add(prayerRoute)
+                addAll(directOptions.drop(1))
+            } else if (prayerRoute != null) {
+                // Contohnya Jamak Takdim atau waktu solat masuk tengah jalan: Laluan Terpantas #1, Laluan Singgah Solat #2, diikuti Elak Tol / Alternatif
+                add(directOptions.first())
+                add(prayerRoute)
+                addAll(directOptions.drop(1))
+            } else {
+                addAll(directOptions)
+            }
+        }.take(4)
+
+        routeAlternatives = combined
+        // Jika pengguna memilih Jamak Takdim / Solat Biasa yang memerlukan hentian solat, pratonton laluan Singgah Solat atau Terpantas mengikut keutamaan Fiqh
+        val defaultIdx = if (advice?.recommendedPrayerRoute != null && !advice.preferDirectRouteFirst) {
+            combined.indexOfFirst { it.isPrayerStopRoute }.takeIf { it >= 0 } ?: 0
+        } else {
+            0
+        }
+        selectedRouteIndex = defaultIdx
+        route = null
+        if (animateBounds) {
+            fitMapToAllRoutes(origin, combined)
+        }
+        message = "${combined.size} pilihan laluan ditemui | ketik kad atau garisan peta untuk banding"
+    }
+
+    fun updateMusafirPreference(newMode: MusafirPrayerMode, newManualOverride: Boolean = manualMusafirOverride) {
+        musafirMode = newMode
+        manualMusafirOverride = newManualOverride
+        prefs.edit()
+            .putString("musafir_prayer_mode", newMode.id)
+            .putBoolean("manual_musafir_override", newManualOverride)
+            .apply()
+        GuidanceState.setMusafirMode(newMode.id)
+
+        val target = destination
+        val fix = location
+        if (target != null && fix != null && baseDirectRoutes.isNotEmpty()) {
+            scope.launch {
+                rebuildCombinedRoutesWithFiqh(
+                    origin = RoutePoint(fix.latitude, fix.longitude),
+                    target = target,
+                    directOptions = baseDirectRoutes,
+                    chosenMode = newMode,
+                    manualOverride = newManualOverride,
+                    animateBounds = false,
+                )
+            }
+        }
     }
 
     fun confirmAndPlanRoutes(target: NavigationDestination) {
@@ -1115,15 +1209,21 @@ private fun LaluManaHome(
             message = null
             try {
                 val (origin, options) = fetchRoutes(target)
-                applyRouteOptions(origin, options)
+                if (options.isEmpty()) error("Tiada laluan pemanduan ditemui ke lokasi ini")
+                baseDirectRoutes = options
+                routeAlternatives = options
+                selectedRouteIndex = 0
+                fitMapToAllRoutes(origin, options)
+                rebuildCombinedRoutesWithFiqh(
+                    origin = origin,
+                    target = target,
+                    directOptions = options,
+                    chosenMode = musafirMode,
+                    manualOverride = manualMusafirOverride,
+                    animateBounds = true,
+                )
             } catch (error: Exception) {
-                val fallback = previewSilentRoute
-                val fix = location
-                if (fallback != null && fix != null) {
-                    applyRouteOptions(RoutePoint(fix.latitude, fix.longitude), listOf(fallback))
-                } else {
-                    routeError = error.message ?: "Gagal mengira pilihan laluan"
-                }
+                routeError = error.message ?: "Gagal mengira pilihan laluan"
             } finally {
                 routeLoading = false
             }
@@ -1186,8 +1286,16 @@ private fun LaluManaHome(
         route = plan
         selectedRouteIndex = optionIndex
         val origin = location?.let { RoutePoint(it.latitude, it.longitude) }
-        GuidanceState.start(plan, origin)
-        ContextCompat.startForegroundService(context, Intent(context, NavigationTrackingService::class.java))
+        val shouldPlayDoa = DoaKenderaanManager.evaluateAndConsumeTrigger(context, plan.distanceMeters)
+        GuidanceState.start(
+            plan = plan,
+            origin = origin,
+            showDoaBanner = shouldPlayDoa,
+            musafirModeId = musafirMode.id,
+        )
+        val serviceIntent = Intent(context, NavigationTrackingService::class.java)
+            .putExtra(NavigationTrackingService.EXTRA_PLAY_DOA, shouldPlayDoa)
+        ContextCompat.startForegroundService(context, serviceIntent)
     }
 
     val activeCompassLocation = remember(guidanceSnapshot.currentLocation, location) {
@@ -1200,8 +1308,8 @@ private fun LaluManaHome(
         } ?: location
     }
 
-    val combinedMosquePins = remember(mosqueList, prayerForecast?.nearbyMosques) {
-        val extra = prayerForecast?.nearbyMosques.orEmpty()
+    val combinedMosquePins = remember(mosqueList, livePrayerOverlay?.nearbyMosques) {
+        val extra = livePrayerOverlay?.nearbyMosques.orEmpty()
         (mosqueList + extra).distinctBy { it.id }
     }
 
@@ -1217,6 +1325,11 @@ private fun LaluManaHome(
             navigationActive = navigating,
             navigationLocation = guidanceSnapshot.currentLocation,
             navigationBearing = guidanceSnapshot.bearingDegrees,
+            onSelectRouteOnMap = { tappedIdx ->
+                if (tappedIdx in routeAlternatives.indices) {
+                    selectedRouteIndex = tappedIdx
+                }
+            },
             onLongPress = { lat, lon ->
                 previewDestinationOnMap(
                     title = "Pin Pilihan",
@@ -1588,6 +1701,81 @@ private fun LaluManaHome(
                     }
                 }
 
+                // Kad Bacaan Doa Menaiki Kenderaan ketika permulaan navigasi (boleh ditutup/dilangkau bila-bila masa)
+                if (guidanceSnapshot.doaBannerActive) {
+                    Surface(
+                        modifier = Modifier.widthIn(min = 240.dp, max = 355.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color(0xFF064E3B).copy(alpha = 0.95f),
+                        border = BorderStroke(1.dp, Color(0xFF34D399)),
+                        shadowElevation = 6.dp,
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = AppVectorIcons.moonStar,
+                                        contentDescription = null,
+                                        tint = Color(0xFFFDE68A),
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                    Text(
+                                        text = "Doa Menaiki Kenderaan",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFFFDE68A),
+                                    )
+                                }
+                                Surface(
+                                    onClick = {
+                                        GuidanceState.setDoaBannerActive(false)
+                                        context.startService(
+                                            Intent(context, NavigationTrackingService::class.java)
+                                                .setAction(NavigationTrackingService.ACTION_SKIP_DOA)
+                                        )
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = Color.White.copy(alpha = 0.18f),
+                                    modifier = Modifier.size(24.dp),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = AppVectorIcons.closeX,
+                                            contentDescription = "Tutup doa",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                    }
+                                }
+                            }
+                            Text(
+                                text = DoaKenderaanManager.ARABIC_TEXT,
+                                fontSize = 15.sp,
+                                lineHeight = 23.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
+                            )
+                            Text(
+                                text = DoaKenderaanManager.MALAY_MEANING,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFFD1FAE5),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+
                 // Kompas Kiblat + Info Waktu Solat di bawah banner kiri (tidak pernah bertindih dalam potret mahupun landskap)
                 Row(
                     verticalAlignment = Alignment.Top,
@@ -1595,7 +1783,7 @@ private fun LaluManaHome(
                 ) {
                     QiblaCompassOverlay(location = activeCompassLocation)
                     PrayerInterceptTextOverlay(
-                        forecast = prayerForecast,
+                        overlay = livePrayerOverlay,
                         now = now,
                     )
                 }
@@ -1657,7 +1845,7 @@ private fun LaluManaHome(
             }
         }
 
-        // Panel Bawah: [1] Pengesahan Pin Lokasi (Data OpenStreetMap) ATAU [2] Main Menu Ringkas
+        // Panel Bawah: [1] Pengesahan Pin & Pilihan Pelbagai Laluan (Kaedah C + Jamak/Qasar) ATAU [2] Main Menu Ringkas
         if (!navigating) {
             val activeTarget = destination
             if (activeTarget != null) {
@@ -1668,18 +1856,20 @@ private fun LaluManaHome(
                         RoutePoint(activeTarget.latitude, activeTarget.longitude),
                     ).toDouble()
                 }
+                val hasRoutes = routeAlternatives.isNotEmpty()
 
                 Surface(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .heightIn(max = 350.dp),
+                        .heightIn(max = if (hasRoutes) 440.dp else 355.dp),
                     shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
                     tonalElevation = 8.dp,
                     shadowElevation = 10.dp,
                 ) {
                     Column(
                         modifier = Modifier
+                            .verticalScroll(rememberScrollState())
                             .navigationBarsPadding()
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1704,31 +1894,47 @@ private fun LaluManaHome(
                             }
 
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                if (routeAlternatives.isNotEmpty()) {
+                                OutlinedButton(
+                                    onClick = { showDoaSettingsDialog = true },
+                                    contentPadding = PaddingValues(horizontal = 9.dp, vertical = 4.dp),
+                                    modifier = Modifier.height(34.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = AppVectorIcons.moonStar,
+                                        contentDescription = null,
+                                        tint = Color(0xFF065F46),
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(doaSettings.shortBadge(), style = MaterialTheme.typography.labelSmall)
+                                }
+
+                                if (hasRoutes) {
                                     TextButton(
                                         onClick = {
                                             routeAlternatives = emptyList()
-                                            selectedRouteIndex = -1
+                                            baseDirectRoutes = emptyList()
+                                            journeyAdvice = null
+                                            selectedRouteIndex = 0
                                             route = null
                                             focusMapOnPin(activeTarget.latitude, activeTarget.longitude)
                                         },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                         modifier = Modifier.height(34.dp),
                                     ) {
-                                        Text("Lihat Pin", style = MaterialTheme.typography.labelMedium)
+                                        Text("Pin", style = MaterialTheme.typography.labelMedium)
                                     }
-                                }
-                                if (lastSearchResults.size > 1) {
+                                } else if (lastSearchResults.size > 1) {
                                     FilledTonalButton(
                                         onClick = {
                                             suggestions = lastSearchResults
                                             showSuggestions = true
                                         },
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                         modifier = Modifier.height(34.dp),
                                     ) {
                                         Text(
-                                            "Pilihan Lain (${lastSearchResults.size})",
+                                            "Lain (${lastSearchResults.size})",
                                             style = MaterialTheme.typography.labelMedium,
                                         )
                                     }
@@ -1736,186 +1942,342 @@ private fun LaluManaHome(
                             }
                         }
 
-                        Card(
-                            colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                            ),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                        // Apabila laluan belum dikira: papar kad penuh info OSM Pin. Apabila laluan sudah ada: papar tajuk ringkas destinasi.
+                        if (!hasRoutes) {
+                            Card(
+                                colors = CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
                                     Row(
-                                        modifier = Modifier.weight(1f),
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        Icon(
-                                            imageVector = AppVectorIcons.pin,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                        Text(
-                                            text = info?.title ?: activeTarget.name,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            softWrap = true,
-                                        )
+                                        Row(
+                                            modifier = Modifier.weight(1f),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = AppVectorIcons.pin,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                            Text(
+                                                text = info?.title ?: activeTarget.name,
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                softWrap = true,
+                                            )
+                                        }
+                                        if (info?.loadingDetails == true) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(16.dp),
+                                                strokeWidth = 2.dp,
+                                            )
+                                        }
                                     }
-                                    if (info?.loadingDetails == true) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(16.dp),
-                                            strokeWidth = 2.dp,
-                                        )
-                                    }
-                                }
 
-                                val metaParts = buildList {
-                                    info?.categoryLabel?.takeIf { it.isNotBlank() }?.let { add(it) }
-                                    straightDistance?.let { add("${formatDistance(it)} dari anda") }
-                                    add(String.format(Locale.US, "%.5f, %.5f", activeTarget.latitude, activeTarget.longitude))
+                                    val metaParts = buildList {
+                                        info?.categoryLabel?.takeIf { it.isNotBlank() }?.let { add(it) }
+                                        straightDistance?.let { add("${formatDistance(it)} dari anda") }
+                                        add(String.format(Locale.US, "%.5f, %.5f", activeTarget.latitude, activeTarget.longitude))
+                                    }
+                                    Text(
+                                        text = metaParts.joinToString(" | "),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        softWrap = true,
+                                    )
+
+                                    info?.operatorOrBrand?.takeIf { it.isNotBlank() }?.let { op ->
+                                        Text(text = op, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, softWrap = true)
+                                    }
+                                    info?.fullAddress?.takeIf { it.isNotBlank() }?.let { addr ->
+                                        Text(text = addr, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, softWrap = true)
+                                    }
+                                    info?.levelInfo?.takeIf { it.isNotBlank() }?.let { lvl ->
+                                        Text(text = lvl, style = MaterialTheme.typography.bodySmall, softWrap = true)
+                                    }
+                                    info?.facilitiesSummary?.takeIf { it.isNotBlank() }?.let { fac ->
+                                        Text(text = "Kemudahan: $fac", style = MaterialTheme.typography.bodySmall, softWrap = true)
+                                    }
+                                    info?.openingHours?.takeIf { it.isNotBlank() }?.let { hours ->
+                                        Text(text = "Waktu operasi: $hours", style = MaterialTheme.typography.bodySmall, softWrap = true)
+                                    }
+                                    info?.phone?.takeIf { it.isNotBlank() }?.let { tel ->
+                                        Text(text = "Telefon: $tel", style = MaterialTheme.typography.bodySmall, softWrap = true)
+                                    }
+                                    info?.website?.takeIf { it.isNotBlank() }?.let { site ->
+                                        Text(text = "Web: $site", style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    info?.descriptionNote?.takeIf { it.isNotBlank() }?.let { desc ->
+                                        Text(text = desc, style = MaterialTheme.typography.bodySmall, softWrap = true)
+                                    }
                                 }
-                                Text(
-                                    text = metaParts.joinToString(" | "),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    softWrap = true,
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = AppVectorIcons.pin,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
                                 )
-
-                                info?.operatorOrBrand?.takeIf { it.isNotBlank() }?.let { op ->
-                                    Text(
-                                        text = op,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontWeight = FontWeight.Medium,
-                                        softWrap = true,
-                                    )
-                                }
-
-                                info?.fullAddress?.takeIf { it.isNotBlank() }?.let { addr ->
-                                    Text(
-                                        text = addr,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        softWrap = true,
-                                    )
-                                }
-
-                                info?.levelInfo?.takeIf { it.isNotBlank() }?.let { lvl ->
-                                    Text(
-                                        text = lvl,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        softWrap = true,
-                                    )
-                                }
-
-                                info?.facilitiesSummary?.takeIf { it.isNotBlank() }?.let { fac ->
-                                    Text(
-                                        text = "Kemudahan: $fac",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        softWrap = true,
-                                    )
-                                }
-
-                                info?.openingHours?.takeIf { it.isNotBlank() }?.let { hours ->
-                                    Text(
-                                        text = "Waktu operasi: $hours",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        softWrap = true,
-                                    )
-                                }
-
-                                info?.phone?.takeIf { it.isNotBlank() }?.let { tel ->
-                                    Text(
-                                        text = "Telefon: $tel",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        softWrap = true,
-                                    )
-                                }
-
-                                info?.website?.takeIf { it.isNotBlank() }?.let { site ->
-                                    Text(
-                                        text = "Web: $site",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-
-                                info?.descriptionNote?.takeIf { it.isNotBlank() }?.let { desc ->
-                                    Text(
-                                        text = desc,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        softWrap = true,
-                                    )
-                                }
-
-                                val osmRefLabel = if (!info?.osmType.isNullOrBlank() && (info?.osmId ?: 0L) > 0L) {
-                                    "OpenStreetMap (${info!!.osmType} #${info.osmId})"
-                                } else {
-                                    "OpenStreetMap Malaysia"
-                                }
                                 Text(
-                                    text = osmRefLabel,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                                    text = "Pilihan Laluan ke ${info?.title ?: activeTarget.name}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
 
-                        if (routeLoading) {
+                        if (routeLoading || prayerAdviceLoading) {
                             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                         }
 
-                        if (routeAlternatives.isEmpty() && !routeLoading) {
+                        if (!hasRoutes && !routeLoading) {
                             Button(
                                 enabled = location != null,
                                 onClick = { confirmAndPlanRoutes(activeTarget) },
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text("Sahkan Lokasi & Cari Laluan")
+                                Text("Sahkan Lokasi & Cari Pilihan Laluan")
                             }
                         }
 
-                        routeAlternatives.forEachIndexed { index, option ->
-                            Card(
-                                onClick = { beginNavigation(option, index) },
-                                colors = CardDefaults.cardColors(
-                                    containerColor = if (selectedRouteIndex == index) {
-                                        MaterialTheme.colorScheme.primaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceVariant
-                                    },
+                        // Panel Pertimbangan Fiqh Musafir (Jamak Takdim, Jamak Takhir & Qasar >= 2 Marhalah / 81 km)
+                        if (hasRoutes) {
+                            val advice = journeyAdvice
+                            if (advice != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = if (advice.isMusafirActive) Color(0xFFECFDF5) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (advice.isMusafirActive) Color(0xFF10B981) else MaterialTheme.colorScheme.outlineVariant,
+                                    ),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                modifier = Modifier.weight(1f),
+                                            ) {
+                                                Icon(
+                                                    imageVector = AppVectorIcons.moonStar,
+                                                    contentDescription = null,
+                                                    tint = Color(0xFF065F46),
+                                                    modifier = Modifier.size(15.dp),
+                                                )
+                                                Text(
+                                                    text = advice.headlineBadge,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color(0xFF065F46),
+                                                )
+                                            }
+
+                                            // Jika perjalanan < 81 km tetapi pemandu memang sedang dalam permusafiran
+                                            if (!advice.isTwoMarhalah) {
+                                                TextButton(
+                                                    onClick = { updateMusafirPreference(musafirMode, !manualMusafirOverride) },
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                                    modifier = Modifier.height(26.dp),
+                                                ) {
+                                                    Text(
+                                                        text = if (manualMusafirOverride) "Tukar ke Mukim" else "Saya Musafir",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        if (advice.isMusafirActive) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                listOf(
+                                                    MusafirPrayerMode.JAMAK_TAKDIM to "Jamak Takdim",
+                                                    MusafirPrayerMode.JAMAK_TAKHIR to "Jamak Takhir",
+                                                    MusafirPrayerMode.SOLAT_BIASA to "Ikut Waktu",
+                                                ).forEach { (modeItem, shortLabel) ->
+                                                    val isChosen = musafirMode == modeItem
+                                                    Surface(
+                                                        onClick = { updateMusafirPreference(modeItem) },
+                                                        shape = RoundedCornerShape(10.dp),
+                                                        color = if (isChosen) Color(0xFF065F46) else Color.White,
+                                                        border = BorderStroke(
+                                                            1.dp,
+                                                            if (isChosen) Color(0xFF065F46) else Color(0xFFA7F3D0),
+                                                        ),
+                                                        modifier = Modifier.weight(1f),
+                                                    ) {
+                                                        Box(
+                                                            contentAlignment = Alignment.Center,
+                                                            modifier = Modifier.padding(vertical = 6.dp, horizontal = 4.dp),
+                                                        ) {
+                                                            Text(
+                                                                text = shortLabel,
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = if (isChosen) Color.White else Color(0xFF065F46),
+                                                                maxLines = 1,
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        Text(
+                                            text = advice.fiqhGuidanceText,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = Color(0xFF1F2937),
+                                            softWrap = true,
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Senarai Kad Perbandingan Pelbagai Laluan (ketik untuk pratonton di peta, kemudian tekan Mula Navigasi)
+                            val fastestSec = routeAlternatives.minOfOrNull { it.durationSeconds } ?: 0.0
+                            val safeSelectedIdx = selectedRouteIndex.coerceIn(routeAlternatives.indices)
+
+                            routeAlternatives.forEachIndexed { index, option ->
+                                val isSelected = safeSelectedIdx == index
+                                val isPrayerCard = option.isPrayerStopRoute
+                                val deltaMins = ((option.durationSeconds - fastestSec) / 60.0).toInt()
+                                val deltaLabel = when {
+                                    deltaMins <= 0 -> "Terpantas"
+                                    else -> "+$deltaMins min"
+                                }
+
+                                val containerBg = when {
+                                    isSelected && isPrayerCard -> Color(0xFFD1FAE5)
+                                    isSelected -> MaterialTheme.colorScheme.primaryContainer
+                                    isPrayerCard -> Color(0xFFF0FDF4)
+                                    else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                                }
+                                val borderCol = when {
+                                    isSelected && isPrayerCard -> Color(0xFF059669)
+                                    isSelected -> MaterialTheme.colorScheme.primary
+                                    isPrayerCard -> Color(0xFF6EE7B7)
+                                    else -> Color.Transparent
+                                }
+
+                                Card(
+                                    onClick = { selectedRouteIndex = index },
+                                    colors = CardDefaults.cardColors(containerColor = containerBg),
+                                    border = if (borderCol != Color.Transparent) BorderStroke(1.8.dp, borderCol) else null,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                modifier = Modifier.weight(1f),
+                                            ) {
+                                                if (isPrayerCard) {
+                                                    Icon(
+                                                        imageVector = AppVectorIcons.mosque,
+                                                        contentDescription = null,
+                                                        tint = Color(0xFF065F46),
+                                                        modifier = Modifier.size(16.dp),
+                                                    )
+                                                }
+                                                Text(
+                                                    text = option.routeBadge,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (isPrayerCard) Color(0xFF065F46) else MaterialTheme.colorScheme.onSurface,
+                                                )
+                                                if (option.summaryRoad.isNotBlank()) {
+                                                    Text(
+                                                        text = "| ${option.summaryRoad}",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            }
+
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = if (deltaMins <= 0) Color(0xFFDBEAFE) else Color.White.copy(alpha = 0.85f),
+                                            ) {
+                                                Text(
+                                                    text = deltaLabel,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (deltaMins <= 0) Color(0xFF1D4ED8) else Color(0xFF374151),
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                        }
+
+                                        Text(
+                                            text = "${formatDuration(option.durationSeconds)} | ${formatDistance(option.distanceMeters)} | ${option.steps.size} belokan",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+
+                                        option.prayerStopDetail?.takeIf { it.isNotBlank() }?.let { pNote ->
+                                            Text(
+                                                text = pNote,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color(0xFF047857),
+                                                softWrap = true,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            val chosenPlan = routeAlternatives[safeSelectedIdx]
+                            Button(
+                                onClick = { beginNavigation(chosenPlan, safeSelectedIdx) },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (chosenPlan.isPrayerStopRoute) Color(0xFF059669) else MaterialTheme.colorScheme.primary,
                                 ),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Row(
-                                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(
-                                            "Route ${index + 1}${if (index == 0) " | Disyorkan" else ""}",
-                                            style = MaterialTheme.typography.titleSmall,
-                                        )
-                                        Text(
-                                            "${formatDuration(option.durationSeconds)} | ${formatDistance(option.distanceMeters)} | ${option.steps.size} belokan",
-                                            style = MaterialTheme.typography.bodySmall,
-                                        )
-                                    }
-                                    Text(
-                                        "Mula",
-                                        color = MaterialTheme.colorScheme.primary,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                }
+                                Text(
+                                    text = "Mula Navigasi (${chosenPlan.routeBadge} - ${formatDuration(chosenPlan.durationSeconds)})",
+                                    fontWeight = FontWeight.Bold,
+                                )
                             }
                         }
 
@@ -1924,7 +2286,7 @@ private fun LaluManaHome(
                     }
                 }
             } else {
-                // [2] MAIN MENU RINGKAS (tanpa senarai tempat solat berdekatan)
+                // [2] MAIN MENU RINGKAS + Akses Pantas Tetapan Doa Menaiki Kenderaan
                 val activeReportsCount = reports.count { it.expiresAt > System.currentTimeMillis() }
                 Surface(
                     modifier = Modifier
@@ -1945,51 +2307,70 @@ private fun LaluManaHome(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = "LaluMana?",
                                     style = MaterialTheme.typography.titleLarge,
                                     fontWeight = FontWeight.Bold,
                                 )
                                 Text(
-                                    text = "Navigasi & Info Laluan Malaysia",
+                                    text = "Navigasi Musafir & Laluan Solat Malaysia",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
 
-                            Box {
-                                Button(
-                                    onClick = { reportMenu = true },
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OutlinedButton(
+                                    onClick = { showDoaSettingsDialog = true },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                                 ) {
                                     Icon(
-                                        imageVector = AppVectorIcons.reportFlag,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
+                                        imageVector = AppVectorIcons.moonStar,
+                                        contentDescription = "Tetapan Doa Kenderaan",
+                                        tint = Color(0xFF065F46),
+                                        modifier = Modifier.size(15.dp),
                                     )
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Report", style = MaterialTheme.typography.labelLarge)
+                                    Spacer(Modifier.width(5.dp))
+                                    Text(doaSettings.shortBadge(), style = MaterialTheme.typography.labelMedium)
                                 }
-                                DropdownMenu(expanded = reportMenu, onDismissRequest = { reportMenu = false }) {
-                                    listOf("Traffic jam", "Crash", "Flood", "Road hazard", "Road closure").forEach { type ->
-                                        DropdownMenuItem(
-                                            text = { Text(type) },
-                                            onClick = {
-                                                val point = droppedReportPoint ?: location?.let { it.latitude to it.longitude }
-                                                if (point != null) {
-                                                    val ttl = if (type == "Traffic jam") 30 * 60_000L else 4 * 60 * 60_000L
-                                                    val nowMs = System.currentTimeMillis()
-                                                    reports = reports.filter { it.expiresAt > nowMs } +
-                                                        LocalTrafficReport(UUID.randomUUID().toString(), type, point.first, point.second, nowMs, nowMs + ttl)
-                                                    droppedReportPoint = null
-                                                    message = "$type reported"
-                                                } else {
-                                                    message = "Menunggu GPS atau tekan lama pada peta"
-                                                }
-                                                reportMenu = false
-                                            },
+
+                                Box {
+                                    Button(
+                                        onClick = { reportMenu = true },
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = AppVectorIcons.reportFlag,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(15.dp),
                                         )
+                                        Spacer(Modifier.width(5.dp))
+                                        Text("Report", style = MaterialTheme.typography.labelLarge)
+                                    }
+                                    DropdownMenu(expanded = reportMenu, onDismissRequest = { reportMenu = false }) {
+                                        listOf("Traffic jam", "Crash", "Flood", "Road hazard", "Road closure").forEach { type ->
+                                            DropdownMenuItem(
+                                                text = { Text(type) },
+                                                onClick = {
+                                                    val point = droppedReportPoint ?: location?.let { it.latitude to it.longitude }
+                                                    if (point != null) {
+                                                        val ttl = if (type == "Traffic jam") 30 * 60_000L else 4 * 60 * 60_000L
+                                                        val nowMs = System.currentTimeMillis()
+                                                        reports = reports.filter { it.expiresAt > nowMs } +
+                                                            LocalTrafficReport(UUID.randomUUID().toString(), type, point.first, point.second, nowMs, nowMs + ttl)
+                                                        droppedReportPoint = null
+                                                        message = "$type reported"
+                                                    } else {
+                                                        message = "Menunggu GPS atau tekan lama pada peta"
+                                                    }
+                                                    reportMenu = false
+                                                },
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -2006,9 +2387,10 @@ private fun LaluManaHome(
                                 color = MaterialTheme.colorScheme.primary,
                             )
                             Text(
-                                text = "Tekan lama peta untuk pin",
+                                text = "Mod Musafir: ${musafirMode.shortTitle}",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = Color(0xFF065F46),
+                                fontWeight = FontWeight.SemiBold,
                             )
                         }
 
@@ -2029,17 +2411,269 @@ private fun LaluManaHome(
                 }
             }
         }
+
+        // Dialog Tetapan Bacaan Doa Menaiki Kenderaan & Pilihan Lalai Jamak/Qasar
+        if (showDoaSettingsDialog) {
+            DoaAndMusafirSettingsDialog(
+                initialDoa = doaSettings,
+                initialMusafirMode = musafirMode,
+                onDismiss = { showDoaSettingsDialog = false },
+                onSave = { updatedDoa, updatedMode ->
+                    DoaKenderaanManager.saveSettings(context, updatedDoa)
+                    doaSettings = updatedDoa
+                    if (updatedMode != musafirMode) {
+                        updateMusafirPreference(updatedMode)
+                    }
+                    showDoaSettingsDialog = false
+                },
+            )
+        }
     }
 }
 
 @Composable
+private fun DoaAndMusafirSettingsDialog(
+    initialDoa: DoaSettings,
+    initialMusafirMode: MusafirPrayerMode,
+    onDismiss: () -> Unit,
+    onSave: (DoaSettings, MusafirPrayerMode) -> Unit,
+) {
+    val context = LocalContext.current
+    var selectedMode by remember { mutableStateOf(initialDoa.mode) }
+    var distanceInput by remember { mutableStateOf(initialDoa.minDistanceKm.toString()) }
+    var chosenMusafir by remember { mutableStateOf(initialMusafirMode) }
+    var previewTts by remember { mutableStateOf<TextToSpeech?>(null) }
+
+    DisposableEffect(Unit) {
+        var instance: TextToSpeech? = null
+        instance = TextToSpeech(context) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                previewTts = instance
+            }
+        }
+        onDispose {
+            instance?.stop()
+            instance?.shutdown()
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "Tetapan Doa Kenderaan & Musafir",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color(0xFFECFDF5),
+                    border = BorderStroke(1.dp, Color(0xFFA7F3D0)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = DoaKenderaanManager.ARABIC_TEXT,
+                            fontSize = 15.sp,
+                            lineHeight = 23.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFF064E3B),
+                        )
+                        Text(
+                            text = DoaKenderaanManager.RUMI_TEXT,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFF047857),
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                previewTts?.let { engine ->
+                                    DoaKenderaanManager.configureAndSpeakDoa(engine)
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.height(30.dp),
+                        ) {
+                            Icon(
+                                imageVector = AppVectorIcons.volumeOn,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Uji Dengar Bacaan Doa", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+
+                Text(
+                    text = "Bila Doa Menaiki Kenderaan dibacakan:",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                )
+
+                listOf(
+                    DoaTriggerMode.EVERY_START to "1. Setiap kali navigasi bermula",
+                    DoaTriggerMode.ONCE_A_DAY to "2. Sehari sekali",
+                    DoaTriggerMode.MIN_DISTANCE to "3. Hanya perjalanan melebihi jarak minima",
+                    DoaTriggerMode.DISABLED to "Matikan bacaan suara doa",
+                ).forEach { (modeOption, label) ->
+                    val active = selectedMode == modeOption
+                    Surface(
+                        onClick = { selectedMode = modeOption },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        border = if (active) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        )
+                    }
+                }
+
+                if (selectedMode == DoaTriggerMode.MIN_DISTANCE) {
+                    val parsedKm = distanceInput.filter { it.isDigit() }.toIntOrNull()?.coerceIn(1, 500) ?: 15
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Jarak minima perjalanan (KM):",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    val next = (parsedKm - 5).coerceAtLeast(1)
+                                    distanceInput = next.toString()
+                                },
+                                contentPadding = PaddingValues(0.dp),
+                                modifier = Modifier.size(36.dp),
+                            ) { Text("-", fontWeight = FontWeight.Bold) }
+
+                            OutlinedTextField(
+                                value = distanceInput,
+                                onValueChange = { raw ->
+                                    val digitsOnly = raw.filter { it.isDigit() }.take(3)
+                                    distanceInput = digitsOnly
+                                },
+                                singleLine = true,
+                                suffix = { Text("km") },
+                                modifier = Modifier.weight(1f),
+                            )
+
+                            OutlinedButton(
+                                onClick = {
+                                    val next = (parsedKm + 5).coerceAtMost(500)
+                                    distanceInput = next.toString()
+                                },
+                                contentPadding = PaddingValues(0.dp),
+                                modifier = Modifier.size(36.dp),
+                            ) { Text("+", fontWeight = FontWeight.Bold) }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            listOf(5, 10, 15, 30, 81).forEach { presetKm ->
+                                Surface(
+                                    onClick = { distanceInput = presetKm.toString() },
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (parsedKm == presetKm) Color(0xFF065F46) else MaterialTheme.colorScheme.surfaceVariant,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(vertical = 5.dp),
+                                    ) {
+                                        Text(
+                                            text = "${presetKm}km",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (parsedKm == presetKm) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider()
+
+                Text(
+                    text = "Pilihan Lalai Musafir (>= 2 Marhalah / 81 km):",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                )
+
+                MusafirPrayerMode.entries.forEach { mMode ->
+                    val active = chosenMusafir == mMode
+                    Surface(
+                        onClick = { chosenMusafir = mMode },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (active) Color(0xFFD1FAE5) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        border = if (active) BorderStroke(1.5.dp, Color(0xFF059669)) else null,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                            Text(
+                                text = mMode.shortTitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF064E3B),
+                            )
+                            Text(
+                                text = mMode.subtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF374151),
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val cleanKm = distanceInput.filter { it.isDigit() }.toIntOrNull()?.coerceIn(1, 500)
+                        ?: DoaSettings.DEFAULT_MIN_DISTANCE_KM
+                    onSave(DoaSettings(mode = selectedMode, minDistanceKm = cleanKm), chosenMusafir)
+                },
+            ) {
+                Text("Simpan")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Batal")
+            }
+        },
+    )
+}
+
+@Composable
 private fun PrayerInterceptTextOverlay(
-    forecast: PrayerInterceptForecast?,
+    overlay: LivePrayerOverlayModel?,
     now: ZonedDateTime,
 ) {
     val halo = Shadow(color = Color.White, offset = Offset.Zero, blurRadius = 11f)
 
-    if (forecast == null || forecast.loading) {
+    if (overlay == null) {
         Row(
             modifier = Modifier.padding(top = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -2064,9 +2698,9 @@ private fun PrayerInterceptTextOverlay(
         return
     }
 
-    val remainingSeconds = forecast.prayerDateTime?.let {
+    val remainingSeconds = overlay.targetDateTime?.let {
         Duration.between(now, it).seconds.coerceAtLeast(0L)
-    } ?: (forecast.minutesUntilPrayer * 60L).coerceAtLeast(0L)
+    } ?: 0L
 
     val hours = remainingSeconds / 3600L
     val minutes = (remainingSeconds % 3600L) / 60L
@@ -2079,24 +2713,11 @@ private fun PrayerInterceptTextOverlay(
         else -> Color(0xFF065F46)
     }
 
-    val nearestMosque = forecast.nearbyMosques.firstOrNull()
-    val mosqueLocationText = when {
-        nearestMosque != null && forecast.estimatedAreaLabel.isNotBlank() &&
-            !nearestMosque.name.contains(forecast.estimatedAreaLabel, ignoreCase = true) ->
-            "${nearestMosque.name}, ${forecast.estimatedAreaLabel}"
-        nearestMosque != null ->
-            nearestMosque.name
-        forecast.estimatedAreaLabel.isNotBlank() ->
-            "Sekitar ${forecast.estimatedAreaLabel}"
-        else ->
-            "Mencari masjid berdekatan..."
-    }
-
     Column(
         modifier = Modifier.padding(top = 2.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        // Baris 1: Icon Bulan Bintang : Waktu solat seterusnya
+        // Baris 1: Icon Bulan Bintang : Waktu solat sasaran (mengikut Jamak Takdim / Takhir / Biasa)
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -2108,7 +2729,7 @@ private fun PrayerInterceptTextOverlay(
                 modifier = Modifier.size(15.dp),
             )
             Text(
-                text = ": ${forecast.prayerName} ${forecast.prayerClock}",
+                text = ": ${overlay.titleLine}",
                 color = statusColor,
                 fontSize = 12.5.sp,
                 lineHeight = 15.sp,
@@ -2120,7 +2741,7 @@ private fun PrayerInterceptTextOverlay(
             )
         }
 
-        // Baris 2: Icon Jam : ETA masa dalam format H:mm:ss solat seterusnya
+        // Baris 2: Icon Jam : ETA masa dalam format H:mm:ss solat sasaran
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -2131,10 +2752,11 @@ private fun PrayerInterceptTextOverlay(
                 tint = statusColor,
                 modifier = Modifier.size(15.dp),
             )
+            val badgePart = overlay.modeBadge?.let { " ($it)" }.orEmpty()
             Text(
-                text = ": $etaHms",
+                text = ": $etaHms$badgePart",
                 color = statusColor,
-                fontSize = 12.5.sp,
+                fontSize = 12.2.sp,
                 lineHeight = 15.sp,
                 style = MaterialTheme.typography.labelMedium.copy(
                     fontWeight = FontWeight.Bold,
@@ -2144,21 +2766,21 @@ private fun PrayerInterceptTextOverlay(
             )
         }
 
-        // Baris 3: Icon Masjid : Nama Lokasi Masjid berdekatan ketika Solat seterusnya masuk waktu
+        // Baris 3: Icon Masjid : Nama Lokasi Masjid Singgah Solat atau Masjid berdekatan ketika masuk waktu
         Row(
             verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Icon(
                 imageVector = AppVectorIcons.mosque,
-                contentDescription = "Masjid berdekatan ketika masuk waktu",
+                contentDescription = "Masjid sepanjang perjalanan",
                 tint = Color(0xFF1E3A8A),
                 modifier = Modifier
                     .padding(top = 1.dp)
                     .size(15.dp),
             )
             Text(
-                text = ": $mosqueLocationText",
+                text = ": ${overlay.mosqueLine}",
                 color = Color(0xFF1E3A8A),
                 fontSize = 12.sp,
                 lineHeight = 15.sp,
