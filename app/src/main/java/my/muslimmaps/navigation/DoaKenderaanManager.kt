@@ -284,7 +284,7 @@ object DoaKenderaanManager {
                 val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 7_500
                     readTimeout = 10_000
-                    setRequestProperty("User-Agent", "LaluMana/1.0.2 Android")
+                    setRequestProperty("User-Agent", "LaluMana/1.1.0 Android")
                 }
                 try {
                     if (conn.responseCode in 200..299) {

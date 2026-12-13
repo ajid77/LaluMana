@@ -582,6 +582,7 @@ fun TripSynopsisFullModal(
                 }
 
                 CreditsAttributionFooter()
+                IconicStreetQuoteText()
 
                 Button(
                     onClick = onClose,

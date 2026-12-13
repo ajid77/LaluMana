@@ -11,8 +11,8 @@ android {
         applicationId = "my.muslimmaps"
         minSdk = 24
         targetSdk = 35
-        versionCode = 102
-        versionName = "1.0.2"
+        versionCode = 110
+        versionName = "1.1.0"
     }
 
     buildFeatures {

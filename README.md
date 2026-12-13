@@ -1,7 +1,7 @@
 # LaluMana?
 
 [![Build LaluMana APK](https://github.com/ajid77/lalumana/actions/workflows/android.yml/badge.svg)](https://github.com/ajid77/lalumana/actions/workflows/android.yml)
-[![Release](https://img.shields.io/badge/Version-v1.0.2-059669.svg)](https://github.com/ajid77/lalumana/releases)
+[![Release](https://img.shields.io/badge/Version-v1.1.0-059669.svg)](https://github.com/ajid77/lalumana/releases)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-green.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Android%20%7C%20Android%20Auto-blue.svg)](#5-sokongan-penuh-android-auto--instrument-cluster)
 
@@ -11,7 +11,14 @@
 
 ---
 
-## Ciri-Ciri Utama (v1.0.2)
+## Ciri-Ciri Utama (v1.1.0)
+
+### 0. Menu Sistematik "Ikon Tiga Line Mini" (`v1.1.0`) & Petikan Ikonik Jalanan
+- **Menu Penjuru Atas Kiri Tanpa Berserabut:** Kesemua butang tetapan yang sebelum ini bertaburan di atas peta kini disusun secara sistematik di dalam **Ikon Tiga Line Mini** di penjuru atas kiri kepada 3 kategori utama:
+  1. **Tetapan:** *Aktifkan Android Auto* (deskripsi ringkas & pembantu King Installer), *Skrin sentiasa ON (On/Off)*, dan *Trafik Live: ON (lalai ON)*.
+  2. **Perjalanan:** *Tetapan Mod Musafir* (Definisi Jarak 2 Marhalah, Jamak Takdim, Jamak Takhir, Ikut Waktu), *Kaedah Kekerapan Bacaan Doa*, *Audio Amaran* (Notifikasi Penuh, Amaran sahaja, Senyap), serta suis *Pilihan Ikon "Masjid Berdekatan" di bawah Box Carian Navigasi*.
+  3. **Perihal aplikasi:** Maklumat *Dicipta oleh: ajid77*, pautan muat turun rasmi GitHub, dan inspirasi sumber terbuka *Vela Map*.
+- **Petikan Ikonik Bawah Skrin:** Memaparkan baris motivasi dalam fon kecil & *italic* di bahagian bawah skrin: *"Ijazah terbaik datangnya dari jalanan"*.
 
 ### 1. Fiqh Musafir Pintar, Laluan Singgah Solat & Doa Menaiki Kenderaan
 - **Pertimbangan Automatik 2 Marhalah (`>= 81 km`):** Mengesan perjalanan jauh secara automatik dan membolehkan pemandu memilih mod **`Takdim`**, **`Takhir`**, atau **`Ikut Waktu`** (turut menyokong suis manual *"Saya Musafir"* bagi perjalanan pendek jika sudah berada di luar mukim).
@@ -67,7 +74,7 @@
 
 ### Pilihan A: Muat Turun Terus dari GitHub Releases / Actions
 1. Pergi ke halaman [**Releases**](https://github.com/ajid77/lalumana/releases) (atau tab [**Actions**](https://github.com/ajid77/lalumana/actions)) di repositori ini.
-2. Muat turun fail **`LaluMana-debug.apk`** daripada keluaran terkini **`v1.0.2`**.
+2. Muat turun fail **`LaluMana-debug.apk`** daripada keluaran terkini **`v1.1.0`**.
 3. Pasang pada peranti Android anda, buka **LaluMana?** sekali, dan benarkan akses **Lokasi (Precise)** serta **Notifikasi**.
 
 ### Cara Mengaktifkan LaluMana? di Android Auto (Sideload Kaedah Vela / King Installer)
@@ -94,9 +101,10 @@ Fail APK akan dijana di: `app/build/outputs/apk/debug/app-debug.apk`.
 
 ---
 
-## Struktur Modul Kod Sumber (`v1.0.2`)
+## Struktur Modul Kod Sumber (`v1.1.0`)
 
 - `app/src/main/java/my/muslimmaps/MainActivity.kt` — Skrin utama Jetpack Compose, carian OSM, pemilih laluan `Takdim`/`Takhir`, dan penyelarasan *overlay*.
+- `app/src/main/java/my/muslimmaps/ui/SystematicMenuDrawer.kt` — Ikon Tiga Line Mini penjuru atas kiri, panel menu sistematik (*Tetapan*, *Perjalanan*, *Perihal aplikasi*), dan komponen petikan ikonik bawah skrin.
 - `app/src/main/java/my/muslimmaps/ui/V1MajorFeaturesOverlay.kt` — Kotak ikon lokasi pantas (`Home`/`Office`/`Tempat Kebiasaan`), bar telemetri bawah, ikon Segi Tiga Kuning `ALERT` tanpa bulatan, pengesahan ketibaan, Sinopsis Perjalanan, dan kredit aplikasi.
 - `app/src/main/java/my/muslimmaps/navigation/` — Peta `OpenMapPanel`, model poligon `YellowCar3DPuck`, penghalaan pelbagai enjin `OsrmRoutingRepository` (OSRM + Valhalla + Elak Tol + Singgah Solat), pengurus audio Qari `DoaKenderaanManager`, dan servis telemetri `NavigationTrackingService`.
 - `app/src/main/java/my/muslimmaps/prayer/` — Perancang Fiqh Musafir `PrayerJourneyPlanner` (`>= 81 km`), penyelesai poligon `JakimZoneResolver`, dan takwim `JakimPrayerTimesRepository`.

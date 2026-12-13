@@ -118,6 +118,7 @@ object PrayerJourneyPlanner {
         fastestRoute: RoutePlan,
         selectedMode: MusafirPrayerMode,
         manualMusafirOverride: Boolean,
+        musafirThresholdKm: Int = 81,
         now: ZonedDateTime,
         zones: List<JakimZone>,
         zoneResolver: JakimZoneResolver,
@@ -126,7 +127,8 @@ object PrayerJourneyPlanner {
         routingRepo: OsrmRoutingRepository,
     ): JourneyPrayerAdvice {
         val distKm = fastestRoute.distanceMeters / 1000.0
-        val isTwoMarhalah = fastestRoute.distanceMeters >= TWO_MARHALAH_METERS
+        val thresholdMeters = musafirThresholdKm.coerceIn(40, 300) * 1000.0
+        val isTwoMarhalah = fastestRoute.distanceMeters >= thresholdMeters
         val isMusafir = isTwoMarhalah || manualMusafirOverride
         val effectiveMode = if (isMusafir) selectedMode else MusafirPrayerMode.SOLAT_BIASA
 
@@ -419,13 +421,15 @@ object PrayerJourneyPlanner {
         liveRemainingSeconds: Long,
         selectedMode: MusafirPrayerMode,
         manualMusafirOverride: Boolean,
+        musafirThresholdKm: Int = 81,
         now: ZonedDateTime,
         zones: List<JakimZone>,
         zoneResolver: JakimZoneResolver,
         prayerRepo: JakimPrayerTimesRepository,
         mosqueRepo: NearbyPrayerPlacesRepository,
     ): LivePrayerOverlayModel? {
-        val isMusafir = plan.distanceMeters >= TWO_MARHALAH_METERS || manualMusafirOverride
+        val thresholdMeters = musafirThresholdKm.coerceIn(40, 300) * 1000.0
+        val isMusafir = plan.distanceMeters >= thresholdMeters || manualMusafirOverride
         val mode = if (isMusafir) selectedMode else MusafirPrayerMode.SOLAT_BIASA
         val remSec = if (liveRemainingSeconds > 0L) liveRemainingSeconds else plan.effectiveDurationSeconds.toLong().coerceAtLeast(1L)
 

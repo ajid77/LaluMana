@@ -91,6 +91,9 @@ import my.muslimmaps.ui.ActiveNavBottomTelemetryBar
 import my.muslimmaps.ui.ArrivalConfirmationOverlayCard
 import my.muslimmaps.ui.CleanFramelessYellowTriangleAlert
 import my.muslimmaps.ui.CreditsAttributionFooter
+import my.muslimmaps.ui.IconicStreetQuoteText
+import my.muslimmaps.ui.MiniThreeLineMenuButton
+import my.muslimmaps.ui.SystematicMiniMenuDrawer
 import my.muslimmaps.ui.QuickDestinationIconBoxOverlay
 import my.muslimmaps.ui.TripSynopsisFullModal
 import my.muslimmaps.report.CommunityHazardRepository
@@ -663,13 +666,21 @@ private fun LaluManaHome(
     var musafirMode by remember {
         mutableStateOf(MusafirPrayerMode.fromId(prefs.getString("musafir_prayer_mode", MusafirPrayerMode.JAMAK_TAKDIM.id)))
     }
+    var musafirDistanceKm by remember {
+        mutableIntStateOf(prefs.getInt("musafir_threshold_km", 81).coerceIn(40, 300))
+    }
     var manualMusafirOverride by remember {
         mutableStateOf(prefs.getBoolean("manual_musafir_override", false))
     }
+    var screenAlwaysOnEnabled by remember {
+        mutableStateOf(prefs.getBoolean("screen_always_on", true))
+    }
+    var showMosqueIconUnderSearch by remember {
+        mutableStateOf(prefs.getBoolean("show_nearby_mosque_icon_under_search", true))
+    }
     var doaSettings by remember { mutableStateOf(DoaKenderaanManager.readSettings(context)) }
-    var showDoaSettingsDialog by remember { mutableStateOf(false) }
+    var showMainHamburgerMenu by remember { mutableStateOf(false) }
     var showNavAudioMenu by remember { mutableStateOf(false) }
-    var showMainAudioMenu by remember { mutableStateOf(false) }
     var showAndroidAutoDialog by remember { mutableStateOf(false) }
     var quickTags by remember { mutableStateOf(QuickTagRepository.readAll(context)) }
     var editingQuickTag by remember { mutableStateOf<SavedQuickTag?>(null) }
@@ -770,10 +781,11 @@ private fun LaluManaHome(
         }
     }
 
-    // Pastikan skrin telefon sentiasa menyala (ALWAYS ON) sepanjang mod navigasi aktif
-    DisposableEffect(navigating, localView) {
+    // Kekalkan skrin telefon menyala (ALWAYS ON) mengikut suis "Skrin sentiasa ON" dalam menu Tetapan
+    DisposableEffect(navigating, screenAlwaysOnEnabled, localView) {
         val window = (context as? Activity)?.window
-        if (navigating) {
+        val keepAwake = navigating && screenAlwaysOnEnabled
+        if (keepAwake) {
             localView.keepScreenOn = true
             window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         } else {
@@ -921,6 +933,7 @@ private fun LaluManaHome(
         navigating,
         activePlanForForecast,
         musafirMode,
+        musafirDistanceKm,
         manualMusafirOverride,
         driverGridKey,
         minuteTick,
@@ -941,6 +954,7 @@ private fun LaluManaHome(
                 liveRemainingSeconds = guidanceSnapshot.remainingDurationSeconds,
                 selectedMode = musafirMode,
                 manualMusafirOverride = manualMusafirOverride,
+                musafirThresholdKm = musafirDistanceKm,
                 now = now,
                 zones = zones,
                 zoneResolver = zoneResolver,
@@ -1195,6 +1209,7 @@ private fun LaluManaHome(
         directOptions: List<RoutePlan>,
         chosenMode: MusafirPrayerMode,
         manualOverride: Boolean,
+        thresholdKm: Int = musafirDistanceKm,
         animateBounds: Boolean,
     ) {
         if (directOptions.isEmpty()) return
@@ -1206,6 +1221,7 @@ private fun LaluManaHome(
                 fastestRoute = directOptions.first(),
                 selectedMode = chosenMode,
                 manualMusafirOverride = manualOverride,
+                musafirThresholdKm = thresholdKm,
                 now = ZonedDateTime.now(MALAYSIA_ZONE),
                 zones = zones,
                 zoneResolver = zoneResolver,
@@ -1249,12 +1265,19 @@ private fun LaluManaHome(
         message = "${combined.size} pilihan laluan ditemui | ketik kad atau garisan peta untuk banding"
     }
 
-    fun updateMusafirPreference(newMode: MusafirPrayerMode, newManualOverride: Boolean = manualMusafirOverride) {
+    fun updateMusafirPreference(
+        newMode: MusafirPrayerMode,
+        newManualOverride: Boolean = manualMusafirOverride,
+        newThresholdKm: Int = musafirDistanceKm,
+    ) {
+        val safeKm = newThresholdKm.coerceIn(40, 300)
         musafirMode = newMode
         manualMusafirOverride = newManualOverride
+        musafirDistanceKm = safeKm
         prefs.edit()
             .putString("musafir_prayer_mode", newMode.id)
             .putBoolean("manual_musafir_override", newManualOverride)
+            .putInt("musafir_threshold_km", safeKm)
             .apply()
         GuidanceState.setMusafirMode(newMode.id)
 
@@ -1268,6 +1291,7 @@ private fun LaluManaHome(
                     directOptions = baseDirectRoutes,
                     chosenMode = newMode,
                     manualOverride = newManualOverride,
+                    thresholdKm = safeKm,
                     animateBounds = false,
                 )
             }
@@ -1443,7 +1467,19 @@ private fun LaluManaHome(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    QiblaCompassOverlay(location = activeCompassLocation)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        MiniThreeLineMenuButton(
+                            onClick = {
+                                focusManager.clearFocus()
+                                showSuggestions = false
+                                showMainHamburgerMenu = true
+                            },
+                        )
+                        QiblaCompassOverlay(location = activeCompassLocation)
+                    }
                     QuickDestinationIconBoxOverlay(
                         tags = quickTags,
                         onTapTag = { tag ->
@@ -1605,60 +1641,60 @@ private fun LaluManaHome(
                             }
                         }
 
-                        // Pintasan di search bar: Masjid berdekatan + Suis Lapisan Live Traffic Jam Google Maps
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            FilterChip(
-                                selected = guidanceSnapshot.liveTrafficOverlayOn,
-                                onClick = {
-                                    GoogleLiveTrafficRepository.setEnabled(
-                                        context,
-                                        !guidanceSnapshot.liveTrafficOverlayOn,
-                                    )
-                                },
-                                label = {
-                                    Text(
-                                        text = if (guidanceSnapshot.liveTrafficOverlayOn) "Trafik Live: ON" else "Trafik Live: OFF",
-                                        style = MaterialTheme.typography.labelMedium,
-                                    )
-                                },
-                            )
-                            FilterChip(
-                                selected = mosqueOnlyFilter,
-                                onClick = {
-                                    val nextState = !mosqueOnlyFilter
-                                    mosqueOnlyFilter = nextState
-                                    suppressSuggestionFetch = false
-                                    if (nextState) {
-                                        val local = buildNearbyMosqueSuggestions(query)
-                                        if (local.isNotEmpty()) {
-                                            suggestions = local
-                                            lastSearchResults = local
-                                            showSuggestions = true
-                                        }
-                                    } else if (query.trim().length < 2) {
-                                        suggestions = emptyList()
-                                        showSuggestions = false
+                    }
+                }
+
+                // Pilihan Ikon "Masjid Berdekatan" tepat di bawah Box Carian Navigasi (dikawal dari Menu -> Perjalanan)
+                if (showMosqueIconUnderSearch || mosqueOnlyFilter) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Surface(
+                            onClick = {
+                                val nextState = !mosqueOnlyFilter
+                                mosqueOnlyFilter = nextState
+                                suppressSuggestionFetch = false
+                                if (nextState) {
+                                    val local = buildNearbyMosqueSuggestions(query)
+                                    if (local.isNotEmpty()) {
+                                        suggestions = local
+                                        lastSearchResults = local
+                                        showSuggestions = true
                                     }
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = AppVectorIcons.mosque,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                },
-                                label = {
-                                    Text(
-                                        text = "Masjid berdekatan",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        softWrap = true,
-                                    )
-                                },
-                            )
+                                } else if (query.trim().length < 2) {
+                                    suggestions = emptyList()
+                                    showSuggestions = false
+                                }
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (mosqueOnlyFilter) Color(0xFF065F46) else MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                            border = BorderStroke(
+                                1.3.dp,
+                                if (mosqueOnlyFilter) Color(0xFF065F46) else Color(0xFF10B981),
+                            ),
+                            tonalElevation = 4.dp,
+                            shadowElevation = 6.dp,
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = AppVectorIcons.mosque,
+                                    contentDescription = "Masjid Berdekatan",
+                                    tint = if (mosqueOnlyFilter) Color.White else Color(0xFF065F46),
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = "Masjid Berdekatan",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (mosqueOnlyFilter) Color.White else Color(0xFF065F46),
+                                    softWrap = true,
+                                )
+                            }
                         }
                     }
                 }
@@ -2108,19 +2144,7 @@ private fun LaluManaHome(
                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                OutlinedButton(
-                                    onClick = { showDoaSettingsDialog = true },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = AppVectorIcons.moonStar,
-                                        contentDescription = null,
-                                        tint = Color(0xFF065F46),
-                                        modifier = Modifier.size(13.dp),
-                                    )
-                                    Spacer(Modifier.width(4.dp))
-                                    Text(doaSettings.shortBadge(), style = MaterialTheme.typography.labelSmall, softWrap = true)
-                                }
+
 
                                 if (hasRoutes) {
                                     FilledTonalButton(
@@ -2511,131 +2535,54 @@ private fun LaluManaHome(
                     }
                 }
             } else {
-                // [2] MAIN MENU RINGKAS + Akses Pantas Tetapan Doa Menaiki Kenderaan
+                // [2] BAR BAWAH BERSIH & MINIMALIS + PETIKAN IKONIK DI BAWAH SKRIN (Semua tetapan tersusun rapi dalam Ikon Tiga Line Mini di atas kiri)
                 val activeReportsCount = reports.count { it.expiresAt > System.currentTimeMillis() }
                 Surface(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth(),
-                    shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                    shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
                     tonalElevation = 6.dp,
                     shadowElevation = 8.dp,
                 ) {
                     Column(
                         modifier = Modifier
                             .navigationBarsPadding()
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
                                 Text(
                                     text = "LaluMana?",
-                                    style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                                Text(
-                                    text = "Navigasi Musafir & Laluan Solat Malaysia",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-
-                            OutlinedButton(
-                                onClick = { showDoaSettingsDialog = true },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                            ) {
-                                Icon(
-                                    imageVector = AppVectorIcons.moonStar,
-                                    contentDescription = "Tetapan Doa Kenderaan",
-                                    tint = Color(0xFF065F46),
-                                    modifier = Modifier.size(15.dp),
-                                )
-                                Spacer(Modifier.width(5.dp))
-                                Text(doaSettings.shortBadge(), style = MaterialTheme.typography.labelMedium)
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Box {
-                                OutlinedButton(
-                                    onClick = { showMainAudioMenu = true },
-                                    contentPadding = PaddingValues(horizontal = 9.dp, vertical = 4.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = AppVectorIcons.audioIconFor(guidanceSnapshot.audioMode),
-                                        contentDescription = null,
-                                        tint = Color.Unspecified,
-                                        modifier = Modifier.size(15.dp),
-                                    )
-                                    Spacer(Modifier.width(5.dp))
-                                    Text(
-                                        text = guidanceSnapshot.audioMode.shortBadge,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        softWrap = true,
-                                    )
-                                }
-                                DropdownMenu(
-                                    expanded = showMainAudioMenu,
-                                    onDismissRequest = { showMainAudioMenu = false },
-                                ) {
-                                    NavAudioMode.entries.forEach { modeItem ->
-                                        val isCurrent = guidanceSnapshot.audioMode == modeItem
-                                        DropdownMenuItem(
-                                            leadingIcon = {
-                                                Icon(
-                                                    imageVector = AppVectorIcons.audioIconFor(modeItem),
-                                                    contentDescription = null,
-                                                    tint = Color.Unspecified,
-                                                    modifier = Modifier.size(18.dp),
-                                                )
-                                            },
-                                            text = {
-                                                Column {
-                                                    Text(
-                                                        text = modeItem.titleMs,
-                                                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
-                                                        softWrap = true,
-                                                    )
-                                                    Text(
-                                                        text = modeItem.subtitleMs,
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        softWrap = true,
-                                                    )
-                                                }
-                                            },
-                                            onClick = {
-                                                GuidanceState.setAudioMode(modeItem, context)
-                                                showMainAudioMenu = false
-                                                message = "Audio ditetapkan kepada '${modeItem.titleMs}' (Doa kekal dimainkan)"
-                                            },
-                                        )
-                                    }
-                                }
-                            }
-
-                            Column(horizontalAlignment = Alignment.End) {
-                                Text(
-                                    text = "Mod Musafir: ${musafirMode.shortTitle}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color(0xFF065F46),
-                                    fontWeight = FontWeight.SemiBold,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color(0xFF064E3B),
                                     softWrap = true,
                                 )
+                                Text(
+                                    text = "v1.1.0",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFF059669),
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+
+                            if (activeReportsCount > 0) {
                                 Text(
                                     text = "Laporan aktif: $activeReportsCount",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold,
                                     softWrap = true,
                                 )
                             }
@@ -2646,34 +2593,12 @@ private fun LaluManaHome(
                                 text = msg,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
-
-                        CreditsAttributionFooter()
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(
-                                text = "LaluMana? v1.0.2 | Skrin Sentiasa ON",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.82f),
                                 softWrap = true,
                             )
-                            TextButton(
-                                onClick = { showAndroidAutoDialog = true },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                            ) {
-                                Text(
-                                    text = "Aktifkan Android Auto",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    softWrap = true,
-                                )
-                            }
                         }
+
+                        // Petikan ikonik di bahagian paling bawah skrin dengan fon kecil & italic
+                        IconicStreetQuoteText(textColor = Color(0xFF374151))
                     }
                 }
             }
@@ -3029,22 +2954,61 @@ private fun LaluManaHome(
             )
         }
 
-        // Dialog Tetapan Notifikasi Audio, Bacaan Doa Menaiki Kenderaan & Pilihan Lalai Jamak/Qasar
-        if (showDoaSettingsDialog) {
-            DoaAndMusafirSettingsDialog(
-                initialAudioMode = guidanceSnapshot.audioMode,
-                initialDoa = doaSettings,
-                initialMusafirMode = musafirMode,
-                onDismiss = { showDoaSettingsDialog = false },
-                onSave = { updatedAudioMode, updatedDoa, updatedMode ->
-                    GuidanceState.setAudioMode(updatedAudioMode, context)
+        // [OVERLAY 8] MENU UTAMA SISTEMATIK ("Ikon Tiga Line Mini" di penjuru atas kiri: Tetapan | Perjalanan | Perihal aplikasi)
+        if (showMainHamburgerMenu) {
+            SystematicMiniMenuDrawer(
+                screenAlwaysOn = screenAlwaysOnEnabled,
+                onToggleScreenAlwaysOn = { nextOn ->
+                    screenAlwaysOnEnabled = nextOn
+                    prefs.edit().putBoolean("screen_always_on", nextOn).apply()
+                },
+                liveTrafficOn = guidanceSnapshot.liveTrafficOverlayOn,
+                onToggleLiveTraffic = { nextTraffic ->
+                    GoogleLiveTrafficRepository.setEnabled(context, nextTraffic)
+                },
+                onOpenAndroidAutoSetup = {
+                    showAndroidAutoDialog = true
+                },
+                musafirMode = musafirMode,
+                musafirDistanceKm = musafirDistanceKm,
+                manualMusafirOverride = manualMusafirOverride,
+                onUpdateMusafirConfig = { updatedMode, updatedKm, updatedManual ->
+                    updateMusafirPreference(
+                        newMode = updatedMode,
+                        newManualOverride = updatedManual,
+                        newThresholdKm = updatedKm,
+                    )
+                },
+                doaSettings = doaSettings,
+                onUpdateDoaSettings = { updatedDoa ->
                     DoaKenderaanManager.saveSettings(context, updatedDoa)
                     doaSettings = updatedDoa
-                    if (updatedMode != musafirMode) {
-                        updateMusafirPreference(updatedMode)
-                    }
-                    showDoaSettingsDialog = false
                 },
+                audioMode = guidanceSnapshot.audioMode,
+                onUpdateAudioMode = { updatedAudio ->
+                    GuidanceState.setAudioMode(updatedAudio, context)
+                },
+                showMosqueIconUnderSearch = showMosqueIconUnderSearch,
+                onToggleShowMosqueIconUnderSearch = { showIcon ->
+                    showMosqueIconUnderSearch = showIcon
+                    prefs.edit().putBoolean("show_nearby_mosque_icon_under_search", showIcon).apply()
+                    if (!showIcon && mosqueOnlyFilter) {
+                        mosqueOnlyFilter = false
+                        suggestions = emptyList()
+                        showSuggestions = false
+                    }
+                },
+                onQuickTriggerNearbyMosques = {
+                    mosqueOnlyFilter = true
+                    suppressSuggestionFetch = false
+                    val local = buildNearbyMosqueSuggestions(query)
+                    if (local.isNotEmpty()) {
+                        suggestions = local
+                        lastSearchResults = local
+                        showSuggestions = true
+                    }
+                },
+                onDismiss = { showMainHamburgerMenu = false },
             )
         }
     }
@@ -3504,363 +3468,6 @@ private fun QuickTagAddressEditorDialog(
                 },
             ) {
                 Text("Simpan Alamat", softWrap = true)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Batal", softWrap = true)
-            }
-        },
-    )
-}
-
-@Composable
-private fun DoaAndMusafirSettingsDialog(
-    initialAudioMode: NavAudioMode,
-    initialDoa: DoaSettings,
-    initialMusafirMode: MusafirPrayerMode,
-    onDismiss: () -> Unit,
-    onSave: (NavAudioMode, DoaSettings, MusafirPrayerMode) -> Unit,
-) {
-    val context = LocalContext.current
-    var chosenAudioMode by remember { mutableStateOf(initialAudioMode) }
-    var selectedMode by remember { mutableStateOf(initialDoa.mode) }
-    var selectedQari by remember { mutableStateOf(initialDoa.qari) }
-    var distanceInput by remember { mutableStateOf(initialDoa.minDistanceKm.toString()) }
-    var chosenMusafir by remember { mutableStateOf(initialMusafirMode) }
-    var previewTts by remember { mutableStateOf<TextToSpeech?>(null) }
-
-    val previewAudioAttrs = remember {
-        AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
-            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-            .build()
-    }
-
-    DisposableEffect(Unit) {
-        var instance: TextToSpeech? = null
-        instance = TextToSpeech(context) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                previewTts = instance
-            }
-        }
-        onDispose {
-            DoaKenderaanManager.stopActivePlayback()
-            instance?.stop()
-            instance?.shutdown()
-        }
-    }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(
-                text = "Tetapan Doa Kenderaan (Qari Lelaki) & Musafir",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                softWrap = true,
-            )
-        },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = Color(0xFFECFDF5),
-                    border = BorderStroke(1.dp, Color(0xFFA7F3D0)),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Text(
-                            text = DoaKenderaanManager.ARABIC_TEXT,
-                            fontSize = 15.sp,
-                            lineHeight = 23.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color(0xFF064E3B),
-                            softWrap = true,
-                        )
-                        Text(
-                            text = DoaKenderaanManager.RUMI_TEXT,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFF047857),
-                            softWrap = true,
-                        )
-                        OutlinedButton(
-                            onClick = {
-                                DoaKenderaanManager.playAuthenticMaleQariOrFallback(
-                                    context = context,
-                                    qari = selectedQari,
-                                    audioAttributes = previewAudioAttrs,
-                                    fallbackTts = previewTts,
-                                    onComplete = {},
-                                )
-                            },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                        ) {
-                            Icon(
-                                imageVector = AppVectorIcons.volumeOn,
-                                contentDescription = null,
-                                modifier = Modifier.size(15.dp),
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = "Uji Dengar Suara ${selectedQari.displayName}",
-                                style = MaterialTheme.typography.labelSmall,
-                                softWrap = true,
-                            )
-                        }
-                    }
-                }
-
-                Text(
-                    text = "Pilih Suara Qari Lelaki Terkenal:",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    softWrap = true,
-                )
-
-                FamousMaleQari.entries.forEach { qariItem ->
-                    val isQariSelected = selectedQari == qariItem
-                    Surface(
-                        onClick = {
-                            selectedQari = qariItem
-                            DoaKenderaanManager.precacheQariAudioAsync(context, qariItem)
-                        },
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (isQariSelected) Color(0xFFD1FAE5) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        border = if (isQariSelected) BorderStroke(1.5.dp, Color(0xFF059669)) else null,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                            Text(
-                                text = qariItem.displayName,
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFF064E3B),
-                                softWrap = true,
-                            )
-                            Text(
-                                text = qariItem.roleSubtitle,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFF374151),
-                                softWrap = true,
-                            )
-                        }
-                    }
-                }
-
-                HorizontalDivider()
-
-                Text(
-                    text = "Mod Notifikasi Audio Alert:",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    softWrap = true,
-                )
-
-                NavAudioMode.entries.forEach { audioOpt ->
-                    val isAudioPicked = chosenAudioMode == audioOpt
-                    Surface(
-                        onClick = { chosenAudioMode = audioOpt },
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (isAudioPicked) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        border = if (isAudioPicked) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Icon(
-                                imageVector = AppVectorIcons.audioIconFor(audioOpt),
-                                contentDescription = null,
-                                tint = Color.Unspecified,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = audioOpt.titleMs,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = FontWeight.Bold,
-                                    softWrap = true,
-                                )
-                                Text(
-                                    text = audioOpt.subtitleMs,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    softWrap = true,
-                                )
-                            }
-                        }
-                    }
-                }
-
-                HorizontalDivider()
-
-                Text(
-                    text = "Bila Doa Menaiki Kenderaan dibacakan:",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    softWrap = true,
-                )
-                Text(
-                    text = "Bacaan doa tetap akan dimainkan mengikut jadual ini tidak kira Notifikasi Audio berada pada mod Penuh, Amaran sahaja, mahupun Senyap.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFF065F46),
-                    softWrap = true,
-                )
-
-                listOf(
-                    DoaTriggerMode.EVERY_START to "1. Setiap kali navigasi bermula",
-                    DoaTriggerMode.ONCE_A_DAY to "2. Sehari sekali",
-                    DoaTriggerMode.MIN_DISTANCE to "3. Hanya perjalanan melebihi jarak minima",
-                ).forEach { (modeOption, label) ->
-                    val active = selectedMode == modeOption
-                    Surface(
-                        onClick = { selectedMode = modeOption },
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        border = if (active) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-                            softWrap = true,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                        )
-                    }
-                }
-
-                if (selectedMode == DoaTriggerMode.MIN_DISTANCE) {
-                    val parsedKm = distanceInput.filter { it.isDigit() }.toIntOrNull()?.coerceIn(1, 500) ?: 15
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = "Jarak minima perjalanan (KM):",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            softWrap = true,
-                        )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            OutlinedButton(
-                                onClick = {
-                                    val next = (parsedKm - 5).coerceAtLeast(1)
-                                    distanceInput = next.toString()
-                                },
-                                contentPadding = PaddingValues(0.dp),
-                                modifier = Modifier.size(36.dp),
-                            ) { Text("-", fontWeight = FontWeight.Bold) }
-
-                            OutlinedTextField(
-                                value = distanceInput,
-                                onValueChange = { raw ->
-                                    distanceInput = raw.filter { it.isDigit() }.take(3)
-                                },
-                                singleLine = true,
-                                suffix = { Text("km") },
-                                modifier = Modifier.weight(1f),
-                            )
-
-                            OutlinedButton(
-                                onClick = {
-                                    val next = (parsedKm + 5).coerceAtMost(500)
-                                    distanceInput = next.toString()
-                                },
-                                contentPadding = PaddingValues(0.dp),
-                                modifier = Modifier.size(36.dp),
-                            ) { Text("+", fontWeight = FontWeight.Bold) }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            listOf(5, 10, 15, 30, 81).forEach { presetKm ->
-                                Surface(
-                                    onClick = { distanceInput = presetKm.toString() },
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (parsedKm == presetKm) Color(0xFF065F46) else MaterialTheme.colorScheme.surfaceVariant,
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier.padding(vertical = 5.dp),
-                                    ) {
-                                        Text(
-                                            text = "${presetKm}km",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (parsedKm == presetKm) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            softWrap = true,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                HorizontalDivider()
-
-                Text(
-                    text = "Pilihan Lalai Musafir (>= 2 Marhalah / 81 km):",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    softWrap = true,
-                )
-
-                MusafirPrayerMode.entries.forEach { mMode ->
-                    val active = chosenMusafir == mMode
-                    Surface(
-                        onClick = { chosenMusafir = mMode },
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (active) Color(0xFFD1FAE5) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        border = if (active) BorderStroke(1.5.dp, Color(0xFF059669)) else null,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                            Text(
-                                text = mMode.shortTitle,
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFF064E3B),
-                                softWrap = true,
-                            )
-                            Text(
-                                text = mMode.subtitle,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFF374151),
-                                softWrap = true,
-                            )
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    val cleanKm = distanceInput.filter { it.isDigit() }.toIntOrNull()?.coerceIn(1, 500)
-                        ?: DoaSettings.DEFAULT_MIN_DISTANCE_KM
-                    onSave(
-                        chosenAudioMode,
-                        DoaSettings(mode = selectedMode, minDistanceKm = cleanKm, qari = selectedQari),
-                        chosenMusafir,
-                    )
-                },
-            ) {
-                Text("Simpan", softWrap = true)
             }
         },
         dismissButton = {

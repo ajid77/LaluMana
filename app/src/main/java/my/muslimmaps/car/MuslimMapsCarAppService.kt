@@ -177,7 +177,7 @@ private class MuslimMapsCarSession : Session() {
             connectTimeout = 7_000
             readTimeout = 7_000
             setRequestProperty("Accept", "application/json")
-            setRequestProperty("User-Agent", "LaluMana/1.0.2 AndroidAuto")
+            setRequestProperty("User-Agent", "LaluMana/1.1.0 AndroidAuto")
         }
         return try {
             if (conn.responseCode !in 200..299) return null
