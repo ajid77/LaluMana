@@ -137,7 +137,6 @@ Lihat [CONTRIBUTING.md](CONTRIBUTING.md) jika anda ingin menyumbang kepada sasar
 
 > **Pemanduan cara Malaysia. Aplikasi Android dicipta oleh ajid77 dan boleh didownload dari (https://github.com/ajid77/LaluMana) Diinspirasi dari code "Vela Map"**
 
-nak send tips??
-buymeacoffee.com/ajid1977v
+nak send tips?? http://buymeacoffee.com/ajid1977v
 <img width="236" height="244" alt="image" src="https://github.com/user-attachments/assets/23549140-7700-4061-9ff9-15ec75a5a521" />
 
