@@ -7,6 +7,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.Shader
+import android.util.LruCache
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
@@ -200,12 +201,35 @@ internal object YellowCar3DPuck {
         }.coerceAtLeast(0.8f)
     }
 
+    private val bitmapCache = LruCache<Int, Bitmap>(64)
+
     fun quantizeAngleKey(relativeHeadingDeg: Float, tiltDeg: Float, rollDeg: Float, braking: Boolean): Int {
-        val hStep = (((relativeHeadingDeg % 360f) + 360f) % 360f / 3f).roundToInt()
+        val hStep = (((relativeHeadingDeg % 360f) + 360f) % 360f / 3f).roundToInt() % 120
         val tStep = (tiltDeg.coerceIn(0f, 75f) / 2f).roundToInt()
         val rStep = (rollDeg.coerceIn(-14f, 14f) / 2f).roundToInt() + 10
         val bFlag = if (braking) 1 else 0
         return (((hStep * 64 + tStep) * 32 + rStep) * 2) + bFlag
+    }
+
+    fun getOrRenderCachedBitmap(
+        sizePx: Int = 152,
+        relativeHeadingDeg: Float = 0f,
+        tiltDeg: Float = 58f,
+        rollDeg: Float = 0f,
+        braking: Boolean = false,
+    ): Pair<Int, Bitmap> {
+        val key = quantizeAngleKey(relativeHeadingDeg, tiltDeg, rollDeg, braking)
+        val cached = bitmapCache.get(key)
+        if (cached != null && !cached.isRecycled) return key to cached
+        val fresh = renderBitmap(
+            sizePx = sizePx,
+            relativeHeadingDeg = relativeHeadingDeg,
+            tiltDeg = tiltDeg,
+            rollDeg = rollDeg,
+            braking = braking,
+        )
+        bitmapCache.put(key, fresh)
+        return key to fresh
     }
 
     fun renderBitmap(

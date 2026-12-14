@@ -98,7 +98,7 @@ internal class NearbyMosquesCarScreen(
             prayerSummary = prayerDeferred.await()
 
             placesResult.onSuccess { result ->
-                places = result.take(6)
+                places = result.take(carContext.safePlaceListLimit(6))
                 isLoading = false
                 if (places.isEmpty()) {
                     errorMessage = "Tiada masjid atau surau ditemui dalam radius 10 km."

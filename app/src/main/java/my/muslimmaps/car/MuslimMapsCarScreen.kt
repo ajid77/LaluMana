@@ -30,7 +30,6 @@ import my.muslimmaps.navigation.LiveTrafficGrade
 import my.muslimmaps.navigation.NavAudioMode
 import my.muslimmaps.navigation.NavigationTrackingService
 import my.muslimmaps.navigation.RoutePoint
-import my.muslimmaps.traffic.GoogleLiveTrafficRepository
 import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 
@@ -40,7 +39,10 @@ internal class MuslimMapsCarScreen(carContext: CarContext) : Screen(carContext) 
     private var lastTripKey = ""
     private var lastTripUpdateMs = 0L
     private var lastToastedJamId = 0L
-    private var lastToastedRerouteId = 0L
+    private var lastHandledRerouteId = 0L
+    private var lastGpsLostShown = false
+    private var lastSilentRerouteText: String? = null
+    private var arrivalPromptShown = false
     private var snapshot = GuidanceState.snapshot
     private val mainHandler = Handler(Looper.getMainLooper())
     private val navManager by lazy { carContext.getCarService(NavigationManager::class.java) }
@@ -56,19 +58,55 @@ internal class MuslimMapsCarScreen(carContext: CarContext) : Screen(carContext) 
                 navManager.navigationEnded()
                 navReported = false
                 lastTripKey = ""
+                arrivalPromptShown = false
             }
+
+            if (update.gpsSignalLost && !lastGpsLostShown) {
+                lastGpsLostShown = true
+                CarToast.makeText(carContext, "Signal GPS tidak dapat dikesan", CarToast.LENGTH_LONG).show()
+            } else if (!update.gpsSignalLost) {
+                lastGpsLostShown = false
+            }
+
+            if (update.silentRerouteBanner != null && update.silentRerouteBanner != lastSilentRerouteText) {
+                lastSilentRerouteText = update.silentRerouteBanner
+                CarToast.makeText(carContext, update.silentRerouteBanner, CarToast.LENGTH_SHORT).show()
+            } else if (update.silentRerouteBanner == null) {
+                lastSilentRerouteText = null
+            }
+
             update.highSpeedJamAlert?.let { jam ->
                 if (jam.id != lastToastedJamId) {
                     lastToastedJamId = jam.id
                     CarToast.makeText(carContext, "(!) AMARAN: KESESAKAN TERUK ${jam.distanceAheadMeters}m DI HADAPAN!", CarToast.LENGTH_LONG).show()
                 }
             }
+
             update.mandatoryRerouteNotice?.let { notice ->
-                if (notice.id != lastToastedRerouteId) {
-                    lastToastedRerouteId = notice.id
+                if (notice.id != lastHandledRerouteId && screenManager.top === this) {
+                    lastHandledRerouteId = notice.id
                     CarToast.makeText(carContext, notice.reasonTitle, CarToast.LENGTH_LONG).show()
+                    screenManager.push(
+                        RerouteChoiceCarScreen(carContext, notice) {
+                            lastHandledRerouteId = notice.id
+                        }
+                    )
                 }
             }
+
+            update.arrivalConfirmationPrompt?.let { prompt ->
+                if (!arrivalPromptShown && screenManager.top === this) {
+                    arrivalPromptShown = true
+                    screenManager.push(
+                        ArrivalCarScreen(carContext, prompt.destinationName) {
+                            arrivalPromptShown = false
+                        }
+                    )
+                }
+            } ?: run {
+                arrivalPromptShown = false
+            }
+
             mapRenderer.renderSnapshot(update)
             invalidate()
         }
@@ -83,6 +121,7 @@ internal class MuslimMapsCarScreen(carContext: CarContext) : Screen(carContext) 
             override fun onStart(owner: LifecycleOwner) {
                 mapRenderer.startPassiveLocationIfPermitted()
                 mapRenderer.clearMosquePins()
+                mapRenderer.refreshHazardPins()
                 navManager.setNavigationManagerCallback(object : NavigationManagerCallback {
                     override fun onStopNavigation() {
                         stopNavigation()
@@ -121,23 +160,13 @@ internal class MuslimMapsCarScreen(carContext: CarContext) : Screen(carContext) 
         if (!snapshot.active) {
             actionStripBuilder.addAction(
                 Action.Builder()
-                    .setTitle("Masjid")
+                    .setIcon(CarIconFactory.searchIcon)
+                    .setTitle("Cari")
                     .setOnClickListener {
-                        screenManager.push(NearbyMosquesCarScreen(carContext, mapRenderer))
+                        screenManager.push(SearchDestinationCarScreen(carContext, mapRenderer))
                     }
                     .build()
             )
-            actionStripBuilder.addAction(
-                Action.Builder()
-                    .setIcon(CarIconFactory.prayerClockIcon)
-                    .setOnClickListener {
-                        screenManager.push(PrayerTimesCarScreen(carContext, mapRenderer))
-                    }
-                    .build()
-            )
-            actionStripBuilder.addAction(buildTrafficToggleAction())
-            actionStripBuilder.addAction(buildVoiceToggleAction())
-        } else {
             actionStripBuilder.addAction(
                 Action.Builder()
                     .setIcon(CarIconFactory.mosqueIcon)
@@ -154,7 +183,39 @@ internal class MuslimMapsCarScreen(carContext: CarContext) : Screen(carContext) 
                     }
                     .build()
             )
-            actionStripBuilder.addAction(buildVoiceToggleAction())
+            actionStripBuilder.addAction(
+                Action.Builder()
+                    .setIcon(CarIconFactory.settingsIcon)
+                    .setOnClickListener {
+                        screenManager.push(CarSettingsScreen(carContext, mapRenderer))
+                    }
+                    .build()
+            )
+        } else {
+            actionStripBuilder.addAction(
+                Action.Builder()
+                    .setIcon(CarIconFactory.warningTriangleIcon)
+                    .setOnClickListener {
+                        screenManager.push(ReportHazardCarScreen(carContext, mapRenderer))
+                    }
+                    .build()
+            )
+            actionStripBuilder.addAction(
+                Action.Builder()
+                    .setIcon(CarIconFactory.mosqueIcon)
+                    .setOnClickListener {
+                        screenManager.push(NearbyMosquesCarScreen(carContext, mapRenderer))
+                    }
+                    .build()
+            )
+            actionStripBuilder.addAction(
+                Action.Builder()
+                    .setIcon(CarIconFactory.prayerClockIcon)
+                    .setOnClickListener {
+                        screenManager.push(PrayerTimesCarScreen(carContext, mapRenderer))
+                    }
+                    .build()
+            )
             actionStripBuilder.addAction(
                 Action.Builder()
                     .setTitle("Tamat")
@@ -186,16 +247,24 @@ internal class MuslimMapsCarScreen(carContext: CarContext) : Screen(carContext) 
                     if (mapRenderer.isPanMode) {
                         addAction(
                             Action.Builder()
-                                .setIcon(CarIconFactory.symbolIcon("O"))
+                                .setIcon(CarIconFactory.recenterIcon)
                                 .setOnClickListener {
-                                    mapRenderer.isPanMode = false
-                                    mapRenderer.renderSnapshot(snapshot)
+                                    mapRenderer.recenterOnDriver()
                                     invalidate()
                                 }
                                 .build()
                         )
                     } else if (snapshot.active) {
-                        addAction(buildTrafficToggleAction())
+                        addAction(buildVoiceToggleAction())
+                    } else {
+                        addAction(
+                            Action.Builder()
+                                .setIcon(CarIconFactory.warningTriangleIcon)
+                                .setOnClickListener {
+                                    screenManager.push(ReportHazardCarScreen(carContext, mapRenderer))
+                                }
+                                .build()
+                        )
                     }
                 }
                 .build()
@@ -310,17 +379,6 @@ internal class MuslimMapsCarScreen(carContext: CarContext) : Screen(carContext) 
         }
         return builder.build()
     }
-
-    private fun buildTrafficToggleAction(): Action =
-        Action.Builder()
-            .setIcon(if (snapshot.liveTrafficOverlayOn) CarIconFactory.trafficOnIcon else CarIconFactory.trafficOffIcon)
-            .setOnClickListener {
-                val next = !GuidanceState.snapshot.liveTrafficOverlayOn
-                GoogleLiveTrafficRepository.setEnabled(carContext, next)
-                val msg = if (next) "Lapisan Live Traffic diaktifkan" else "Lapisan Live Traffic dimatikan"
-                CarToast.makeText(carContext, msg, CarToast.LENGTH_SHORT).show()
-            }
-            .build()
 
     private fun buildVoiceToggleAction(): Action {
         val icon = when (snapshot.audioMode) {

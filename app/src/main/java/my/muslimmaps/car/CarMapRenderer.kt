@@ -3,6 +3,7 @@ package my.muslimmaps.car
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Presentation
+import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Rect
 import android.hardware.display.DisplayManager
@@ -11,6 +12,8 @@ import android.location.Location
 import android.location.LocationManager
 import android.os.Handler
 import android.os.Looper
+import android.view.Choreographer
+import android.widget.FrameLayout
 import androidx.car.app.AppManager
 import androidx.car.app.CarContext
 import androidx.car.app.SurfaceCallback
@@ -21,15 +24,37 @@ import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationResult
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import my.muslimmaps.mosque.NearbyPrayerPlace
+import my.muslimmaps.mosque.NearbyPrayerPlacesRepository
+import my.muslimmaps.navigation.GeoMath
 import my.muslimmaps.navigation.GuidanceSnapshot
 import my.muslimmaps.navigation.GuidanceState
+import my.muslimmaps.navigation.RoutePlan
 import my.muslimmaps.navigation.RoutePoint
+import my.muslimmaps.navigation.SmoothCarMotionEngine
 import my.muslimmaps.navigation.TrafficCongestionSpan
 import my.muslimmaps.navigation.YELLOW_CAR_IMAGE
 import my.muslimmaps.navigation.YellowCar3DPuck
+import my.muslimmaps.navigation.createDestinationPinBitmap
+import my.muslimmaps.navigation.createPrayerStopPinBitmap
 import my.muslimmaps.navigation.createYellowCarBitmap
+import my.muslimmaps.prayer.JakimPrayerTimesRepository
+import my.muslimmaps.prayer.JakimZoneCatalog
+import my.muslimmaps.prayer.JakimZoneResolver
+import my.muslimmaps.prayer.LivePrayerOverlayModel
+import my.muslimmaps.prayer.MusafirPrayerMode
+import my.muslimmaps.prayer.PrayerJourneyPlanner
+import my.muslimmaps.prayer.PrayerScheduleHelper
+import my.muslimmaps.report.CommunityHazardRepository
 import my.muslimmaps.traffic.GoogleLiveTrafficRepository
+import org.maplibre.android.MapLibre
 import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
@@ -43,6 +68,7 @@ import org.maplibre.android.style.layers.Layer
 import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.Property
 import org.maplibre.android.style.layers.PropertyFactory.circleColor
+import org.maplibre.android.style.layers.PropertyFactory.circleOpacity
 import org.maplibre.android.style.layers.PropertyFactory.circleRadius
 import org.maplibre.android.style.layers.PropertyFactory.circleStrokeColor
 import org.maplibre.android.style.layers.PropertyFactory.circleStrokeWidth
@@ -70,37 +96,81 @@ import org.maplibre.geojson.Feature
 import org.maplibre.geojson.FeatureCollection
 import org.maplibre.geojson.LineString
 import org.maplibre.geojson.Point
+import java.time.ZonedDateTime
 
 internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallback {
     private var virtualDisplay: VirtualDisplay? = null
     private var presentation: Presentation? = null
     private var mapView: MapView? = null
+    private var hudOverlay: CarHudOverlayView? = null
     private var carMap: MapLibreMap? = null
 
     private var surfaceWidth: Int = 0
     private var surfaceHeight: Int = 0
+    private var surfaceDpi: Int = 160
     private var lastRenderedGeometry: List<RoutePoint>? = null
     private var lastRenderedSpans: List<TrafficCongestionSpan>? = null
     private var lastTraveledStepBucket: Int = -1
+    private var lastDestKey: String = ""
+    private var lastPrayerStopKey: String = ""
+    private var lastHazardRefreshMs: Long = 0L
     private var lastCarMeshKey: Int = Int.MIN_VALUE
     private var previewMosques: List<NearbyPrayerPlace> = emptyList()
+    private var ambientMosques: List<NearbyPrayerPlace> = emptyList()
     private var visibleArea: Rect? = null
-    private var userZoom: Double = 16.5
+    private var userZoom: Double = 16.8
     var isPanMode: Boolean = false
 
     @Volatile
     private var liveFreeDrivePoint: RoutePoint? = null
     private var liveFreeDriveBearing: Float = 0f
+    private var liveFreeDriveSpeedMps: Float = 0f
     private var passiveUpdatesActive = false
+    private var wasNavigating = false
+    private var navTransitionEndMs = 0L
+    private var centeredInitialGps = false
 
+    private val motionEngine = SmoothCarMotionEngine()
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val choreographer: Choreographer by lazy { Choreographer.getInstance() }
+    private var frameLoopActive = false
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val zones by lazy { JakimZoneCatalog.read(carContext) }
+    private val zoneResolver by lazy { JakimZoneResolver(carContext) }
+    private val mosqueRepo by lazy { NearbyPrayerPlacesRepository(carContext) }
+    private val prayerRepo by lazy { JakimPrayerTimesRepository(carContext.applicationContext) }
+    private val prefs by lazy { carContext.getSharedPreferences("user_settings", Context.MODE_PRIVATE) }
+
+    private var lastContextResolvePt: RoutePoint? = null
+    private var lastPrayerComputeMs: Long = 0L
+    private var lastPrayerRouteRef: RoutePlan? = null
+    private var latestPrayerOverlay: LivePrayerOverlayModel? = null
+    private var contextResolveJob: Job? = null
+
     private val fusedClient by lazy { LocationServices.getFusedLocationProviderClient(carContext) }
+
+    private val frameCallback = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            if (!frameLoopActive) return
+            stepAnimationFrame(frameTimeNanos)
+            choreographer.postFrameCallback(this)
+        }
+    }
+
+    private val hudSecondTicker = object : Runnable {
+        override fun run() {
+            hudOverlay?.refreshPrayerCountdown()
+            mainHandler.postDelayed(this, 1_000L)
+        }
+    }
 
     private val passiveLocationCallback = object : LocationCallback() {
         override fun onLocationResult(result: LocationResult) {
             val fix = result.lastLocation ?: return
             liveFreeDrivePoint = RoutePoint(fix.latitude, fix.longitude)
-            if (fix.hasBearing() && (!fix.hasSpeed() || fix.speed > 1.2f)) {
+            liveFreeDriveSpeedMps = if (fix.hasSpeed()) fix.speed.coerceAtLeast(0f) else 0f
+            if (fix.hasBearing() && (!fix.hasSpeed() || fix.speed > 1.8f)) {
                 liveFreeDriveBearing = fix.bearing
             }
             if (!GuidanceState.snapshot.active) {
@@ -116,6 +186,8 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
 
     fun detachAndDestroy() {
         stopPassiveLocation()
+        contextResolveJob?.cancel()
+        scope.cancel()
         carContext.getCarService(AppManager::class.java).setSurfaceCallback(null)
         destroyMapSurface()
     }
@@ -123,9 +195,9 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
     @SuppressLint("MissingPermission")
     fun startPassiveLocationIfPermitted() {
         if (passiveUpdatesActive || !hasLocationPermission()) return
-        val req = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 3000L)
-            .setMinUpdateIntervalMillis(2000L)
-            .setMinUpdateDistanceMeters(8f)
+        val req = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 1000L)
+            .setMinUpdateIntervalMillis(500L)
+            .setMinUpdateDistanceMeters(2f)
             .build()
         runCatching {
             fusedClient.lastLocation.addOnSuccessListener { fix ->
@@ -154,8 +226,11 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
         val out = surfaceContainer.surface ?: return
         if (surfaceContainer.width <= 0 || surfaceContainer.height <= 0 || surfaceContainer.dpi <= 0) return
 
+        MapLibre.getInstance(carContext.applicationContext)
+
         surfaceWidth = surfaceContainer.width
         surfaceHeight = surfaceContainer.height
+        surfaceDpi = surfaceContainer.dpi
 
         val dm = carContext.getSystemService(DisplayManager::class.java) ?: return
         val display = dm.createVirtualDisplay(
@@ -171,13 +246,31 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
         val screen = Presentation(carContext, display.display)
         presentation = screen
 
+        val densityScale = (surfaceContainer.dpi / 160f).coerceIn(0.85f, 2.5f)
+        val rootContainer = FrameLayout(screen.context)
         val view = MapView(screen.context)
         mapView = view
+        val overlay = CarHudOverlayView(screen.context, densityScale)
+        hudOverlay = overlay
+
+        rootContainer.addView(
+            view,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
+        )
+        rootContainer.addView(
+            overlay,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
+        )
+
         view.onCreate(null)
         view.onStart()
         view.onResume()
-        screen.setContentView(view)
+        screen.setContentView(rootContainer)
         screen.show()
+
+        overlay.updateSafeArea(visibleArea, surfaceWidth, surfaceHeight)
+        overlay.startSensors()
+        mainHandler.post(hudSecondTicker)
 
         view.getMapAsync { map ->
             carMap = map
@@ -199,6 +292,10 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
                     visibility(if (GuidanceState.snapshot.liveTrafficOverlayOn) Property.VISIBLE else Property.NONE),
                 )
                 placeAboveGeometryBelowLabels(style, trafficLayer)
+
+                style.addImage(CAR_DEST_PIN_IMAGE, createDestinationPinBitmap())
+                style.addImage(CAR_PRAYER_PIN_IMAGE, createPrayerStopPinBitmap())
+                style.addImage(YELLOW_CAR_IMAGE, createYellowCarBitmap())
 
                 style.addSource(GeoJsonSource("car-route", FeatureCollection.fromFeatures(emptyArray())))
                 style.addLayer(
@@ -231,13 +328,67 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
                 style.addLayer(
                     CircleLayer("car-mosques-pins", "car-mosques").withProperties(
                         circleColor("#2E7D32"),
-                        circleRadius(8f),
+                        circleRadius(7.5f),
                         circleStrokeColor("#FFFFFF"),
-                        circleStrokeWidth(2.5f)
+                        circleStrokeWidth(2.2f)
                     )
                 )
 
-                style.addImage(YELLOW_CAR_IMAGE, createYellowCarBitmap())
+                style.addSource(GeoJsonSource("car-traffic-pins", FeatureCollection.fromFeatures(emptyArray())))
+                style.addLayer(
+                    CircleLayer("car-traffic-pins-halo", "car-traffic-pins").withProperties(
+                        circleColor(Expression.toColor(Expression.get("pinColor"))),
+                        circleOpacity(0.28f),
+                        circleRadius(14f),
+                    )
+                )
+                style.addLayer(
+                    CircleLayer("car-traffic-pins-layer", "car-traffic-pins").withProperties(
+                        circleColor(Expression.toColor(Expression.get("pinColor"))),
+                        circleRadius(8.5f),
+                        circleStrokeColor("#FFD600"),
+                        circleStrokeWidth(2.4f),
+                    )
+                )
+
+                style.addSource(GeoJsonSource("car-prayer-stop-pin", FeatureCollection.fromFeatures(emptyArray())))
+                style.addLayer(
+                    CircleLayer("car-prayer-stop-target", "car-prayer-stop-pin").withProperties(
+                        circleColor("#059669"),
+                        circleOpacity(0.25f),
+                        circleRadius(13f),
+                        circleStrokeColor("#059669"),
+                        circleStrokeWidth(2f),
+                    )
+                )
+                style.addLayer(
+                    SymbolLayer("car-prayer-stop-symbol", "car-prayer-stop-pin").withProperties(
+                        iconImage(CAR_PRAYER_PIN_IMAGE),
+                        iconAnchor(Property.ICON_ANCHOR_BOTTOM),
+                        iconAllowOverlap(true),
+                        iconIgnorePlacement(true),
+                    )
+                )
+
+                style.addSource(GeoJsonSource("car-destination-pin", FeatureCollection.fromFeatures(emptyArray())))
+                style.addLayer(
+                    CircleLayer("car-destination-target", "car-destination-pin").withProperties(
+                        circleColor("#C62828"),
+                        circleOpacity(0.24f),
+                        circleRadius(13f),
+                        circleStrokeColor("#C62828"),
+                        circleStrokeWidth(2f),
+                    )
+                )
+                style.addLayer(
+                    SymbolLayer("car-destination-symbol", "car-destination-pin").withProperties(
+                        iconImage(CAR_DEST_PIN_IMAGE),
+                        iconAnchor(Property.ICON_ANCHOR_BOTTOM),
+                        iconAllowOverlap(true),
+                        iconIgnorePlacement(true),
+                    )
+                )
+
                 style.addSource(GeoJsonSource("car-position", FeatureCollection.fromFeatures(emptyArray())))
                 style.addLayer(
                     CircleLayer("car-position-dot", "car-position").withProperties(
@@ -264,9 +415,64 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
                 lastRenderedGeometry = null
                 lastRenderedSpans = null
                 lastTraveledStepBucket = -1
+                lastDestKey = ""
+                lastPrayerStopKey = ""
+                lastHazardRefreshMs = 0L
                 renderMosquePins()
+                refreshHazardPins()
                 renderSnapshot(GuidanceState.snapshot)
+                startFrameLoop()
             }
+        }
+    }
+
+    private fun startFrameLoop() {
+        if (frameLoopActive) return
+        frameLoopActive = true
+        choreographer.postFrameCallback(frameCallback)
+    }
+
+    private fun stopFrameLoop() {
+        frameLoopActive = false
+        choreographer.removeFrameCallback(frameCallback)
+    }
+
+    private fun stepAnimationFrame(frameNanos: Long) {
+        val map = carMap ?: return
+        val style = map.style ?: return
+        val state = GuidanceState.snapshot
+        if (!state.active) return
+        if (System.currentTimeMillis() < navTransitionEndMs) return
+        if (!motionEngine.step(frameNanos, allowDeadReckoning = !state.gpsSignalLost)) return
+
+        style.getSourceAs<GeoJsonSource>("car-position")?.setGeoJson(
+            Feature.fromGeometry(Point.fromLngLat(motionEngine.displayLon, motionEngine.displayLat)),
+        )
+
+        if (!isPanMode && previewMosques.isEmpty()) {
+            val pad = computeCameraPadding()
+            val follow = CameraPosition.Builder()
+                .target(LatLng(motionEngine.displayLat, motionEngine.displayLon))
+                .zoom(motionEngine.displayZoom)
+                .bearing(motionEngine.displayBearing)
+                .tilt(motionEngine.displayTilt)
+                .padding(pad[0], pad[1], pad[2], pad[3])
+                .build()
+            map.moveCamera(CameraUpdateFactory.newCameraPosition(follow))
+        }
+
+        val camBearing = if (isPanMode) map.cameraPosition.bearing.toFloat() else motionEngine.displayBearing.toFloat()
+        val relHeading = ((motionEngine.displayBearing.toFloat() - camBearing) % 360f + 360f) % 360f
+        val (meshKey, bmp) = YellowCar3DPuck.getOrRenderCachedBitmap(
+            sizePx = 152,
+            relativeHeadingDeg = relHeading,
+            tiltDeg = motionEngine.displayTilt.toFloat(),
+            rollDeg = motionEngine.displayRoll,
+            braking = state.isBraking,
+        )
+        if (meshKey != lastCarMeshKey) {
+            lastCarMeshKey = meshKey
+            style.addImage(YELLOW_CAR_IMAGE, bmp)
         }
     }
 
@@ -282,7 +488,10 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
 
     override fun onVisibleAreaChanged(area: Rect) {
         visibleArea = area
-        mainHandler.post { applyVisiblePadding() }
+        mainHandler.post {
+            applyVisiblePadding()
+            hudOverlay?.updateSafeArea(area, surfaceWidth, surfaceHeight)
+        }
     }
 
     override fun onSurfaceDestroyed(surfaceContainer: SurfaceContainer) {
@@ -300,7 +509,47 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
 
     fun adjustZoom(delta: Double) {
         userZoom = (userZoom + delta).coerceIn(10.0, 19.5)
-        carMap?.animateCamera(CameraUpdateFactory.zoomTo(userZoom), 250)
+        if (GuidanceState.snapshot.active && !isPanMode) {
+            motionEngine.updateCameraFramingOnly(58.0, userZoom.coerceAtLeast(17.4), motionEngine.displayRoll)
+        } else {
+            carMap?.animateCamera(CameraUpdateFactory.zoomTo(userZoom), 250)
+        }
+    }
+
+    fun recenterOnDriver() {
+        isPanMode = false
+        val state = GuidanceState.snapshot
+        val pos = (if (state.active) state.currentLocation else null) ?: resolveLiveOrFallbackLocation()
+        if (pos != null && !state.active) {
+            val pad = computeCameraPadding()
+            carMap?.animateCamera(
+                CameraPosition.Builder()
+                    .target(LatLng(pos.latitude, pos.longitude))
+                    .zoom(userZoom)
+                    .bearing(0.0)
+                    .tilt(0.0)
+                    .padding(pad[0], pad[1], pad[2], pad[3])
+                    .build()
+                    .let(CameraUpdateFactory::newCameraPosition),
+                450,
+            )
+        }
+        renderSnapshot(state)
+    }
+
+    fun refreshHazardPins() {
+        val style = carMap?.style ?: return
+        lastHazardRefreshMs = System.currentTimeMillis()
+        val reports = CommunityHazardRepository.readActiveReports(carContext)
+        val features = reports.map { rep ->
+            Feature.fromGeometry(Point.fromLngLat(rep.longitude, rep.latitude)).apply {
+                addStringProperty("id", rep.id)
+                addStringProperty("pinColor", rep.hazardType.badgeColorHex)
+                addStringProperty("label", rep.hazardType.titleMs)
+            }
+        }
+        style.getSourceAs<GeoJsonSource>("car-traffic-pins")
+            ?.setGeoJson(FeatureCollection.fromFeatures(features.toTypedArray()))
     }
 
     fun showMosquePins(mosques: List<NearbyPrayerPlace>, userOrigin: RoutePoint?) {
@@ -335,7 +584,8 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
 
     private fun renderMosquePins() {
         val style = carMap?.style ?: return
-        val features = previewMosques.map { place ->
+        val combined = (previewMosques + ambientMosques + latestPrayerOverlay?.nearbyMosques.orEmpty()).distinctBy { it.id }
+        val features = combined.map { place ->
             Feature.fromGeometry(Point.fromLngLat(place.longitude, place.latitude))
         }
         style.getSourceAs<GeoJsonSource>("car-mosques")
@@ -343,12 +593,21 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
     }
 
     fun renderSnapshot(state: GuidanceSnapshot) {
+        val pos = (if (state.active) state.currentLocation else null) ?: resolveLiveOrFallbackLocation()
+        maybeRefreshIslamicContext(pos, state)
+        hudOverlay?.render(state, pos, latestPrayerOverlay)
+
         val map = carMap ?: return
         val style = map.style ?: return
 
         style.getLayer(CAR_TRAFFIC_LAYER)?.setProperties(
             visibility(if (state.liveTrafficOverlayOn) Property.VISIBLE else Property.NONE)
         )
+
+        val nowMs = System.currentTimeMillis()
+        if (nowMs - lastHazardRefreshMs > 15_000L) {
+            refreshHazardPins()
+        }
 
         val activeRoute = if (state.active) state.route else null
         val activeGeometry = activeRoute?.geometry.orEmpty()
@@ -371,6 +630,25 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
             )
         }
 
+        val destKey = activeRoute?.let { "${it.destination.latitude},${it.destination.longitude}" }.orEmpty()
+        if (destKey != lastDestKey) {
+            lastDestKey = destKey
+            val destFc = activeRoute?.let {
+                FeatureCollection.fromFeature(Feature.fromGeometry(Point.fromLngLat(it.destination.longitude, it.destination.latitude)))
+            } ?: FeatureCollection.fromFeatures(emptyArray())
+            style.getSourceAs<GeoJsonSource>("car-destination-pin")?.setGeoJson(destFc)
+        }
+
+        val stopPt = activeRoute?.prayerStopPoint
+        val stopKey = stopPt?.let { "${it.latitude},${it.longitude}" }.orEmpty()
+        if (stopKey != lastPrayerStopKey) {
+            lastPrayerStopKey = stopKey
+            val stopFc = stopPt?.let {
+                FeatureCollection.fromFeature(Feature.fromGeometry(Point.fromLngLat(it.longitude, it.latitude)))
+            } ?: FeatureCollection.fromFeatures(emptyArray())
+            style.getSourceAs<GeoJsonSource>("car-prayer-stop-pin")?.setGeoJson(stopFc)
+        }
+
         val spans = activeRoute?.trafficSpans.orEmpty()
         val bucket = (state.traveledFraction * 100f).toInt()
         if (spans !== lastRenderedSpans || bucket != lastTraveledStepBucket || activeGeometry.isEmpty()) {
@@ -388,60 +666,191 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
             style.getSourceAs<GeoJsonSource>("car-route-traffic-src")?.setGeoJson(trafficFc)
         }
 
-        val pos = (if (state.active) state.currentLocation else null) ?: resolveLiveOrFallbackLocation()
         if (pos != null) {
             val heading = if (state.active) state.bearingDegrees.toDouble() else liveFreeDriveBearing.toDouble()
-            style.getSourceAs<GeoJsonSource>("car-position")?.setGeoJson(
-                Feature.fromGeometry(Point.fromLngLat(pos.longitude, pos.latitude))
-            )
             style.getLayerAs<CircleLayer>("car-position-dot")?.setProperties(
                 visibility(if (state.active) Property.NONE else Property.VISIBLE)
             )
             style.getLayerAs<SymbolLayer>("car-yellow-vehicle")?.setProperties(
                 visibility(if (state.active) Property.VISIBLE else Property.NONE)
             )
-            if (state.active) {
-                val camBearing = if (isPanMode) map.cameraPosition.bearing.toFloat() else heading.toFloat()
-                val relHeading = ((heading.toFloat() - camBearing) % 360f + 360f) % 360f
-                val meshKey = YellowCar3DPuck.quantizeAngleKey(relHeading, 56f, state.carRollDegrees, state.isBraking)
-                if (meshKey != lastCarMeshKey) {
-                    lastCarMeshKey = meshKey
-                    style.addImage(
-                        YELLOW_CAR_IMAGE,
-                        YellowCar3DPuck.renderBitmap(
-                            sizePx = 152,
-                            relativeHeadingDeg = relHeading,
-                            tiltDeg = 56f,
-                            rollDeg = state.carRollDegrees,
-                            braking = state.isBraking,
-                        )
+
+            if (state.active && !wasNavigating) {
+                wasNavigating = true
+                navTransitionEndMs = System.currentTimeMillis() + 1_650L
+                val navZoom = userZoom.coerceAtLeast(17.4)
+                motionEngine.updateTarget(
+                    lat = pos.latitude,
+                    lon = pos.longitude,
+                    bearingDeg = heading,
+                    tiltDeg = 58.0,
+                    zoom = navZoom,
+                    rollDeg = state.carRollDegrees,
+                    speedMps = state.currentSpeedKmh / 3.6f,
+                    snapImmediately = true,
+                )
+                style.getSourceAs<GeoJsonSource>("car-position")?.setGeoJson(
+                    Feature.fromGeometry(Point.fromLngLat(pos.longitude, pos.latitude))
+                )
+                applyVisiblePadding()
+                if (!isPanMode && previewMosques.isEmpty()) {
+                    val pad = computeCameraPadding()
+                    map.animateCamera(
+                        CameraUpdateFactory.newCameraPosition(
+                            CameraPosition.Builder()
+                                .target(LatLng(pos.latitude, pos.longitude))
+                                .zoom(navZoom)
+                                .bearing(heading)
+                                .tilt(58.0)
+                                .padding(pad[0], pad[1], pad[2], pad[3])
+                                .build()
+                        ),
+                        1_550,
                     )
                 }
-            }
-            if (!isPanMode && previewMosques.isEmpty()) {
-                val cameraPos = CameraPosition.Builder()
-                    .target(LatLng(pos.latitude, pos.longitude))
-                    .zoom(if (state.active) userZoom.coerceAtLeast(17.2) else userZoom)
-                    .bearing(heading)
-                    .tilt(if (state.active) 56.0 else 0.0)
-                    .build()
-                map.animateCamera(CameraUpdateFactory.newCameraPosition(cameraPos), 750)
+            } else if (state.active) {
+                motionEngine.updateTarget(
+                    lat = pos.latitude,
+                    lon = pos.longitude,
+                    bearingDeg = heading,
+                    tiltDeg = 58.0,
+                    zoom = userZoom.coerceAtLeast(17.4),
+                    rollDeg = state.carRollDegrees,
+                    speedMps = state.currentSpeedKmh / 3.6f,
+                    snapImmediately = false,
+                )
+            } else {
+                if (wasNavigating) {
+                    wasNavigating = false
+                    navTransitionEndMs = 0L
+                    motionEngine.reset()
+                    applyVisiblePadding()
+                }
+                style.getSourceAs<GeoJsonSource>("car-position")?.setGeoJson(
+                    Feature.fromGeometry(Point.fromLngLat(pos.longitude, pos.latitude))
+                )
+                if (!isPanMode && previewMosques.isEmpty()) {
+                    val pad = computeCameraPadding()
+                    val targetZoom = if (!centeredInitialGps) {
+                        centeredInitialGps = true
+                        userZoom
+                    } else map.cameraPosition.zoom.coerceIn(13.5, 18.5)
+                    map.animateCamera(
+                        CameraUpdateFactory.newCameraPosition(
+                            CameraPosition.Builder()
+                                .target(LatLng(pos.latitude, pos.longitude))
+                                .zoom(targetZoom)
+                                .bearing(0.0)
+                                .tilt(0.0)
+                                .padding(pad[0], pad[1], pad[2], pad[3])
+                                .build()
+                        ),
+                        550,
+                    )
+                }
             }
         }
     }
 
-    private fun applyVisiblePadding() {
-        val area = visibleArea ?: return
-        val map = carMap ?: return
+    private fun maybeRefreshIslamicContext(pos: RoutePoint?, state: GuidanceSnapshot) {
+        pos ?: return
+        val nowMs = System.currentTimeMillis()
+        val movedFar = lastContextResolvePt?.let { GeoMath.distanceMeters(it, pos) >= 600.0 } ?: true
+        val routeChanged = state.route !== lastPrayerRouteRef
+        val stalePrayer = nowMs - lastPrayerComputeMs >= 55_000L
+
+        if (!movedFar && !routeChanged && !stalePrayer) return
+        lastPrayerComputeMs = nowMs
+        lastPrayerRouteRef = state.route
+
+        contextResolveJob?.cancel()
+        contextResolveJob = scope.launch {
+            if (movedFar) {
+                lastContextResolvePt = pos
+                val loc = Location("car").apply {
+                    latitude = pos.latitude
+                    longitude = pos.longitude
+                }
+                val nearby = runCatching { mosqueRepo.findNearby(loc) }.getOrDefault(emptyList())
+                if (nearby.isNotEmpty()) {
+                    ambientMosques = nearby
+                    renderMosquePins()
+                }
+            }
+
+            val nowZdt = ZonedDateTime.now(PrayerScheduleHelper.MALAYSIA_ZONE)
+            val activeRoute = state.route
+            val computed: LivePrayerOverlayModel? = if (state.active && activeRoute != null) {
+                val mode = MusafirPrayerMode.fromId(prefs.getString("musafir_prayer_mode", state.musafirModeId))
+                val thresholdKm = prefs.getInt("musafir_threshold_km", 81).coerceIn(40, 300)
+                val manualOverride = prefs.getBoolean("manual_musafir_override", false)
+                runCatching {
+                    PrayerJourneyPlanner.evaluateLiveOverlay(
+                        driverPt = pos,
+                        plan = activeRoute,
+                        liveRemainingSeconds = state.remainingDurationSeconds,
+                        selectedMode = mode,
+                        manualMusafirOverride = manualOverride,
+                        musafirThresholdKm = thresholdKm,
+                        now = nowZdt,
+                        zones = zones,
+                        zoneResolver = zoneResolver,
+                        prayerRepo = prayerRepo,
+                        mosqueRepo = mosqueRepo,
+                    )
+                }.getOrNull()
+            } else {
+                runCatching {
+                    val summary = PrayerScheduleHelper.resolveForCoordinate(carContext, pos.latitude, pos.longitude)
+                    val upName = summary?.upcomingName
+                    val upTime = summary?.upcomingTime
+                    if (summary != null && upName != null && upTime != null) {
+                        val nearestMosqueName = ambientMosques.firstOrNull()?.name ?: summary.zone.name
+                        LivePrayerOverlayModel(
+                            titleLine = "$upName ${upTime.toLocalTime()}",
+                            targetDateTime = upTime,
+                            mosqueLine = "Terdekat: $nearestMosqueName",
+                            modeBadge = summary.zone.code,
+                            nearbyMosques = emptyList(),
+                        )
+                    } else null
+                }.getOrNull()
+            }
+
+            if (computed != null) {
+                latestPrayerOverlay = computed
+                renderMosquePins()
+                hudOverlay?.render(GuidanceState.snapshot, pos, latestPrayerOverlay)
+            }
+        }
+    }
+
+    private fun computeCameraPadding(): DoubleArray {
+        val area = visibleArea ?: return doubleArrayOf(0.0, 0.0, 0.0, 0.0)
         val w = mapView?.width?.takeIf { it > 0 } ?: surfaceWidth
         val h = mapView?.height?.takeIf { it > 0 } ?: surfaceHeight
-        if (w <= 0 || h <= 0) return
+        if (w <= 0 || h <= 0) return doubleArrayOf(0.0, 0.0, 0.0, 0.0)
 
-        val rightPad = (w - area.right).coerceAtLeast(0)
-        val forwardBias = (area.height() * 0.22).toInt().coerceAtLeast(0)
-        val topPad = (area.top + forwardBias).coerceAtMost(h / 2)
-        val bottomPad = (h - area.bottom).coerceAtLeast(0)
-        map.setPadding(area.left, topPad, rightPad, bottomPad)
+        val rightPad = (w - area.right).coerceAtLeast(0).toDouble()
+        val forwardBias = if (GuidanceState.snapshot.active) {
+            (area.height() * 0.28).coerceAtLeast(0.0)
+        } else 0.0
+        val topPad = (area.top + forwardBias).coerceAtMost(h / 2.0)
+        val bottomPad = (h - area.bottom).coerceAtLeast(0).toDouble()
+        return doubleArrayOf(area.left.toDouble(), topPad, rightPad, bottomPad)
+    }
+
+    private fun applyVisiblePadding() {
+        val map = carMap ?: return
+        val pad = computeCameraPadding()
+        val cur = map.cameraPosition
+        map.moveCamera(
+            CameraUpdateFactory.newCameraPosition(
+                CameraPosition.Builder(cur)
+                    .padding(pad[0], pad[1], pad[2], pad[3])
+                    .build()
+            )
+        )
     }
 
     @SuppressLint("MissingPermission")
@@ -465,9 +874,15 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
     }
 
     private fun destroyMapSurface() {
+        stopFrameLoop()
+        mainHandler.removeCallbacks(hudSecondTicker)
+        hudOverlay?.stopSensors()
+        hudOverlay = null
         lastRenderedGeometry = null
         lastRenderedSpans = null
         lastTraveledStepBucket = -1
+        lastDestKey = ""
+        lastPrayerStopKey = ""
         mapView?.onPause()
         mapView?.onStop()
         mapView?.onDestroy()
@@ -482,5 +897,7 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
     private companion object {
         const val CAR_TRAFFIC_SRC = "car-google-traffic-src"
         const val CAR_TRAFFIC_LAYER = "car-google-traffic-layer"
+        const val CAR_DEST_PIN_IMAGE = "car-dest-pin-img"
+        const val CAR_PRAYER_PIN_IMAGE = "car-prayer-pin-img"
     }
 }

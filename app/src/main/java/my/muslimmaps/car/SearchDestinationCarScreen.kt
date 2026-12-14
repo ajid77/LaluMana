@@ -1,0 +1,300 @@
+package my.muslimmaps.car
+
+import android.location.Location
+import androidx.car.app.CarContext
+import androidx.car.app.Screen
+import androidx.car.app.constraints.ConstraintManager
+import androidx.car.app.model.Action
+import androidx.car.app.model.ItemList
+import androidx.car.app.model.Row
+import androidx.car.app.model.SearchTemplate
+import androidx.car.app.model.Template
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import my.muslimmaps.mosque.NearbyPrayerPlace
+import my.muslimmaps.mosque.NearbyPrayerPlacesRepository
+import my.muslimmaps.navigation.GeoMath
+import my.muslimmaps.navigation.NavigationDestination
+import my.muslimmaps.navigation.RoutePoint
+import my.muslimmaps.places.QuickTagRepository
+import org.json.JSONArray
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.util.Locale
+
+internal fun CarContext.safeListLimit(defaultMax: Int = 6): Int {
+    if (carAppApiLevel < 2) return defaultMax
+    return runCatching {
+        getCarService(ConstraintManager::class.java)
+            .getContentLimit(ConstraintManager.CONTENT_LIMIT_TYPE_LIST)
+            .coerceAtLeast(4)
+    }.getOrDefault(defaultMax)
+}
+
+internal fun CarContext.safePlaceListLimit(defaultMax: Int = 6): Int {
+    if (carAppApiLevel < 2) return defaultMax
+    return runCatching {
+        getCarService(ConstraintManager::class.java)
+            .getContentLimit(ConstraintManager.CONTENT_LIMIT_TYPE_PLACE_LIST)
+            .coerceAtLeast(4)
+    }.getOrDefault(defaultMax)
+}
+
+private data class CarSearchCandidate(
+    val title: String,
+    val subtitle: String,
+    val destination: NavigationDestination,
+    val isMosque: Boolean = false,
+)
+
+/**
+ * Skrin Carian Destinasi & Pintasan Pantas (Rumah, Pejabat, Tempat Kebiasaan, Masjid Terdekat)
+ * untuk Android Auto, memadankan kotak carian & pintasan di telefon.
+ */
+internal class SearchDestinationCarScreen(
+    carContext: CarContext,
+    private val mapRenderer: CarMapRenderer,
+) : Screen(carContext) {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val mosqueRepo = NearbyPrayerPlacesRepository(carContext)
+    private var searchJob: Job? = null
+
+    private var currentQuery: String = ""
+    private var isSearching: Boolean = false
+    private var nearbyMosques: List<NearbyPrayerPlace> = emptyList()
+    private var searchResults: List<CarSearchCandidate> = emptyList()
+
+    init {
+        lifecycle.addObserver(object : DefaultLifecycleObserver {
+            override fun onDestroy(owner: LifecycleOwner) {
+                searchJob?.cancel()
+                scope.cancel()
+            }
+        })
+        loadInitialNearbyMosques()
+    }
+
+    private fun loadInitialNearbyMosques() {
+        val origin = mapRenderer.resolveLiveOrFallbackLocation() ?: return
+        scope.launch {
+            val loc = Location("car").apply {
+                latitude = origin.latitude
+                longitude = origin.longitude
+            }
+            nearbyMosques = runCatching {
+                mosqueRepo.findNearby(loc, radiusMeters = 10_000, forceRefresh = false)
+            }.getOrDefault(emptyList())
+            invalidate()
+        }
+    }
+
+    override fun onGetTemplate(): Template {
+        val maxItems = carContext.safeListLimit(6)
+        val itemList = ItemList.Builder()
+        val origin = mapRenderer.resolveLiveOrFallbackLocation()
+
+        if (currentQuery.isBlank()) {
+            val quickTags = QuickTagRepository.readAll(carContext)
+            var count = 0
+
+            for (tag in quickTags.values) {
+                if (count >= maxItems) break
+                if (tag.isConfigured && tag.latitude != null && tag.longitude != null) {
+                    val dest = NavigationDestination(tag.customLabel, tag.latitude, tag.longitude)
+                    val distLabel = origin?.let {
+                        val m = GeoMath.distanceMeters(it, RoutePoint(dest.latitude, dest.longitude))
+                        if (m >= 1000.0) String.format(Locale.US, "%.1f km", m / 1000.0) else "${m.toInt()} m"
+                    }
+                    val sub = listOfNotNull(
+                        tag.slot.defaultTitle,
+                        distLabel,
+                        tag.addressLine.takeIf { it.isNotBlank() },
+                    ).joinToString(" | ")
+                    itemList.addItem(
+                        Row.Builder()
+                            .setTitle(tag.customLabel)
+                            .addText(sub)
+                            .setImage(CarIconFactory.quickTagIcon(tag.slot), Row.IMAGE_TYPE_ICON)
+                            .setBrowsable(true)
+                            .setOnClickListener {
+                                screenManager.push(RoutePreviewCarScreen(carContext, mapRenderer, dest))
+                            }
+                            .build()
+                    )
+                    count++
+                }
+            }
+
+            if (count < maxItems) {
+                for (mosque in nearbyMosques) {
+                    if (count >= maxItems) break
+                    val dest = NavigationDestination(mosque.name, mosque.latitude, mosque.longitude)
+                    val distLabel = if (mosque.distanceMeters >= 1000) {
+                        String.format(Locale.US, "%.1f km", mosque.distanceMeters / 1000.0)
+                    } else {
+                        "${mosque.distanceMeters} m"
+                    }
+                    itemList.addItem(
+                        Row.Builder()
+                            .setTitle(mosque.name)
+                            .addText("Masjid / Surau terdekat | $distLabel")
+                            .setImage(CarIconFactory.mosqueIcon, Row.IMAGE_TYPE_ICON)
+                            .setBrowsable(true)
+                            .setOnClickListener {
+                                screenManager.push(RoutePreviewCarScreen(carContext, mapRenderer, dest))
+                            }
+                            .build()
+                    )
+                    count++
+                }
+            }
+
+            if (count == 0) {
+                itemList.setNoItemsMessage("Taip nama lokasi atau masjid di Malaysia untuk memulakan carian.")
+            }
+        } else {
+            val capped = searchResults.take(maxItems)
+            if (capped.isEmpty() && !isSearching) {
+                itemList.setNoItemsMessage("Tiada lokasi ditemui untuk '$currentQuery'.")
+            } else {
+                for (cand in capped) {
+                    itemList.addItem(
+                        Row.Builder()
+                            .setTitle(cand.title)
+                            .addText(cand.subtitle.ifBlank { "Malaysia" })
+                            .apply {
+                                if (cand.isMosque) {
+                                    setImage(CarIconFactory.mosqueIcon, Row.IMAGE_TYPE_ICON)
+                                }
+                            }
+                            .setBrowsable(true)
+                            .setOnClickListener {
+                                screenManager.push(RoutePreviewCarScreen(carContext, mapRenderer, cand.destination))
+                            }
+                            .build()
+                    )
+                }
+            }
+        }
+
+        val builder = SearchTemplate.Builder(object : SearchTemplate.SearchCallback {
+            override fun onSearchTextChanged(searchText: String) {
+                currentQuery = searchText.trim()
+                triggerSearch(currentQuery, debounceMs = 450L)
+            }
+
+            override fun onSearchSubmitted(searchText: String) {
+                currentQuery = searchText.trim()
+                triggerSearch(currentQuery, debounceMs = 0L)
+            }
+        })
+            .setHeaderAction(Action.BACK)
+            .setSearchHint("Cari destinasi / masjid...")
+            .setShowKeyboardByDefault(false)
+            .setInitialSearchText(currentQuery)
+
+        if (isSearching) {
+            builder.setLoading(true)
+        } else {
+            builder.setItemList(itemList.build())
+        }
+        return builder.build()
+    }
+
+    private fun triggerSearch(query: String, debounceMs: Long) {
+        searchJob?.cancel()
+        if (query.length < 2) {
+            isSearching = false
+            searchResults = emptyList()
+            invalidate()
+            return
+        }
+
+        val localMosques = nearbyMosques
+            .filter { it.name.contains(query, ignoreCase = true) }
+            .take(3)
+            .map { m ->
+                val d = if (m.distanceMeters >= 1000) String.format(Locale.US, "%.1f km", m.distanceMeters / 1000.0) else "${m.distanceMeters} m"
+                CarSearchCandidate(
+                    title = m.name,
+                    subtitle = "Masjid / Surau | $d",
+                    destination = NavigationDestination(m.name, m.latitude, m.longitude),
+                    isMosque = true,
+                )
+            }
+
+        isSearching = true
+        invalidate()
+
+        val origin = mapRenderer.resolveLiveOrFallbackLocation()
+        searchJob = scope.launch {
+            if (debounceMs > 0L) delay(debounceMs)
+            val remote = withContext(Dispatchers.IO) {
+                runCatching { queryNominatimMalaysia(query, origin) }.getOrDefault(emptyList())
+            }
+            searchResults = (localMosques + remote).distinctBy { "${it.title}|${it.destination.latitude}" }
+            isSearching = false
+            invalidate()
+        }
+    }
+
+    private fun queryNominatimMalaysia(query: String, origin: RoutePoint?): List<CarSearchCandidate> {
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val viewBoxParam = if (origin != null) {
+            val minLon = origin.longitude - 0.65
+            val maxLon = origin.longitude + 0.65
+            val minLat = origin.latitude - 0.65
+            val maxLat = origin.latitude + 0.65
+            String.format(Locale.US, "&viewbox=%.4f,%.4f,%.4f,%.4f", minLon, maxLat, maxLon, minLat)
+        } else ""
+        val url = "https://nominatim.openstreetmap.org/search?q=$encoded&format=json&addressdetails=1&limit=6&countrycodes=my$viewBoxParam"
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 7_000
+            readTimeout = 7_000
+            setRequestProperty("Accept", "application/json")
+            setRequestProperty("User-Agent", "LaluMana/1.1.0 AndroidAuto")
+        }
+        return try {
+            if (conn.responseCode !in 200..299) return emptyList()
+            val arr = JSONArray(conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    val lat = obj.optString("lat").toDoubleOrNull() ?: continue
+                    val lon = obj.optString("lon").toDoubleOrNull() ?: continue
+                    val display = obj.optString("display_name", query)
+                    val title = obj.optString("name").ifBlank { display.substringBefore(",").trim() }
+                    val area = display.substringAfter(",", "").trim().take(60)
+                    val distStr = origin?.let {
+                        val m = GeoMath.distanceMeters(it, RoutePoint(lat, lon))
+                        if (m >= 1000.0) String.format(Locale.US, "%.1f km", m / 1000.0) else "${m.toInt()} m"
+                    }
+                    val sub = listOfNotNull(distStr, area.takeIf { it.isNotBlank() }).joinToString(" | ")
+                    val isMosque = title.contains("masjid", ignoreCase = true) ||
+                        title.contains("surau", ignoreCase = true) ||
+                        obj.optString("type").equals("place_of_worship", ignoreCase = true)
+                    add(
+                        CarSearchCandidate(
+                            title = title,
+                            subtitle = sub,
+                            destination = NavigationDestination(title, lat, lon),
+                            isMosque = isMosque,
+                        )
+                    )
+                }
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+}

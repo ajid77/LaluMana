@@ -19,6 +19,7 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import androidx.core.app.NotificationCompat
 import com.google.android.gms.location.FusedLocationProviderClient
+import com.google.android.gms.location.LocationAvailability
 import com.google.android.gms.location.LocationCallback
 import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationResult
@@ -26,9 +27,11 @@ import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import my.muslimmaps.report.CommunityHazardRepository
@@ -49,12 +52,19 @@ class NavigationTrackingService : Service() {
 
     private var lastSpokenStep = -1
     private var offRouteCount = 0
+    private var offRouteFirstElapsedMs = 0L
     private var isRerouting = false
     private var lastRerouteMillis = 0L
+    private var lastOffRouteRerouteElapsedMs = 0L
     private var lastTrafficRecheckMillis = 0L
     private var isRecheckingTraffic = false
     private var cachedRouteRef: RoutePlan? = null
     private var stepGeometryIndices: IntArray = IntArray(0)
+    private var lastMatchedSegmentIndex: Int = 0
+
+    private var lastValidGpsElapsedMs: Long = 0L
+    private var gpsSignalLostNotified: Boolean = false
+    private var gpsWatchdogJob: Job? = null
 
     private var lastBearingDeg: Float? = null
     private var lastSpeedMps: Float = 0f
@@ -171,6 +181,8 @@ class NavigationTrackingService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_STOP_NAVIGATION -> {
+                gpsWatchdogJob?.cancel()
+                gpsSignalLostNotified = false
                 DoaKenderaanManager.stopActivePlayback()
                 GuidanceState.stop()
                 if (carSessionHolding) {
@@ -237,6 +249,12 @@ class NavigationTrackingService : Service() {
         if (isFreshNavigationStart || !tripInitialized) {
             resetTripTelemetry()
             pitstopVisited = false
+            offRouteCount = 0
+            offRouteFirstElapsedMs = 0L
+            lastMatchedSegmentIndex = 0
+            lastValidGpsElapsedMs = SystemClock.elapsedRealtime()
+            gpsSignalLostNotified = false
+            GuidanceState.setGpsSignalLost(false)
             handledBlockingHazardIds.clear()
             spokenApproachingHazardIds.clear()
             GuidanceState.snapshot.route?.let { initialRoute ->
@@ -245,14 +263,15 @@ class NavigationTrackingService : Service() {
                 }
             }
         }
+        startGpsSignalWatchdog()
 
         val shouldPlayDoa = intent?.getBooleanExtra(EXTRA_PLAY_DOA, false) == true
         if (shouldPlayDoa) {
             playDoaMenaikiKenderaan()
         }
 
-        val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 1500L)
-            .setMinUpdateIntervalMillis(1000L)
+        val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 1000L)
+            .setMinUpdateIntervalMillis(500L)
             .setMinUpdateDistanceMeters(0f)
             .build()
 
@@ -289,10 +308,61 @@ class NavigationTrackingService : Service() {
         )
     }
 
+    private fun startGpsSignalWatchdog() {
+        if (lastValidGpsElapsedMs == 0L) {
+            lastValidGpsElapsedMs = SystemClock.elapsedRealtime()
+        }
+        if (gpsWatchdogJob?.isActive == true) return
+        gpsWatchdogJob = serviceScope.launch {
+            while (isActive) {
+                delay(1_000L)
+                val snap = GuidanceState.snapshot
+                if (!snap.active) continue
+                val elapsedSinceGps = SystemClock.elapsedRealtime() - lastValidGpsElapsedMs
+                if (elapsedSinceGps >= GPS_LOST_GRACE_MS && !gpsSignalLostNotified) {
+                    gpsSignalLostNotified = true
+                    offRouteCount = 0
+                    offRouteFirstElapsedMs = 0L
+                    GuidanceState.setGpsSignalLost(true)
+                    updateForegroundNotification("Signal GPS tidak dapat dikesan")
+                    if (!doaInProgress && !pendingDoaRecitation) {
+                        speakGpsLostAlert()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun speakGpsLostAlert() {
+        if (!ttsReady) return
+        val shouldSpeak = when (GuidanceState.snapshot.audioMode) {
+            NavAudioMode.FULL, NavAudioMode.ALERTS_ONLY -> true
+            NavAudioMode.SILENT -> false
+        }
+        if (!shouldSpeak) return
+        val engine = tts ?: return
+        val malay = listOf(Locale("ms", "MY"), Locale("ms"), Locale("id", "ID"))
+            .firstOrNull { engine.isLanguageAvailable(it) >= TextToSpeech.LANG_AVAILABLE }
+        if (malay != null) {
+            engine.language = malay
+            engine.setPitch(1.0f)
+            engine.setSpeechRate(1.0f)
+            requestNavAudioFocus()
+            val mode = if (doaInProgress) TextToSpeech.QUEUE_ADD else TextToSpeech.QUEUE_FLUSH
+            engine.speak("Signal GPS tidak dapat dikesan", mode, null, "nav-gps-lost")
+        } else {
+            speakInstruction("GPS signal cannot be detected", "nav-gps-lost", isAlert = true)
+        }
+    }
+
     private val callback = object : LocationCallback() {
         override fun onLocationResult(result: LocationResult) {
             val fix = result.lastLocation ?: return
             processLocationFix(fix)
+        }
+
+        override fun onLocationAvailability(availability: LocationAvailability) {
+            // Biarkan pemasa 15 saat mengesahkan kehilangan GPS terlebih dahulu supaya tidak mengganggu semasa terowong singkat
         }
     }
 
@@ -421,44 +491,80 @@ class NavigationTrackingService : Service() {
             cachedRouteRef = route
             lastSpokenStep = -1
             offRouteCount = 0
+            offRouteFirstElapsedMs = 0L
+            lastMatchedSegmentIndex = 0
             stepGeometryIndices = IntArray(route.steps.size) { idx ->
                 val pt = route.steps[idx].point
                 route.geometry.indices.minByOrNull { GeoMath.distanceMeters(pt, route.geometry[it]) } ?: 0
             }
         }
 
-        val here = RoutePoint(fix.latitude, fix.longitude)
-        updateTripTelemetryOnFix(fix, here, route)
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val accuracyMeters = if (fix.hasAccuracy()) fix.accuracy else 15f
+        val isReliableGpsFix = accuracyMeters <= 65f
+
+        // Jika isyarat GPS lemah/hilang (mis. sel/Wi-Fi fallback > 75m), jangan kira sebagai tersasar (off-route)
+        if (isReliableGpsFix) {
+            lastValidGpsElapsedMs = nowElapsed
+            if (gpsSignalLostNotified) {
+                gpsSignalLostNotified = false
+                GuidanceState.setGpsSignalLost(false)
+            }
+        } else if (accuracyMeters > 120f || gpsSignalLostNotified) {
+            // Elak kereta kuning melompat jauh ke tepi jalan semasa isyarat GPS terputus
+            return
+        }
+
+        val rawHere = RoutePoint(fix.latitude, fix.longitude)
+        if (isReliableGpsFix) {
+            updateTripTelemetryOnFix(fix, rawHere, route)
+        }
 
         route.prayerStopPoint?.let { stopPt ->
-            if (!pitstopVisited && GeoMath.distanceMeters(here, stopPt) < 85.0) {
+            if (!pitstopVisited && GeoMath.distanceMeters(rawHere, stopPt) < 85.0) {
                 pitstopVisited = true
             }
         }
 
-        val nearestGeometry = if (route.geometry.isNotEmpty()) {
-            route.geometry.indices.minByOrNull { GeoMath.distanceMeters(here, route.geometry[it]) } ?: 0
+        val snap = GeoMath.snapToPolyline(rawHere, route.geometry, lastMatchedSegmentIndex)
+        val nearestGeometry = snap?.segmentIndex ?: if (route.geometry.isNotEmpty()) {
+            route.geometry.indices.minByOrNull { GeoMath.distanceMeters(rawHere, route.geometry[it]) } ?: 0
         } else 0
+        lastMatchedSegmentIndex = nearestGeometry
 
         val nowWallMs = System.currentTimeMillis()
         if (!isRerouting && nowWallMs - lastRerouteMillis > 12_000L) {
-            checkMandatoryHazardAheadAndReroute(here, route, nearestGeometry)
+            checkMandatoryHazardAheadAndReroute(rawHere, route, nearestGeometry)
         }
 
-        val crossTrackDist = route.geometry.getOrNull(nearestGeometry)?.let { GeoMath.distanceMeters(here, it) } ?: 0.0
-        if (crossTrackDist > 70.0) {
-            offRouteCount++
-            if (offRouteCount >= 2 && !isRerouting && nowWallMs - lastRerouteMillis > 15_000L) {
-                triggerMandatoryRerouteWithChoices(
-                    here = here,
-                    oldRoute = route,
-                    reasonTitle = "Laluan Dikira Semula",
-                    reasonDetail = "Kenderaan tersasar dari laluan asal. Anda boleh kekal pada laluan baharu ini atau pilih alternatif lain.",
-                    avoidPoint = null,
-                )
+        val speedMps = if (fix.hasSpeed()) fix.speed.coerceAtLeast(0f) else 0f
+        val speedKmh = speedMps * 3.6f
+
+        // Peraturan Waze: jangan ganggu dengan re-route terlalu kerap; abaikan jika GPS lemah/hilang atau tersasar sekejap
+        val crossTrackDist = snap?.crossTrackMeters ?: 0.0
+        val offRouteThreshold = if (speedKmh > 65f) 85.0 else 65.0
+        val goodFixForReroute = accuracyMeters <= 38f && !gpsSignalLostNotified && (nowElapsed - lastValidGpsElapsedMs < 5_000L)
+        if (goodFixForReroute && crossTrackDist > offRouteThreshold) {
+            if (offRouteCount == 0) {
+                offRouteFirstElapsedMs = nowElapsed
             }
-        } else {
+            offRouteCount++
+            val sustainedOffRoute = offRouteCount >= 5 && (nowElapsed - offRouteFirstElapsedMs) >= OFF_ROUTE_CONFIRM_MS
+            val movingOrFar = !fix.hasSpeed() || speedMps >= 1.8f || crossTrackDist > 110.0
+            if (sustainedOffRoute && movingOrFar && !isRerouting &&
+                (nowElapsed - lastOffRouteRerouteElapsedMs) >= OFF_ROUTE_COOLDOWN_MS
+            ) {
+                triggerSilentOffRouteReroute(here = rawHere, oldRoute = route)
+            }
+        } else if (crossTrackDist <= offRouteThreshold - 10.0) {
             offRouteCount = 0
+            offRouteFirstElapsedMs = 0L
+        }
+
+        val displayPoint = if (snap != null && crossTrackDist <= 30.0 && accuracyMeters <= 45f) {
+            snap.snappedPoint
+        } else {
+            rawHere
         }
 
         var step = old.stepIndex.coerceIn(0, route.steps.lastIndex)
@@ -469,38 +575,52 @@ class NavigationTrackingService : Service() {
             step++
         }
 
-        val leftMeters = GeoMath.distanceMeters(here, route.steps[step].point).toFloat()
-        val remainingMeters = if (route.geometry.size >= 2) {
-            GeoMath.remainingPolylineMeters(here, route.geometry, nearestGeometry)
-        } else {
-            GeoMath.distanceMeters(here, route.destination)
+        val leftMeters = GeoMath.distanceMeters(displayPoint, route.steps[step].point).toFloat()
+        val remainingMeters = when {
+            snap != null -> snap.remainingMeters
+            route.geometry.size >= 2 -> GeoMath.remainingPolylineMeters(displayPoint, route.geometry, nearestGeometry)
+            else -> GeoMath.distanceMeters(displayPoint, route.destination)
         }
 
         val ratioDuration = if (route.distanceMeters > 1.0) {
             (route.effectiveDurationSeconds * (remainingMeters / route.distanceMeters)).toLong()
         } else 0L
-        val remainingSeconds = if (fix.hasSpeed() && fix.speed > 4.5f && ratioDuration > 0L) {
-            val liveEta = (remainingMeters / fix.speed.toDouble()).toLong()
+        val remainingSeconds = if (fix.hasSpeed() && speedMps > 4.5f && ratioDuration > 0L) {
+            val liveEta = (remainingMeters / speedMps.toDouble()).toLong()
             ((ratioDuration * 0.65) + (liveEta * 0.35)).toLong().coerceAtLeast(15L)
         } else {
             ratioDuration.coerceAtLeast((remainingMeters / 11.5).toLong())
         }
 
-        val bearing = when {
-            fix.hasBearing() && (!fix.hasSpeed() || fix.speed > 1.2f) -> fix.bearing
-            nearestGeometry < route.geometry.lastIndex ->
-                GeoMath.bearingDegrees(route.geometry[nearestGeometry], route.geometry[nearestGeometry + 1]).toFloat()
+        // Haluskan arah (bearing) ala Waze: lekat ke arah jalan apabila berada atas laluan dan pegun apabila berhenti
+        val rawBearing = when {
+            snap != null && crossTrackDist <= 22.0 -> {
+                val segDeg = snap.segmentBearingDegrees
+                if (fix.hasBearing() && speedMps > 3.0f) {
+                    val diff = kotlin.math.abs(GeoMath.shortestSignedAngleDelta(segDeg.toDouble(), fix.bearing.toDouble()))
+                    if (diff < 38.0) {
+                        GeoMath.lerpAngleDegrees(segDeg.toDouble(), fix.bearing.toDouble(), 0.35).toFloat()
+                    } else {
+                        fix.bearing
+                    }
+                } else {
+                    segDeg
+                }
+            }
+            fix.hasBearing() && (!fix.hasSpeed() || speedMps > 2.2f) -> fix.bearing
+            snap != null -> snap.segmentBearingDegrees
             else -> old.bearingDegrees
         }
 
-        val prevBearing = lastBearingDeg ?: bearing
-        var deltaHeading = (bearing - prevBearing) % 360f
-        if (deltaHeading > 180f) deltaHeading -= 360f
-        if (deltaHeading < -180f) deltaHeading += 360f
+        val prevBearing = lastBearingDeg ?: rawBearing
+        val bearing = if (speedMps in 0.01f..1.8f && lastBearingDeg != null && crossTrackDist <= 28.0) {
+            prevBearing
+        } else {
+            GeoMath.lerpAngleDegrees(prevBearing.toDouble(), rawBearing.toDouble(), 0.55).toFloat()
+        }
+        val deltaHeading = GeoMath.shortestSignedAngleDelta(prevBearing.toDouble(), bearing.toDouble()).toFloat()
         lastBearingDeg = bearing
 
-        val speedMps = if (fix.hasSpeed()) fix.speed else 0f
-        val speedKmh = speedMps * 3.6f
         val decelMps2 = lastSpeedMps - speedMps
         val brakingNow = decelMps2 >= 1.35f || (speedKmh in 2f..22f && leftMeters < 65f)
         lastSpeedMps = speedMps
@@ -515,7 +635,6 @@ class NavigationTrackingService : Service() {
             (speedKmh >= 72f && (activeStepRoad.startsWith("E") || activeStepRoad.contains("Lebuhraya", ignoreCase = true)))
 
         var updatedJamAlert = old.highSpeedJamAlert
-        val nowElapsed = SystemClock.elapsedRealtime()
         if (updatedJamAlert != null && nowElapsed >= updatedJamAlert.expiresAtElapsedMs) {
             updatedJamAlert = null
         }
@@ -546,7 +665,7 @@ class NavigationTrackingService : Service() {
         GuidanceState.publish(
             GuidanceState.snapshot.copy(
                 stepIndex = step,
-                currentLocation = here,
+                currentLocation = displayPoint,
                 distanceToNextMeters = leftMeters,
                 bearingDegrees = bearing,
                 carRollDegrees = dynamicRoll,
@@ -557,6 +676,7 @@ class NavigationTrackingService : Service() {
                 traveledFraction = traveledFrac,
                 liveTrafficGrade = route.trafficGrade,
                 highSpeedJamAlert = updatedJamAlert,
+                gpsSignalLost = gpsSignalLostNotified,
             )
         )
 
@@ -567,7 +687,7 @@ class NavigationTrackingService : Service() {
             lastTrafficRecheckMillis = nowWallMs
             serviceScope.launch {
                 val upgraded = withContext(Dispatchers.IO) {
-                    GoogleLiveTrafficRepository.recheckActiveRouteTraffic(here, route)
+                    GoogleLiveTrafficRepository.recheckActiveRouteTraffic(rawHere, route)
                 }
                 if (upgraded != null && GuidanceState.snapshot.active && GuidanceState.snapshot.route === route) {
                     cachedRouteRef = upgraded
@@ -577,7 +697,9 @@ class NavigationTrackingService : Service() {
             }
         }
 
-        updateForegroundNotification("${leftMeters.toInt()} m - ${route.steps[step].instruction}")
+        if (!gpsSignalLostNotified) {
+            updateForegroundNotification("${leftMeters.toInt()} m - ${route.steps[step].instruction}")
+        }
 
         if (!doaInProgress && !pendingDoaRecitation && lastSpokenStep != step && leftMeters < 750f) {
             val roundedDist = ((leftMeters.toInt() / 10) * 10).coerceAtLeast(10)
@@ -585,7 +707,7 @@ class NavigationTrackingService : Service() {
             lastSpokenStep = step
         }
 
-        if (GeoMath.distanceMeters(here, route.destination) < 42.0 &&
+        if (GeoMath.distanceMeters(rawHere, route.destination) < 42.0 &&
             GuidanceState.snapshot.arrivalConfirmationPrompt == null &&
             nowElapsed >= arrivalPromptSnoozedUntilElapsedMs
         ) {
@@ -645,6 +767,67 @@ class NavigationTrackingService : Service() {
                 )
                 break
             }
+        }
+    }
+
+    /**
+     * Pengiraan semula laluan secara senyap & lancar ala Waze (tanpa mengganggu pemandu dengan dialog besar),
+     * dihadkan dengan sela masa minimum 45 saat dan hanya apabila GPS tepat.
+     */
+    private fun triggerSilentOffRouteReroute(
+        here: RoutePoint,
+        oldRoute: RoutePlan,
+    ) {
+        isRerouting = true
+        val nowEl = SystemClock.elapsedRealtime()
+        lastOffRouteRerouteElapsedMs = nowEl
+        lastRerouteMillis = System.currentTimeMillis()
+        val keepStop = if (oldRoute.isPrayerStopRoute && !pitstopVisited) oldRoute.prayerStopPoint else null
+        serviceScope.launch {
+            runCatching {
+                val fetched = CarOsrmRouter.fetchRoute(
+                    origin = here,
+                    destination = NavigationDestination(
+                        name = oldRoute.destinationName,
+                        latitude = oldRoute.destination.latitude,
+                        longitude = oldRoute.destination.longitude,
+                    ),
+                    preservePitstopPoint = keepStop,
+                    preservePitstopName = oldRoute.prayerStopMosqueName,
+                    preserveBadge = oldRoute.routeBadge,
+                    preserveNote = oldRoute.prayerStopDetail,
+                )
+                if (GuidanceState.snapshot.liveTrafficOverlayOn) {
+                    withContext(Dispatchers.IO) {
+                        GoogleLiveTrafficRepository.enrichRoutesWithLiveTraffic(
+                            origin = here,
+                            destination = fetched.destination,
+                            plans = listOf(fetched),
+                        ).firstOrNull() ?: fetched
+                    }
+                } else {
+                    fetched
+                }
+            }.onSuccess { newPlan ->
+                if (GuidanceState.snapshot.active) {
+                    GuidanceState.start(
+                        plan = newPlan,
+                        origin = here,
+                        showDoaBanner = GuidanceState.snapshot.doaBannerActive,
+                        keepRerouteNotice = null,
+                    )
+                    GuidanceState.setSilentRerouteBanner("Laluan dikira semula")
+                    serviceScope.launch {
+                        delay(4_000L)
+                        if (GuidanceState.snapshot.silentRerouteBanner == "Laluan dikira semula") {
+                            GuidanceState.setSilentRerouteBanner(null)
+                        }
+                    }
+                }
+            }
+            isRerouting = false
+            offRouteCount = 0
+            offRouteFirstElapsedMs = 0L
         }
     }
 
@@ -789,6 +972,9 @@ class NavigationTrackingService : Service() {
         private const val DOA_UTTERANCE_ID = "nav-doa-kenderaan"
         private const val HIGHWAY_CRUISING_THRESHOLD_KMH = 80f
         private const val JAM_ALERT_COOLDOWN_MS = 90_000L
+        private const val GPS_LOST_GRACE_MS = 15_000L
+        private const val OFF_ROUTE_CONFIRM_MS = 6_000L
+        private const val OFF_ROUTE_COOLDOWN_MS = 45_000L
         const val ACTION_STOP_NAVIGATION = "my.muslimmaps.navigation.STOP"
         const val ACTION_HOLD_FOR_CAR = "my.muslimmaps.navigation.HOLD_FOR_CAR"
         const val ACTION_RELEASE_CAR = "my.muslimmaps.navigation.RELEASE_CAR"

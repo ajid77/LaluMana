@@ -76,8 +76,10 @@ fun OpenMapPanel(
     navigationActive: Boolean,
     navigationLocation: RoutePoint?,
     navigationBearing: Float = 0f,
+    navigationSpeedKmh: Float = 0f,
     carRollDegrees: Float = 0f,
     carBraking: Boolean = false,
+    gpsSignalLost: Boolean = false,
     liveTrafficEnabled: Boolean = true,
     traveledFraction: Float = 0f,
     onSelectRouteOnMap: ((Int) -> Unit)? = null,
@@ -94,31 +96,30 @@ fun OpenMapPanel(
     val latestNavBearing by rememberUpdatedState(navigationBearing)
     val latestCarRoll by rememberUpdatedState(carRollDegrees)
     val latestCarBraking by rememberUpdatedState(carBraking)
+    val latestGpsLost by rememberUpdatedState(gpsSignalLost)
     val latestSelectRoute by rememberUpdatedState(onSelectRouteOnMap)
     var map by remember { mutableStateOf<MapLibreMap?>(null) }
     var centeredInitialGps by remember { mutableStateOf(false) }
     var wasNavigating by remember { mutableStateOf(false) }
     var navTransitionEndMs by remember { mutableLongStateOf(0L) }
     var lastCarMeshKey by remember { mutableIntStateOf(Int.MIN_VALUE) }
+    val motionEngine = remember { SmoothCarMotionEngine() }
 
     fun refresh3DCarSpriteIfNeeded(ready: MapLibreMap, carHeadingDeg: Float, rollDeg: Float, braking: Boolean) {
         val style = ready.style ?: return
         val camBearing = ready.cameraPosition.bearing.toFloat()
         val camTilt = ready.cameraPosition.tilt.toFloat()
         val relativeHeading = ((carHeadingDeg - camBearing) % 360f + 360f) % 360f
-        val key = YellowCar3DPuck.quantizeAngleKey(relativeHeading, camTilt, rollDeg, braking)
+        val (key, bmp) = YellowCar3DPuck.getOrRenderCachedBitmap(
+            sizePx = 152,
+            relativeHeadingDeg = relativeHeading,
+            tiltDeg = camTilt,
+            rollDeg = rollDeg,
+            braking = braking,
+        )
         if (key != lastCarMeshKey) {
             lastCarMeshKey = key
-            style.addImage(
-                YELLOW_CAR_IMAGE,
-                YellowCar3DPuck.renderBitmap(
-                    sizePx = 152,
-                    relativeHeadingDeg = relativeHeading,
-                    tiltDeg = camTilt,
-                    rollDeg = rollDeg,
-                    braking = braking,
-                ),
-            )
+            style.addImage(YELLOW_CAR_IMAGE, bmp)
         }
     }
 
@@ -300,10 +301,12 @@ fun OpenMapPanel(
 
                 ready.addOnCameraMoveListener {
                     if (latestNavActive) {
+                        val hdg = if (motionEngine.hasPosition) motionEngine.displayBearing.toFloat() else latestNavBearing
+                        val roll = if (motionEngine.hasPosition) motionEngine.displayRoll else latestCarRoll
                         refresh3DCarSpriteIfNeeded(
                             ready = ready,
-                            carHeadingDeg = latestNavBearing,
-                            rollDeg = latestCarRoll,
+                            carHeadingDeg = hdg,
+                            rollDeg = roll,
                             braking = latestCarBraking,
                         )
                     }
@@ -361,22 +364,17 @@ fun OpenMapPanel(
         )
     }
 
+    // 1. Kemas kini sasaran kedudukan & kamera (terasing daripada pin/trafik supaya animasi tidak terganggu)
     LaunchedEffect(
         map,
         currentLocation?.latitude,
         currentLocation?.longitude,
-        selectedDestinationPin,
         navigationActive,
         navigationLocation,
         navigationBearing,
+        navigationSpeedKmh,
         carRollDegrees,
         carBraking,
-        trafficPins,
-        mosquePins,
-        routeAlternatives,
-        selectedRouteIndex,
-        liveTrafficEnabled,
-        traveledFraction,
     ) {
         val ready = map ?: return@LaunchedEffect
         val style = ready.style ?: return@LaunchedEffect
@@ -396,26 +394,32 @@ fun OpenMapPanel(
         style.getLayerAs<SymbolLayer>("nav-yellow-car-layer")?.setProperties(
             visibility(if (navigationActive) Property.VISIBLE else Property.NONE),
         )
-        if (navigationActive) {
-            refresh3DCarSpriteIfNeeded(
-                ready = ready,
-                carHeadingDeg = resolvedBearing.toFloat(),
-                rollDeg = carRollDegrees,
-                braking = carBraking,
-            )
-        }
 
         loc?.let {
-            style.getSourceAs<GeoJsonSource>("current-position")?.setGeoJson(
-                Feature.fromGeometry(Point.fromLngLat(it.longitude, it.latitude)),
-            )
-
             val viewHeight = mapView.height.takeIf { h -> h > 0 } ?: 1600
             val wazeForwardBiasPx = (viewHeight * 0.34).coerceIn(160.0, 520.0)
+            val speedMps = (navigationSpeedKmh / 3.6f).coerceAtLeast(
+                if (currentLocation?.hasSpeed() == true) currentLocation.speed else 0f
+            )
 
             if (navigationActive && !wasNavigating) {
                 wasNavigating = true
                 navTransitionEndMs = System.currentTimeMillis() + 1750L
+                motionEngine.updateTarget(
+                    lat = it.latitude,
+                    lon = it.longitude,
+                    bearingDeg = resolvedBearing,
+                    tiltDeg = 58.0,
+                    zoom = 17.6,
+                    rollDeg = carRollDegrees,
+                    speedMps = speedMps,
+                    snapImmediately = true,
+                )
+                style.getSourceAs<GeoJsonSource>("current-position")?.setGeoJson(
+                    Feature.fromGeometry(Point.fromLngLat(it.longitude, it.latitude)),
+                )
+                refresh3DCarSpriteIfNeeded(ready, resolvedBearing.toFloat(), carRollDegrees, carBraking)
+
                 val start2d = CameraPosition.Builder()
                     .target(LatLng(it.latitude, it.longitude))
                     .zoom(ready.cameraPosition.zoom.coerceIn(13.5, 16.0))
@@ -434,19 +438,23 @@ fun OpenMapPanel(
                     .build()
                 ready.animateCamera(CameraUpdateFactory.newCameraPosition(waze3d), 1700)
             } else if (navigationActive) {
-                if (System.currentTimeMillis() >= navTransitionEndMs) {
-                    val follow3d = CameraPosition.Builder()
-                        .target(LatLng(it.latitude, it.longitude))
-                        .zoom(17.6)
-                        .bearing(resolvedBearing)
-                        .tilt(58.0)
-                        .padding(0.0, wazeForwardBiasPx, 0.0, 0.0)
-                        .build()
-                    ready.animateCamera(CameraUpdateFactory.newCameraPosition(follow3d), 800)
-                }
+                motionEngine.updateTarget(
+                    lat = it.latitude,
+                    lon = it.longitude,
+                    bearingDeg = resolvedBearing,
+                    tiltDeg = 58.0,
+                    zoom = 17.6,
+                    rollDeg = carRollDegrees,
+                    speedMps = speedMps,
+                    snapImmediately = false,
+                )
             } else if (!navigationActive && wasNavigating) {
                 wasNavigating = false
                 navTransitionEndMs = 0L
+                motionEngine.reset()
+                style.getSourceAs<GeoJsonSource>("current-position")?.setGeoJson(
+                    Feature.fromGeometry(Point.fromLngLat(it.longitude, it.latitude)),
+                )
                 val backTo2d = CameraPosition.Builder()
                     .target(LatLng(it.latitude, it.longitude))
                     .zoom(15.2)
@@ -455,11 +463,67 @@ fun OpenMapPanel(
                     .padding(0.0, 0.0, 0.0, 0.0)
                     .build()
                 ready.animateCamera(CameraUpdateFactory.newCameraPosition(backTo2d), 1100)
-            } else if (!centeredInitialGps && selectedDestinationPin == null) {
-                centeredInitialGps = true
-                ready.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(it.latitude, it.longitude), 15.0))
+            } else {
+                style.getSourceAs<GeoJsonSource>("current-position")?.setGeoJson(
+                    Feature.fromGeometry(Point.fromLngLat(it.longitude, it.latitude)),
+                )
+                if (!centeredInitialGps && selectedDestinationPin == null) {
+                    centeredInitialGps = true
+                    ready.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(it.latitude, it.longitude), 15.0))
+                }
             }
         }
+    }
+
+    // 2. Gelung animasi VSync 60fps ala Waze (menggerakkan kereta kuning 3D + kamera serentak)
+    LaunchedEffect(map, navigationActive) {
+        val ready = map ?: return@LaunchedEffect
+        if (!navigationActive) return@LaunchedEffect
+        while (true) {
+            withFrameNanos { frameNanos ->
+                val style = ready.style ?: return@withFrameNanos
+                if (System.currentTimeMillis() < navTransitionEndMs) return@withFrameNanos
+                if (!motionEngine.step(frameNanos, allowDeadReckoning = !latestGpsLost)) return@withFrameNanos
+
+                val viewHeight = mapView.height.takeIf { h -> h > 0 } ?: 1600
+                val wazeForwardBiasPx = (viewHeight * 0.34).coerceIn(160.0, 520.0)
+
+                style.getSourceAs<GeoJsonSource>("current-position")?.setGeoJson(
+                    Feature.fromGeometry(Point.fromLngLat(motionEngine.displayLon, motionEngine.displayLat)),
+                )
+                val follow3d = CameraPosition.Builder()
+                    .target(LatLng(motionEngine.displayLat, motionEngine.displayLon))
+                    .zoom(motionEngine.displayZoom)
+                    .bearing(motionEngine.displayBearing)
+                    .tilt(motionEngine.displayTilt)
+                    .padding(0.0, wazeForwardBiasPx, 0.0, 0.0)
+                    .build()
+                ready.moveCamera(CameraUpdateFactory.newCameraPosition(follow3d))
+
+                refresh3DCarSpriteIfNeeded(
+                    ready = ready,
+                    carHeadingDeg = motionEngine.displayBearing.toFloat(),
+                    rollDeg = motionEngine.displayRoll,
+                    braking = latestCarBraking,
+                )
+            }
+        }
+    }
+
+    // 3. Kemas kini pin, laluan alternatif, & jalur kesesakan trafik secara berasingan
+    LaunchedEffect(
+        map,
+        selectedDestinationPin,
+        navigationActive,
+        trafficPins,
+        mosquePins,
+        routeAlternatives,
+        selectedRouteIndex,
+        liveTrafficEnabled,
+        traveledFraction,
+    ) {
+        val ready = map ?: return@LaunchedEffect
+        val style = ready.style ?: return@LaunchedEffect
 
         val pinFeature = selectedDestinationPin?.let { pin ->
             Feature.fromGeometry(Point.fromLngLat(pin.longitude, pin.latitude))
@@ -550,7 +614,7 @@ fun OpenMapPanel(
     }
 }
 
-private fun createDestinationPinBitmap(): Bitmap {
+internal fun createDestinationPinBitmap(): Bitmap {
     val w = 96
     val h = 124
     val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
@@ -590,7 +654,7 @@ private fun createDestinationPinBitmap(): Bitmap {
     return bmp
 }
 
-private fun createPrayerStopPinBitmap(): Bitmap {
+internal fun createPrayerStopPinBitmap(): Bitmap {
     val w = 92
     val h = 118
     val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)

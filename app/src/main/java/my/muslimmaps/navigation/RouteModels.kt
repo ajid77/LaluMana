@@ -163,6 +163,8 @@ data class GuidanceSnapshot(
     val musafirModeId: String = "JAMAK_TAKDIM",
     val mandatoryRerouteNotice: MandatoryRerouteNotice? = null,
     val highSpeedJamAlert: HighSpeedJamAlert? = null,
+    val gpsSignalLost: Boolean = false,
+    val silentRerouteBanner: String? = null,
     val arrivalConfirmationPrompt: ArrivalConfirmationPrompt? = null,
     val completedTripSynopsis: TripSynopsisReport? = null,
 )
@@ -311,6 +313,18 @@ object GuidanceState {
 
     fun triggerHighSpeedJamAlert(alert: HighSpeedJamAlert?) {
         publish(snapshot.copy(highSpeedJamAlert = alert))
+    }
+
+    fun setGpsSignalLost(lost: Boolean) {
+        if (snapshot.gpsSignalLost != lost) {
+            publish(snapshot.copy(gpsSignalLost = lost))
+        }
+    }
+
+    fun setSilentRerouteBanner(text: String?) {
+        if (snapshot.silentRerouteBanner != text) {
+            publish(snapshot.copy(silentRerouteBanner = text))
+        }
     }
 
     fun setLiveTrafficOverlay(enabled: Boolean) {

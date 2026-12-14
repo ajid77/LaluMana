@@ -879,10 +879,11 @@ private fun LaluManaHome(
                     result.lastLocation?.let { location = it }
                 }
             }
-            val interval = if (navigating) 2000L else 5000L
-            val minimumDistance = if (navigating) 5f else 20f
+            val interval = if (navigating) 1000L else 3000L
+            val minInterval = if (navigating) 500L else 1500L
+            val minimumDistance = if (navigating) 0f else 5f
             val req = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, interval)
-                .setMinUpdateIntervalMillis(interval)
+                .setMinUpdateIntervalMillis(minInterval)
                 .setMinUpdateDistanceMeters(minimumDistance)
                 .build()
             runCatching { client.requestLocationUpdates(req, callback, Looper.getMainLooper()) }
@@ -1430,8 +1431,10 @@ private fun LaluManaHome(
             navigationActive = navigating,
             navigationLocation = guidanceSnapshot.currentLocation,
             navigationBearing = guidanceSnapshot.bearingDegrees,
+            navigationSpeedKmh = guidanceSnapshot.currentSpeedKmh,
             carRollDegrees = guidanceSnapshot.carRollDegrees,
             carBraking = guidanceSnapshot.isBraking,
+            gpsSignalLost = guidanceSnapshot.gpsSignalLost,
             liveTrafficEnabled = guidanceSnapshot.liveTrafficOverlayOn,
             traveledFraction = guidanceSnapshot.traveledFraction,
             onSelectRouteOnMap = { tappedIdx ->
@@ -2015,6 +2018,41 @@ private fun LaluManaHome(
                         overlay = livePrayerOverlay,
                         now = now,
                     )
+                }
+
+                // Amaran kehilangan isyarat GPS selepas tempoh menunggu 15 saat
+                if (guidanceSnapshot.gpsSignalLost) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color(0xFFB45309).copy(alpha = 0.94f),
+                        border = BorderStroke(1.2.dp, Color(0xFFFDE68A)),
+                        shadowElevation = 6.dp,
+                    ) {
+                        Text(
+                            text = "Signal GPS tidak dapat dikesan",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        )
+                    }
+                } else {
+                    guidanceSnapshot.silentRerouteBanner?.let { rerouteBanner ->
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color(0xFF065F46).copy(alpha = 0.92f),
+                            border = BorderStroke(1.dp, Color(0xFF6EE7B7)),
+                            shadowElevation = 5.dp,
+                        ) {
+                            Text(
+                                text = rerouteBanner,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
                 }
             }
 
