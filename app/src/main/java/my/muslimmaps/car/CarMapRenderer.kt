@@ -452,13 +452,8 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
 
     private fun stepAnimationFrame(frameNanos: Long) {
         val map = carMap ?: return
-        if (state.mapTheme.id != appliedThemeId) {
-            appliedThemeId = state.mapTheme.id
-            loadCarMapStyle(map, state.mapTheme.styleUrl)
-            return
-        }
-        val style = map.style ?: return
         val state = GuidanceState.snapshot
+        val style = map.style ?: return
         if (!state.active) return
         if (System.currentTimeMillis() < navTransitionEndMs) return
         if (!motionEngine.step(frameNanos, allowDeadReckoning = !state.gpsSignalLost)) return
@@ -665,6 +660,11 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
         hudOverlay?.render(state, pos, latestPrayerOverlay)
 
         val map = carMap ?: return
+        if (state.mapTheme.id != appliedThemeId) {
+            appliedThemeId = state.mapTheme.id
+            loadCarMapStyle(map, state.mapTheme.styleUrl)
+            return
+        }
         val style = map.style ?: return
 
         style.getLayer(CAR_TRAFFIC_LAYER)?.setProperties(
