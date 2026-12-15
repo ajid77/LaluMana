@@ -227,7 +227,7 @@ fun SystematicMiniMenuDrawer(
                                 softWrap = true,
                             )
                             Text(
-                                text = "v1.2.0 | Navigasi Komuniti & Musafir",
+                                text = "v1.3.0 | Navigasi Komuniti & Musafir",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color(0xFFA7F3D0),
                                 softWrap = true,
@@ -851,7 +851,7 @@ fun SystematicMiniMenuDrawer(
                                     softWrap = true,
                                 )
                                 Text(
-                                    text = "Versi: LaluMana? v1.2.0 | Lesen GNU GPLv3",
+                                    text = "Versi: LaluMana? v1.3.0 | Lesen GNU GPLv3",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = Color(0xFF047857),
                                     fontWeight = FontWeight.SemiBold,

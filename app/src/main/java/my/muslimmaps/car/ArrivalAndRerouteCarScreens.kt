@@ -5,7 +5,6 @@ import androidx.car.app.CarContext
 import androidx.car.app.Screen
 import androidx.car.app.model.Action
 import androidx.car.app.model.ActionStrip
-import androidx.car.app.model.CarColor
 import androidx.car.app.model.ItemList
 import androidx.car.app.model.ListTemplate
 import androidx.car.app.model.MessageTemplate
@@ -17,29 +16,33 @@ import my.muslimmaps.navigation.NavigationTrackingService
 import my.muslimmaps.navigation.TripSynopsisReport
 import java.util.Locale
 
-/**
- * Pengesahan ketibaan di Android Auto ("Anda telah sampai?") sepadan dengan dialog di telefon.
- */
 internal class ArrivalCarScreen(
     carContext: CarContext,
     private val destinationName: String,
     private val onFinished: () -> Unit,
 ) : Screen(carContext) {
 
-    override fun onGetTemplate(): Template {
+    override fun onGetTemplate(): Template = SafeCarTemplates.safeScreenTemplate(
+        screen = this,
+        fallbackTitle = "Anda telah sampai?",
+    ) {
         val yesAction = Action.Builder()
             .setTitle("Ya")
-            .setBackgroundColor(CarColor.GREEN)
             .setOnClickListener {
                 GuidanceState.confirmArrivalAndShowSynopsis()
-                runCatching { carContext.startService(Intent(carContext, NavigationTrackingService::class.java).setAction(NavigationTrackingService.ACTION_STOP_NAVIGATION)) }
+                runCatching {
+                    carContext.startService(
+                        Intent(carContext, NavigationTrackingService::class.java)
+                            .setAction(NavigationTrackingService.ACTION_STOP_NAVIGATION)
+                    )
+                }
                 val synopsis = GuidanceState.snapshot.completedTripSynopsis
                 if (synopsis != null) {
-                    screenManager.pop()
-                    screenManager.push(TripSynopsisCarScreen(carContext, synopsis, onFinished))
+                    runCatching { screenManager.pop() }
+                    runCatching { screenManager.push(TripSynopsisCarScreen(carContext, synopsis, onFinished)) }
                 } else {
                     onFinished()
-                    screenManager.pop()
+                    runCatching { screenManager.pop() }
                 }
             }
             .build()
@@ -47,17 +50,20 @@ internal class ArrivalCarScreen(
         val notYetAction = Action.Builder()
             .setTitle("Belum")
             .setOnClickListener {
-                carContext.startService(
-                    Intent(carContext, NavigationTrackingService::class.java)
-                        .setAction(NavigationTrackingService.ACTION_SNOOZE_ARRIVAL)
-                )
+                runCatching {
+                    carContext.startService(
+                        Intent(carContext, NavigationTrackingService::class.java)
+                            .setAction(NavigationTrackingService.ACTION_SNOOZE_ARRIVAL)
+                    )
+                }
                 onFinished()
-                screenManager.pop()
+                runCatching { screenManager.pop() }
             }
             .build()
 
-        return MessageTemplate.Builder("Destinasi: $destinationName. Tekan 'Ya' untuk menamatkan pemanduan dan melihat Sinopsis Perjalanan penuh anda.")
+        MessageTemplate.Builder("Destinasi: $destinationName. Tekan 'Ya' untuk menamatkan pemanduan dan melihat Sinopsis Perjalanan penuh anda.")
             .setTitle("Anda telah sampai?")
+            .setHeaderAction(Action.BACK)
             .setIcon(CarIconFactory.mosqueIcon)
             .addAction(yesAction)
             .addAction(notYetAction)
@@ -65,20 +71,21 @@ internal class ArrivalCarScreen(
     }
 }
 
-/**
- * Paparan Sinopsis Perjalanan penuh di Android Auto selepas pemandu mengesahkan ketibaan.
- */
 internal class TripSynopsisCarScreen(
     carContext: CarContext,
     private val synopsis: TripSynopsisReport,
     private val onClosed: () -> Unit,
 ) : Screen(carContext) {
 
-    override fun onGetTemplate(): Template {
-        val distText = if (synopsis.totalDistanceMeters >= 1000.0) {
-            String.format(Locale.US, "%.1f km", synopsis.totalDistanceMeters / 1000.0)
+    override fun onGetTemplate(): Template = SafeCarTemplates.safeScreenTemplate(
+        screen = this,
+        fallbackTitle = "Sinopsis Perjalanan",
+    ) {
+        val safeTotalDist = synopsis.totalDistanceMeters.takeIf { !it.isNaN() && !it.isInfinite() && it >= 0.0 } ?: 0.0
+        val distText = if (safeTotalDist >= 1000.0) {
+            String.format(Locale.US, "%.1f km", safeTotalDist / 1000.0)
         } else {
-            "${synopsis.totalDistanceMeters.toInt()} m"
+            "${safeTotalDist.toInt()} m"
         }
         val movingHms = formatHms(synopsis.movingDurationSeconds)
         val incidentSummary = if (synopsis.incidentCountsByTitle.isEmpty()) {
@@ -87,14 +94,17 @@ internal class TripSynopsisCarScreen(
             synopsis.incidentCountsByTitle.entries.joinToString(", ") { "${it.key}: ${it.value}" }
         }
 
+        val safeAvg = synopsis.averageSpeedKmh.takeIf { !it.isNaN() && !it.isInfinite() } ?: 0.0
+        val safeMax = synopsis.maxSpeedKmh.takeIf { !it.isNaN() && !it.isInfinite() } ?: 0.0
+
         val rows = listOf(
             Row.Builder()
                 .setTitle("Jumlah Jarak: $distText")
                 .addText("Tempoh Bergerak: $movingHms")
                 .build(),
             Row.Builder()
-                .setTitle(String.format(Locale.US, "Kelajuan Purata: %.1f km/j", synopsis.averageSpeedKmh))
-                .addText(String.format(Locale.US, "Kelajuan Maksima: %.1f km/j", synopsis.maxSpeedKmh))
+                .setTitle(String.format(Locale.US, "Kelajuan Purata: %.1f km/j", safeAvg))
+                .addText(String.format(Locale.US, "Kelajuan Maksima: %.1f km/j", safeMax))
                 .build(),
             Row.Builder()
                 .setTitle("Berhenti 0 km/j (> 1m): ${synopsis.zeroSpeedStopsOverOneMinCount}x | Had Laju: ${synopsis.speedLimitExceedCount}x")
@@ -115,15 +125,14 @@ internal class TripSynopsisCarScreen(
 
         val doneAction = Action.Builder()
             .setTitle("Selesai")
-            .setBackgroundColor(CarColor.GREEN)
             .setOnClickListener {
                 GuidanceState.dismissTripSynopsis()
                 onClosed()
-                screenManager.pop()
+                runCatching { screenManager.pop() }
             }
             .build()
 
-        return ListTemplate.Builder()
+        ListTemplate.Builder()
             .setTitle("Sinopsis Perjalanan")
             .setHeaderAction(Action.BACK)
             .setActionStrip(ActionStrip.Builder().addAction(doneAction).build())
@@ -140,16 +149,16 @@ internal class TripSynopsisCarScreen(
     }
 }
 
-/**
- * Skrin Pilihan Laluan Alternatif apabila berlaku Lencongan Wajib (Jalan Tutup / Tanah Runtuh / Banjir).
- */
 internal class RerouteChoiceCarScreen(
     carContext: CarContext,
     private val notice: MandatoryRerouteNotice,
     private val onDismissed: () -> Unit,
 ) : Screen(carContext) {
 
-    override fun onGetTemplate(): Template {
+    override fun onGetTemplate(): Template = SafeCarTemplates.safeScreenTemplate(
+        screen = this,
+        fallbackTitle = notice.reasonTitle,
+    ) {
         val fastestSec = notice.alternativeRoutes.minOfOrNull { it.effectiveDurationSeconds } ?: 0.0
         val listBuilder = ItemList.Builder()
 
@@ -158,10 +167,11 @@ internal class RerouteChoiceCarScreen(
             val deltaMin = ((alt.effectiveDurationSeconds - fastestSec) / 60.0).toInt()
             val deltaText = if (deltaMin <= 0) "Terpantas" else "+$deltaMin min"
             val mins = (alt.effectiveDurationSeconds / 60.0).toInt().coerceAtLeast(1)
-            val km = if (alt.distanceMeters >= 1000.0) {
-                String.format(Locale.US, "%.1f km", alt.distanceMeters / 1000.0)
+            val safeMeters = alt.distanceMeters.takeIf { !it.isNaN() && !it.isInfinite() && it >= 0.0 } ?: 0.0
+            val km = if (safeMeters >= 1000.0) {
+                String.format(Locale.US, "%.1f km", safeMeters / 1000.0)
             } else {
-                "${alt.distanceMeters.toInt()} m"
+                "${safeMeters.toInt()} m"
             }
             val road = alt.summaryRoad.takeIf { it.isNotBlank() }?.let { " | $it" }.orEmpty()
             val status = if (isApplied) " [AKTIF]" else ""
@@ -173,7 +183,7 @@ internal class RerouteChoiceCarScreen(
                     .setOnClickListener {
                         GuidanceState.selectRerouteAlternative(alt)
                         onDismissed()
-                        screenManager.pop()
+                        runCatching { screenManager.pop() }
                     }
                     .build()
             )
@@ -184,11 +194,11 @@ internal class RerouteChoiceCarScreen(
             .setOnClickListener {
                 GuidanceState.dismissRerouteNotice()
                 onDismissed()
-                screenManager.pop()
+                runCatching { screenManager.pop() }
             }
             .build()
 
-        return ListTemplate.Builder()
+        ListTemplate.Builder()
             .setTitle(notice.reasonTitle)
             .setHeaderAction(Action.BACK)
             .setActionStrip(ActionStrip.Builder().addAction(keepAction).build())

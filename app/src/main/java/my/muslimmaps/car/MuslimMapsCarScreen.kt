@@ -122,33 +122,35 @@ internal class MuslimMapsCarScreen(carContext: CarContext) : Screen(carContext) 
                 mapRenderer.startPassiveLocationIfPermitted()
                 mapRenderer.clearMosquePins()
                 mapRenderer.refreshHazardPins()
-                navManager.setNavigationManagerCallback(object : NavigationManagerCallback {
-                    override fun onStopNavigation() {
-                        if (SystemClock.elapsedRealtime() - GuidanceState.lastNavigationStartElapsedMs < 2_200L) {
-                            return
+                runCatching {
+                    navManager.setNavigationManagerCallback(object : NavigationManagerCallback {
+                        override fun onStopNavigation() {
+                            if (SystemClock.elapsedRealtime() - GuidanceState.lastNavigationStartElapsedMs < 2_200L) {
+                                return
+                            }
+                            stopNavigation()
                         }
-                        stopNavigation()
-                    }
 
-                    override fun onAutoDriveEnabled() {
-                        CarToast.makeText(carContext, "Auto-drive aktif", CarToast.LENGTH_SHORT).show()
-                    }
-                })
+                        override fun onAutoDriveEnabled() {
+                            runCatching { CarToast.makeText(carContext, "Auto-drive aktif", CarToast.LENGTH_SHORT).show() }
+                        }
+                    })
+                }
                 GuidanceState.observe(observer)
             }
 
             override fun onStop(owner: LifecycleOwner) {
                 GuidanceState.remove(observer)
                 if (navReported && !GuidanceState.snapshot.active) {
-                    navManager.navigationEnded()
+                    runCatching { navManager.navigationEnded() }
                     navReported = false
                 }
-                navManager.clearNavigationManagerCallback()
+                runCatching { navManager.clearNavigationManagerCallback() }
             }
 
             override fun onDestroy(owner: LifecycleOwner) {
                 if (navReported) {
-                    navManager.navigationEnded()
+                    runCatching { navManager.navigationEnded() }
                     navReported = false
                 }
                 mapRenderer.detachAndDestroy()
@@ -158,7 +160,9 @@ internal class MuslimMapsCarScreen(carContext: CarContext) : Screen(carContext) 
 
     fun resolveCurrentCarOrigin(): RoutePoint? = mapRenderer.resolveLiveOrFallbackLocation()
 
-    override fun onGetTemplate(): NavigationTemplate {
+    override fun onGetTemplate(): NavigationTemplate = SafeCarTemplates.safeNavigationTemplate(
+        onRetryOrOpenSearch = { screenManager.push(SearchDestinationCarScreen(carContext, mapRenderer)) },
+    ) {
         val actionStripBuilder = ActionStrip.Builder()
         if (!snapshot.active) {
             actionStripBuilder.addAction(
@@ -214,8 +218,8 @@ internal class MuslimMapsCarScreen(carContext: CarContext) : Screen(carContext) 
             actionStripBuilder.addAction(buildVoiceToggleAction())
             actionStripBuilder.addAction(
                 Action.Builder()
+                    .setIcon(CarIconFactory.stopNavIcon)
                     .setTitle("Tamat")
-                    .setBackgroundColor(CarColor.RED)
                     .setOnClickListener { stopNavigation() }
                     .build()
             )
@@ -359,7 +363,7 @@ internal class MuslimMapsCarScreen(carContext: CarContext) : Screen(carContext) 
                 }
             }
         }
-        return builder.build()
+        builder.build()
     }
 
     private fun buildVoiceToggleAction(): Action {
@@ -391,17 +395,7 @@ internal class MuslimMapsCarScreen(carContext: CarContext) : Screen(carContext) 
         }
     }
 
-    private fun formatCarDistance(meters: Double): Distance {
-        val safe = meters.coerceAtLeast(0.0)
-        return when {
-            safe >= 10_000.0 -> Distance.create(safe / 1000.0, Distance.UNIT_KILOMETERS)
-            safe >= 1_000.0 -> Distance.create(safe / 1000.0, Distance.UNIT_KILOMETERS_P1)
-            else -> {
-                val rounded = ((safe / 10.0).toInt() * 10).coerceAtLeast(10).toDouble()
-                Distance.create(rounded, Distance.UNIT_METERS)
-            }
-        }
-    }
+    private fun formatCarDistance(meters: Double): Distance = SafeCarTemplates.safeCarDistance(meters)
 
     private fun carManeuver(modifier: String): Int = when (modifier.lowercase().trim()) {
         "slight left" -> Maneuver.TYPE_TURN_SLIGHT_LEFT

@@ -177,12 +177,7 @@ class NavigationTrackingService : Service() {
             ACTION_HOLD_FOR_CAR -> {
                 carSessionHolding = true
                 val noteText = if (GuidanceState.snapshot.active) "Following your route" else "Android Auto disambungkan"
-                val carNote = notification(noteText)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    startForeground(NOTIFICATION_ID, carNote, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
-                } else {
-                    startForeground(NOTIFICATION_ID, carNote)
-                }
+                safePromoteToForeground(notification(noteText))
                 return START_STICKY
             }
             ACTION_RELEASE_CAR -> {
@@ -250,11 +245,8 @@ class NavigationTrackingService : Service() {
             }
         }
 
-        val initialNote = notification("Following your route")
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIFICATION_ID, initialNote, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
-        } else {
-            startForeground(NOTIFICATION_ID, initialNote)
+        if (!safePromoteToForeground(notification("Following your route"))) {
+            return START_NOT_STICKY
         }
 
         val isFreshNavigationStart = intent?.hasExtra(EXTRA_PLAY_DOA) == true
@@ -1013,9 +1005,23 @@ class NavigationTrackingService : Service() {
         }
     }
 
+    private fun safePromoteToForeground(note: Notification): Boolean = runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(NOTIFICATION_ID, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
+        } else {
+            startForeground(NOTIFICATION_ID, note)
+        }
+        true
+    }.getOrElse {
+        runCatching { stopSelf() }
+        false
+    }
+
     private fun updateForegroundNotification(text: String) {
-        val manager = getSystemService(NotificationManager::class.java) ?: return
-        manager.notify(NOTIFICATION_ID, notification(text))
+        runCatching {
+            val manager = getSystemService(NotificationManager::class.java) ?: return
+            manager.notify(NOTIFICATION_ID, notification(text))
+        }
     }
 
     private fun notification(text: String): Notification {

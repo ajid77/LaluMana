@@ -116,7 +116,7 @@ internal class NearbyMosquesCarScreen(
         }
     }
 
-    override fun onGetTemplate(): Template {
+    override fun onGetTemplate(): Template = SafeCarTemplates.safeScreenTemplate(this, "Masjid Terdekat") {
         // PlaceListNavigationTemplate membenarkan maks 2 tindakan & maks 1 tajuk teks
         val actionStrip = ActionStrip.Builder()
             .addAction(
@@ -147,7 +147,7 @@ internal class NearbyMosquesCarScreen(
             .setActionStrip(actionStrip)
 
         if (isLoading) {
-            return builder.setLoading(true).build()
+            return@safeScreenTemplate builder.setLoading(true).build()
         }
 
         val listBuilder = ItemList.Builder()
@@ -157,11 +157,7 @@ internal class NearbyMosquesCarScreen(
             val minsLeft = prayerSummary?.minutesUntilUpcoming
             val nextName = prayerSummary?.upcomingName
             for (place in places) {
-                val dist = if (place.distanceMeters >= 1000) {
-                    Distance.create(place.distanceMeters / 1000.0, Distance.UNIT_KILOMETERS_P1)
-                } else {
-                    Distance.create(place.distanceMeters.coerceAtLeast(10).toDouble(), Distance.UNIT_METERS)
-                }
+                val dist = SafeCarTemplates.safeCarDistance(place.distanceMeters.toDouble())
                 val label = if (place.name.contains("surau", ignoreCase = true) ||
                     place.name.contains("musolla", ignoreCase = true)
                 ) "Surau" else "Masjid"
@@ -196,7 +192,7 @@ internal class NearbyMosquesCarScreen(
             }
         }
 
-        return builder
+        builder
             .setItemList(listBuilder.build())
             .build()
     }

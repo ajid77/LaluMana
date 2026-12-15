@@ -70,7 +70,7 @@ internal class PrayerTimesCarScreen(
         }
     }
 
-    override fun onGetTemplate(): Template {
+    override fun onGetTemplate(): Template = SafeCarTemplates.safeScreenTemplate(this, "Waktu Solat JAKIM") {
         val currentSummary = summary
         val title = currentSummary?.let { "Waktu Solat | ${it.zone.code}" } ?: "Waktu Solat JAKIM"
 
@@ -91,7 +91,7 @@ internal class PrayerTimesCarScreen(
             .setActionStrip(actionStrip)
 
         if (loading) {
-            return builder.setLoading(true).build()
+            return@safeScreenTemplate builder.setLoading(true).build()
         }
 
         val itemList = ItemList.Builder()
@@ -129,6 +129,6 @@ internal class PrayerTimesCarScreen(
             }
         }
 
-        return builder.setSingleList(itemList.build()).build()
+        builder.setSingleList(itemList.build()).build()
     }
 }

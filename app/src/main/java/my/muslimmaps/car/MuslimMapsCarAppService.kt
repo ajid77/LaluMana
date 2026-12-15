@@ -26,6 +26,7 @@ import my.muslimmaps.navigation.DoaKenderaanManager
 import my.muslimmaps.navigation.GuidanceState
 import my.muslimmaps.navigation.NavigationDestination
 import my.muslimmaps.navigation.NavigationTrackingService
+import my.muslimmaps.places.MalaysiaOfflineGazetteer
 import my.muslimmaps.traffic.GoogleLiveTrafficRepository
 import org.json.JSONArray
 import java.net.HttpURLConnection
@@ -54,7 +55,12 @@ private class ClusterCarSession : Session() {
                 NavigationTemplate.Builder()
                     .setActionStrip(
                         ActionStrip.Builder()
-                            .addAction(Action.APP_ICON)
+                            .addAction(
+                                Action.Builder()
+                                    .setIcon(CarIconFactory.recenterIcon)
+                                    .setOnClickListener {}
+                                    .build()
+                            )
                             .build(),
                     )
                     .build()
@@ -182,12 +188,12 @@ private class MuslimMapsCarSession : Session() {
             connectTimeout = 7_000
             readTimeout = 7_000
             setRequestProperty("Accept", "application/json")
-            setRequestProperty("User-Agent", "LaluMana/1.2.0 AndroidAuto")
+            setRequestProperty("User-Agent", "LaluMana/1.3.0 AndroidAuto")
         }
-        return try {
-            if (conn.responseCode !in 200..299) return null
+        val onlineResult = runCatching {
+            if (conn.responseCode !in 200..299) return@runCatching null
             val arr = JSONArray(conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })
-            if (arr.length() == 0) return null
+            if (arr.length() == 0) return@runCatching null
             val obj = arr.getJSONObject(0)
             val lat = obj.optString("lat").toDoubleOrNull() ?: return null
             val lon = obj.optString("lon").toDoubleOrNull() ?: return null
@@ -195,8 +201,10 @@ private class MuslimMapsCarSession : Session() {
                 obj.optString("display_name", query).substringBefore(",")
             }
             NavigationDestination(name, lat, lon)
-        } finally {
-            conn.disconnect()
-        }
+        }.getOrNull().also { runCatching { conn.disconnect() } }
+
+        if (onlineResult != null) return onlineResult
+        val offlineHit = MalaysiaOfflineGazetteer.search(query, null, limit = 1).firstOrNull()?.first
+        return offlineHit?.let { NavigationDestination(it.name, it.latitude, it.longitude) }
     }
 }

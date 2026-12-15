@@ -30,6 +30,7 @@ internal object CarIconFactory {
     val warningTriangleIcon: CarIcon by lazy { buildWarningTriangleIcon() }
     val settingsIcon: CarIcon by lazy { buildSettingsIcon() }
     val recenterIcon: CarIcon by lazy { buildRecenterIcon() }
+    val stopNavIcon: CarIcon by lazy { buildStopNavIcon() }
 
     fun symbolIcon(symbol: String): CarIcon = symbolCache.getOrPut(symbol) {
         val size = 64
@@ -288,6 +289,32 @@ internal object CarIconFactory {
         canvas.drawLine(14f, 18f, 50f, 18f, paint)
         canvas.drawLine(14f, 32f, 50f, 32f, paint)
         canvas.drawLine(14f, 46f, 50f, 46f, paint)
+        return CarIcon.Builder(IconCompat.createWithBitmap(bmp)).build()
+    }
+
+    private fun buildStopNavIcon(): CarIcon {
+        val size = 64
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(211, 47, 47)
+            style = Paint.Style.FILL
+        }
+        val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.STROKE
+            strokeWidth = 3.5f
+        }
+        val xPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.STROKE
+            strokeWidth = 5.5f
+            strokeCap = Paint.Cap.ROUND
+        }
+        canvas.drawCircle(32f, 32f, 24f, bg)
+        canvas.drawCircle(32f, 32f, 24f, ring)
+        canvas.drawLine(22f, 22f, 42f, 42f, xPaint)
+        canvas.drawLine(42f, 22f, 22f, 42f, xPaint)
         return CarIcon.Builder(IconCompat.createWithBitmap(bmp)).build()
     }
 

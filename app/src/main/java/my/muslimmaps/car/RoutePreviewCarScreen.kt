@@ -7,12 +7,11 @@ import androidx.car.app.CarToast
 import androidx.car.app.Screen
 import androidx.car.app.model.Action
 import androidx.car.app.model.ActionStrip
-import androidx.car.app.model.CarColor
-import androidx.car.app.navigation.NavigationManager
 import androidx.car.app.model.ItemList
 import androidx.car.app.model.ListTemplate
 import androidx.car.app.model.Row
 import androidx.car.app.model.Template
+import androidx.car.app.navigation.NavigationManager
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
@@ -41,10 +40,6 @@ import my.muslimmaps.prayer.PrayerScheduleHelper
 import java.time.ZonedDateTime
 import java.util.Locale
 
-/**
- * Skrin Pilihan Laluan & Fiqh Musafir di Android Auto (Terpantas, Singgah Jamak Takdim/Takhir, Elak Tol, Alternatif),
- * setara dengan panel pilihan laluan di skrin telefon.
- */
 internal class RoutePreviewCarScreen(
     carContext: CarContext,
     private val mapRenderer: CarMapRenderer,
@@ -152,20 +147,38 @@ internal class RoutePreviewCarScreen(
         invalidate()
     }
 
-    override fun onGetTemplate(): Template {
-        val modeLabel = when (musafirMode) {
-            MusafirPrayerMode.JAMAK_TAKDIM -> "Takdim"
-            MusafirPrayerMode.JAMAK_TAKHIR -> "Takhir"
-            MusafirPrayerMode.SOLAT_BIASA -> "Biasa"
+    private fun cycleFiqhMode() {
+        val nextMode = when (musafirMode) {
+            MusafirPrayerMode.JAMAK_TAKDIM -> MusafirPrayerMode.JAMAK_TAKHIR
+            MusafirPrayerMode.JAMAK_TAKHIR -> MusafirPrayerMode.SOLAT_BIASA
+            MusafirPrayerMode.SOLAT_BIASA -> MusafirPrayerMode.JAMAK_TAKDIM
         }
+        musafirMode = nextMode
+        prefs.edit().putString("musafir_prayer_mode", nextMode.id).apply()
+        GuidanceState.setMusafirMode(nextMode.id)
+        runCatching {
+            CarToast.makeText(carContext, "Mod Fiqh: ${nextMode.shortTitle}", CarToast.LENGTH_SHORT).show()
+        }
+        val origin = mapRenderer.resolveLiveOrFallbackLocation()
+        if (origin != null && baseDirectRoutes.isNotEmpty()) {
+            loading = true
+            invalidate()
+            scope.launch { rebuildWithFiqh(origin, baseDirectRoutes) }
+        } else {
+            invalidate()
+        }
+    }
 
+    override fun onGetTemplate(): Template = SafeCarTemplates.safeScreenTemplate(
+        screen = this,
+        fallbackTitle = "Laluan ke ${destination.name}",
+    ) {
         val actionStrip = ActionStrip.Builder()
             .apply {
                 combinedRoutes.firstOrNull()?.let { topPlan ->
                     addAction(
                         Action.Builder()
                             .setTitle("Mula")
-                            .setBackgroundColor(CarColor.GREEN)
                             .setOnClickListener { startNavigationWithPlan(topPlan) }
                             .build()
                     )
@@ -173,23 +186,8 @@ internal class RoutePreviewCarScreen(
             }
             .addAction(
                 Action.Builder()
-                    .setTitle("Mod: $modeLabel")
-                    .setOnClickListener {
-                        val nextMode = when (musafirMode) {
-                            MusafirPrayerMode.JAMAK_TAKDIM -> MusafirPrayerMode.JAMAK_TAKHIR
-                            MusafirPrayerMode.JAMAK_TAKHIR -> MusafirPrayerMode.SOLAT_BIASA
-                            MusafirPrayerMode.SOLAT_BIASA -> MusafirPrayerMode.JAMAK_TAKDIM
-                        }
-                        musafirMode = nextMode
-                        prefs.edit().putString("musafir_prayer_mode", nextMode.id).apply()
-                        GuidanceState.setMusafirMode(nextMode.id)
-                        val origin = mapRenderer.resolveLiveOrFallbackLocation()
-                        if (origin != null && baseDirectRoutes.isNotEmpty()) {
-                            loading = true
-                            invalidate()
-                            scope.launch { rebuildWithFiqh(origin, baseDirectRoutes) }
-                        }
-                    }
+                    .setIcon(CarIconFactory.mosqueIcon)
+                    .setOnClickListener { cycleFiqhMode() }
                     .build()
             )
             .build()
@@ -203,14 +201,16 @@ internal class RoutePreviewCarScreen(
             .setActionStrip(actionStrip)
 
         if (loading) {
-            return builder.setLoading(true).build()
+            return@safeScreenTemplate builder.setLoading(true).build()
         }
 
+        val maxRows = carContext.safeListLimit(6)
         val listBuilder = ItemList.Builder()
         if (errorText != null || combinedRoutes.isEmpty()) {
             listBuilder.setNoItemsMessage(errorText ?: "Tiada pilihan laluan tersedia.")
         } else {
-            for (plan in combinedRoutes) {
+            val routeSlots = (maxRows - 1).coerceAtLeast(3)
+            for (plan in combinedRoutes.take(routeSlots)) {
                 val durText = formatMinutesDuration(plan.effectiveDurationSeconds)
                 val distText = formatKm(plan.distanceMeters)
                 val trafficText = when (plan.trafficGrade) {
@@ -240,9 +240,20 @@ internal class RoutePreviewCarScreen(
                         .build()
                 )
             }
+            if (routeSlots < maxRows) {
+                val fiqhNote = advice?.fiqhGuidanceText?.take(90) ?: musafirMode.subtitle
+                listBuilder.addItem(
+                    Row.Builder()
+                        .setTitle("Mod Fiqh: ${musafirMode.shortTitle} (Ketik untuk tukar)")
+                        .addText(fiqhNote)
+                        .setImage(CarIconFactory.prayerClockIcon, Row.IMAGE_TYPE_ICON)
+                        .setOnClickListener { cycleFiqhMode() }
+                        .build()
+                )
+            }
         }
 
-        return builder.setSingleList(listBuilder.build()).build()
+        builder.setSingleList(listBuilder.build()).build()
     }
 
     private fun startNavigationWithPlan(plan: RoutePlan) {

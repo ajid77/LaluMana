@@ -84,6 +84,7 @@ import my.muslimmaps.navigation.OpenMapPanel
 import my.muslimmaps.navigation.OsrmRoutingRepository
 import my.muslimmaps.navigation.RoutePlan
 import my.muslimmaps.navigation.RoutePoint
+import my.muslimmaps.places.MalaysiaOfflineGazetteer
 import my.muslimmaps.places.QuickTagRepository
 import my.muslimmaps.places.QuickTagSlot
 import my.muslimmaps.places.SavedQuickTag
@@ -1058,14 +1059,29 @@ private fun LaluManaHome(
             return@LaunchedEffect
         }
 
+        val originPt = location?.let { RoutePoint(it.latitude, it.longitude) }
+        val offlineInstantMatches = MalaysiaOfflineGazetteer.search(trimmed, originPt, limit = 5).map { (place, distM) ->
+            PlaceSuggestion(
+                id = "off_${place.name.hashCode()}",
+                title = place.name,
+                subtitle = place.stateArea,
+                latitude = place.latitude,
+                longitude = place.longitude,
+                distanceMeters = distM,
+                isMosque = place.isMosque,
+                categoryLabel = if (place.isMosque) "Masjid Utama Malaysia" else "Bandar / Lokasi Malaysia",
+                fullAddress = "${place.name}, ${place.stateArea}, Malaysia",
+            )
+        }
         val localMosqueMatches = buildNearbyMosqueSuggestions(trimmed).take(4)
-        if (localMosqueMatches.isNotEmpty()) {
-            suggestions = localMosqueMatches
-            lastSearchResults = localMosqueMatches
+        val instantPreview = mergeSuggestions(localMosqueMatches, offlineInstantMatches)
+        if (instantPreview.isNotEmpty()) {
+            suggestions = instantPreview
+            lastSearchResults = instantPreview
             showSuggestions = true
         }
 
-        delay(350)
+        delay(200)
         searchingSuggestions = true
         val remoteMatches = runCatching {
             withContext(Dispatchers.IO) {
@@ -1073,7 +1089,7 @@ private fun LaluManaHome(
             }
         }.getOrDefault(emptyList())
 
-        val combined = mergeSuggestions(localMosqueMatches, remoteMatches)
+        val combined = mergeSuggestions(localMosqueMatches, mergeSuggestions(remoteMatches, offlineInstantMatches))
         suggestions = combined
         if (combined.isNotEmpty()) {
             lastSearchResults = combined
@@ -2668,7 +2684,7 @@ private fun LaluManaHome(
                                     softWrap = true,
                                 )
                                 Text(
-                                    text = "v1.2.0",
+                                    text = "v1.3.0",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = Color(0xFF059669),
                                     fontWeight = FontWeight.Bold,
@@ -4081,7 +4097,7 @@ private fun fetchOverpassElementTags(
     conn.doOutput = true
     conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=utf-8")
     conn.setRequestProperty("Accept", "application/json")
-    conn.setRequestProperty("User-Agent", "LaluMana/0.3.7 Android")
+    conn.setRequestProperty("User-Agent", "LaluMana/1.3.0 Android")
     return try {
         val body = "data=" + URLEncoder.encode(query, Charsets.UTF_8.name())
         conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
@@ -4157,7 +4173,7 @@ private fun requestNominatimJson(url: String): String? {
     conn.readTimeout = 7000
     conn.setRequestProperty("Accept", "application/json")
     conn.setRequestProperty("Accept-Language", "ms,en")
-    conn.setRequestProperty("User-Agent", "LaluMana/0.3.7 Android")
+    conn.setRequestProperty("User-Agent", "LaluMana/1.3.0 Android")
     return try {
         if (conn.responseCode !in 200..299) null
         else conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
@@ -4265,9 +4281,24 @@ private suspend fun fetchAutocompleteSuggestions(
     query: String,
     origin: Location?,
 ): List<PlaceSuggestion> = coroutineScope {
+    val originPt = origin?.let { RoutePoint(it.latitude, it.longitude) }
+    val offlineFallback = MalaysiaOfflineGazetteer.search(query, originPt, limit = 6).map { (place, distM) ->
+        PlaceSuggestion(
+            id = "off_${place.name.hashCode()}",
+            title = place.name,
+            subtitle = place.stateArea,
+            latitude = place.latitude,
+            longitude = place.longitude,
+            distanceMeters = distM,
+            isMosque = place.isMosque,
+            categoryLabel = if (place.isMosque) "Masjid Utama Malaysia" else "Bandar / Lokasi Malaysia",
+            fullAddress = "${place.name}, ${place.stateArea}, Malaysia",
+        )
+    }
     val nominatimDeferred = async { runCatching { queryNominatimSuggestions(query, origin) }.getOrDefault(emptyList()) }
     val photonDeferred = async { runCatching { queryPhotonSuggestions(query, origin) }.getOrDefault(emptyList()) }
-    mergeSuggestions(nominatimDeferred.await(), photonDeferred.await())
+    val online = mergeSuggestions(nominatimDeferred.await(), photonDeferred.await())
+    mergeSuggestions(online, offlineFallback)
 }
 
 private fun queryNominatimSuggestions(query: String, origin: Location?): List<PlaceSuggestion> {
@@ -4278,7 +4309,7 @@ private fun queryNominatimSuggestions(query: String, origin: Location?): List<Pl
     connection.readTimeout = 7000
     connection.setRequestProperty("Accept", "application/json")
     connection.setRequestProperty("Accept-Language", "ms,en")
-    connection.setRequestProperty("User-Agent", "LaluMana/0.3.7 Android")
+    connection.setRequestProperty("User-Agent", "LaluMana/1.3.0 Android")
     return try {
         if (connection.responseCode !in 200..299) return emptyList()
         val arr = JSONArray(connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })
@@ -4354,7 +4385,7 @@ private fun queryPhotonSuggestions(query: String, origin: Location?): List<Place
     connection.connectTimeout = 6000
     connection.readTimeout = 6000
     connection.setRequestProperty("Accept", "application/json")
-    connection.setRequestProperty("User-Agent", "LaluMana/0.3.7 Android")
+    connection.setRequestProperty("User-Agent", "LaluMana/1.3.0 Android")
     return try {
         if (connection.responseCode !in 200..299) return emptyList()
         val root = JSONObject(connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })

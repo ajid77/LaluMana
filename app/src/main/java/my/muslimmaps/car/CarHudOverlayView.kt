@@ -558,16 +558,17 @@ internal class CarHudOverlayView(
 
         fun start() {
             if (listenerRegistered) return
-            val mgr = context.getSystemService(SensorManager::class.java) ?: return
-            sensorManager = mgr
-            val sensor = mgr.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR) ?: return
-            mgr.registerListener(sensorListener, sensor, SensorManager.SENSOR_DELAY_UI)
-            listenerRegistered = true
+            runCatching {
+                val mgr = context.getSystemService(SensorManager::class.java) ?: return
+                sensorManager = mgr
+                val sensor = mgr.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR) ?: return
+                listenerRegistered = mgr.registerListener(sensorListener, sensor, SensorManager.SENSOR_DELAY_UI)
+            }
         }
 
         fun stop() {
             if (!listenerRegistered) return
-            sensorManager?.unregisterListener(sensorListener)
+            runCatching { sensorManager?.unregisterListener(sensorListener) }
             listenerRegistered = false
         }
 

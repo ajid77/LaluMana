@@ -26,7 +26,7 @@ internal class CarSettingsScreen(
 
     private val prefs by lazy { carContext.getSharedPreferences("user_settings", Context.MODE_PRIVATE) }
 
-    override fun onGetTemplate(): Template {
+    override fun onGetTemplate(): Template = SafeCarTemplates.safeScreenTemplate(this, "Tetapan & Mod Musafir") {
         val snap = GuidanceState.snapshot
         val musafirMode = MusafirPrayerMode.fromId(prefs.getString("musafir_prayer_mode", snap.musafirModeId))
         val musafirKm = prefs.getInt("musafir_threshold_km", 81).coerceIn(40, 300)
@@ -128,7 +128,7 @@ internal class CarSettingsScreen(
         val itemList = ItemList.Builder()
         rows.take(carContext.safeListLimit(6)).forEach { itemList.addItem(it) }
 
-        return ListTemplate.Builder()
+        ListTemplate.Builder()
             .setTitle("Tetapan & Mod Musafir")
             .setHeaderAction(Action.BACK)
             .setSingleList(itemList.build())

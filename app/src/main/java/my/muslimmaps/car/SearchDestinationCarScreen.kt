@@ -24,6 +24,7 @@ import my.muslimmaps.mosque.NearbyPrayerPlacesRepository
 import my.muslimmaps.navigation.GeoMath
 import my.muslimmaps.navigation.NavigationDestination
 import my.muslimmaps.navigation.RoutePoint
+import my.muslimmaps.places.MalaysiaOfflineGazetteer
 import my.muslimmaps.places.QuickTagRepository
 import org.json.JSONArray
 import java.net.HttpURLConnection
@@ -98,7 +99,7 @@ internal class SearchDestinationCarScreen(
         }
     }
 
-    override fun onGetTemplate(): Template {
+    override fun onGetTemplate(): Template = SafeCarTemplates.safeScreenTemplate(this, "Cari Destinasi") {
         val maxItems = carContext.safeListLimit(6)
         val itemList = ItemList.Builder()
         val origin = mapRenderer.resolveLiveOrFallbackLocation()
@@ -208,7 +209,7 @@ internal class SearchDestinationCarScreen(
         } else {
             builder.setItemList(itemList.build())
         }
-        return builder.build()
+        builder.build()
     }
 
     private fun triggerSearch(query: String, debounceMs: Long) {
@@ -239,10 +240,23 @@ internal class SearchDestinationCarScreen(
         val origin = mapRenderer.resolveLiveOrFallbackLocation()
         searchJob = scope.launch {
             if (debounceMs > 0L) delay(debounceMs)
+            val offlineMatches = MalaysiaOfflineGazetteer.search(query, origin, limit = 5).map { (place, distM) ->
+                val dLabel = distM?.let { m ->
+                    if (m >= 1000.0) String.format(Locale.US, "%.1f km", m / 1000.0) else "${m.toInt()} m"
+                }
+                val sub = listOfNotNull(dLabel, place.stateArea).joinToString(" | ")
+                CarSearchCandidate(
+                    title = place.name,
+                    subtitle = sub,
+                    destination = NavigationDestination(place.name, place.latitude, place.longitude),
+                    isMosque = place.isMosque,
+                )
+            }
             val remote = withContext(Dispatchers.IO) {
                 runCatching { queryNominatimMalaysia(query, origin) }.getOrDefault(emptyList())
             }
-            searchResults = (localMosques + remote).distinctBy { "${it.title}|${it.destination.latitude}" }
+            searchResults = (localMosques + remote + offlineMatches)
+                .distinctBy { it.title.lowercase(Locale.US) }
             isSearching = false
             invalidate()
         }
@@ -262,7 +276,7 @@ internal class SearchDestinationCarScreen(
             connectTimeout = 7_000
             readTimeout = 7_000
             setRequestProperty("Accept", "application/json")
-            setRequestProperty("User-Agent", "LaluMana/1.2.0 AndroidAuto")
+            setRequestProperty("User-Agent", "LaluMana/1.3.0 AndroidAuto")
         }
         return try {
             if (conn.responseCode !in 200..299) return emptyList()

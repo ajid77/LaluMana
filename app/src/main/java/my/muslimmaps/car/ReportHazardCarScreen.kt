@@ -23,7 +23,7 @@ internal class ReportHazardCarScreen(
     private val mapRenderer: CarMapRenderer,
 ) : Screen(carContext) {
 
-    override fun onGetTemplate(): Template {
+    override fun onGetTemplate(): Template = SafeCarTemplates.safeScreenTemplate(this, "Lapor Insiden Jalanan") {
         val maxItems = carContext.safeListLimit(6)
         val hazards = RoadHazardType.orderedByPriority.take(maxItems)
 
@@ -40,7 +40,7 @@ internal class ReportHazardCarScreen(
             )
         }
 
-        return ListTemplate.Builder()
+        ListTemplate.Builder()
             .setTitle("Lapor Insiden Jalanan")
             .setHeaderAction(Action.BACK)
             .setSingleList(listBuilder.build())
@@ -61,10 +61,12 @@ internal class ReportHazardCarScreen(
         )
         mapRenderer.refreshHazardPins()
         if (GuidanceState.snapshot.active) {
-            carContext.startService(
-                Intent(carContext, NavigationTrackingService::class.java)
-                    .setAction(NavigationTrackingService.ACTION_CHECK_HAZARD_REROUTE)
-            )
+            runCatching {
+                carContext.startService(
+                    Intent(carContext, NavigationTrackingService::class.java)
+                        .setAction(NavigationTrackingService.ACTION_CHECK_HAZARD_REROUTE)
+                )
+            }
         }
         CarToast.makeText(
             carContext,
