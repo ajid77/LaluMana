@@ -7,6 +7,8 @@ import androidx.car.app.CarToast
 import androidx.car.app.Screen
 import androidx.car.app.model.Action
 import androidx.car.app.model.ActionStrip
+import androidx.car.app.model.CarColor
+import androidx.car.app.navigation.NavigationManager
 import androidx.car.app.model.ItemList
 import androidx.car.app.model.ListTemplate
 import androidx.car.app.model.Row
@@ -69,6 +71,9 @@ internal class RoutePreviewCarScreen(
     init {
         lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onDestroy(owner: LifecycleOwner) {
+                if (!GuidanceState.snapshot.active) {
+                    mapRenderer.clearRoutePreview()
+                }
                 scope.cancel()
             }
         })
@@ -140,6 +145,9 @@ internal class RoutePreviewCarScreen(
             }
         }.take(carContext.safeListLimit(6))
 
+        combinedRoutes.firstOrNull()?.let { firstPlan ->
+            mapRenderer.showRoutePreviewOnMap(firstPlan, origin)
+        }
         loading = false
         invalidate()
     }
@@ -152,6 +160,17 @@ internal class RoutePreviewCarScreen(
         }
 
         val actionStrip = ActionStrip.Builder()
+            .apply {
+                combinedRoutes.firstOrNull()?.let { topPlan ->
+                    addAction(
+                        Action.Builder()
+                            .setTitle("Mula")
+                            .setBackgroundColor(CarColor.GREEN)
+                            .setOnClickListener { startNavigationWithPlan(topPlan) }
+                            .build()
+                    )
+                }
+            }
             .addAction(
                 Action.Builder()
                     .setTitle("Mod: $modeLabel")
@@ -227,24 +246,36 @@ internal class RoutePreviewCarScreen(
     }
 
     private fun startNavigationWithPlan(plan: RoutePlan) {
-        val origin = mapRenderer.resolveLiveOrFallbackLocation()
+        val origin = mapRenderer.resolveLiveOrFallbackLocation() ?: plan.geometry.firstOrNull()
         if (origin == null) {
             CarToast.makeText(carContext, "Menunggu isyarat GPS...", CarToast.LENGTH_SHORT).show()
             return
         }
         mapRenderer.clearMosquePins()
+        mapRenderer.clearRoutePreview()
+        CarInProcessNavigator.resetForNewDrive()
         val playDoa = DoaKenderaanManager.evaluateAndConsumeTrigger(carContext, plan.distanceMeters)
+        runCatching {
+            carContext.getCarService(NavigationManager::class.java).navigationStarted()
+        }
         GuidanceState.start(
             plan = plan,
             origin = origin,
             showDoaBanner = playDoa,
             musafirModeId = musafirMode.id,
         )
-        ContextCompat.startForegroundService(
-            carContext,
-            Intent(carContext, NavigationTrackingService::class.java)
-                .putExtra(NavigationTrackingService.EXTRA_PLAY_DOA, playDoa),
-        )
+        runCatching {
+            ContextCompat.startForegroundService(
+                carContext,
+                Intent(carContext, NavigationTrackingService::class.java)
+                    .putExtra(NavigationTrackingService.EXTRA_PLAY_DOA, playDoa),
+            )
+        }.onFailure {
+            if (playDoa) {
+                CarInProcessNavigator.playDoaFromCarContext(carContext)
+            }
+        }
+        mapRenderer.recenterOnDriver()
         screenManager.popToRoot()
     }
 

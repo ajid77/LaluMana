@@ -34,6 +34,15 @@ internal class CarSettingsScreen(
 
         val rows = listOf(
             Row.Builder()
+                .setTitle("Tema Peta OSM: ${snap.mapTheme.titleMs}")
+                .addText("Ketik untuk tukar Cerah Kontras / Malam Gelap / Klasik 3D")
+                .setOnClickListener {
+                    val nextTheme = GuidanceState.cycleMapTheme(carContext)
+                    CarToast.makeText(carContext, "Tema Peta: ${nextTheme.titleMs}", CarToast.LENGTH_SHORT).show()
+                    invalidate()
+                }
+                .build(),
+            Row.Builder()
                 .setTitle("Trafik Live: ${if (snap.liveTrafficOverlayOn) "ON" else "OFF"}")
                 .addText("Ketik untuk hidup atau matikan jalur kesesakan jalan raya")
                 .setImage(

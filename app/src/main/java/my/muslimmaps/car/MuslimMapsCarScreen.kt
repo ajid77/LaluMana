@@ -51,11 +51,11 @@ internal class MuslimMapsCarScreen(carContext: CarContext) : Screen(carContext) 
         snapshot = update
         mainHandler.post {
             if (update.active && !navReported) {
-                navManager.navigationStarted()
+                runCatching { navManager.navigationStarted() }
                 navReported = true
                 lastTripKey = ""
             } else if (!update.active && navReported) {
-                navManager.navigationEnded()
+                runCatching { navManager.navigationEnded() }
                 navReported = false
                 lastTripKey = ""
                 arrivalPromptShown = false
@@ -124,6 +124,9 @@ internal class MuslimMapsCarScreen(carContext: CarContext) : Screen(carContext) 
                 mapRenderer.refreshHazardPins()
                 navManager.setNavigationManagerCallback(object : NavigationManagerCallback {
                     override fun onStopNavigation() {
+                        if (SystemClock.elapsedRealtime() - GuidanceState.lastNavigationStartElapsedMs < 2_200L) {
+                            return
+                        }
                         stopNavigation()
                     }
 
@@ -208,14 +211,7 @@ internal class MuslimMapsCarScreen(carContext: CarContext) : Screen(carContext) 
                     }
                     .build()
             )
-            actionStripBuilder.addAction(
-                Action.Builder()
-                    .setIcon(CarIconFactory.prayerClockIcon)
-                    .setOnClickListener {
-                        screenManager.push(PrayerTimesCarScreen(carContext, mapRenderer))
-                    }
-                    .build()
-            )
+            actionStripBuilder.addAction(buildVoiceToggleAction())
             actionStripBuilder.addAction(
                 Action.Builder()
                     .setTitle("Tamat")
@@ -243,30 +239,16 @@ internal class MuslimMapsCarScreen(carContext: CarContext) : Screen(carContext) 
                         .setOnClickListener { mapRenderer.adjustZoom(-1.0) }
                         .build()
                 )
-                .apply {
-                    if (mapRenderer.isPanMode) {
-                        addAction(
-                            Action.Builder()
-                                .setIcon(CarIconFactory.recenterIcon)
-                                .setOnClickListener {
-                                    mapRenderer.recenterOnDriver()
-                                    invalidate()
-                                }
-                                .build()
-                        )
-                    } else if (snapshot.active) {
-                        addAction(buildVoiceToggleAction())
-                    } else {
-                        addAction(
-                            Action.Builder()
-                                .setIcon(CarIconFactory.warningTriangleIcon)
-                                .setOnClickListener {
-                                    screenManager.push(ReportHazardCarScreen(carContext, mapRenderer))
-                                }
-                                .build()
-                        )
-                    }
-                }
+                .addAction(
+                    Action.Builder()
+                        .setIcon(CarIconFactory.recenterIcon)
+                        .setOnClickListener {
+                            mapRenderer.recenterOnDriver()
+                            CarToast.makeText(carContext, "Kembali ke lokasi semasa", CarToast.LENGTH_SHORT).show()
+                            invalidate()
+                        }
+                        .build()
+                )
                 .build()
 
             builder.setMapActionStrip(mapActionStrip)
@@ -401,7 +383,12 @@ internal class MuslimMapsCarScreen(carContext: CarContext) : Screen(carContext) 
 
     private fun stopNavigation() {
         GuidanceState.stop()
-        carContext.stopService(Intent(carContext, NavigationTrackingService::class.java))
+        runCatching {
+            carContext.startService(
+                Intent(carContext, NavigationTrackingService::class.java)
+                    .setAction(NavigationTrackingService.ACTION_STOP_NAVIGATION)
+            )
+        }
     }
 
     private fun formatCarDistance(meters: Double): Distance {

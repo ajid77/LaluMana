@@ -82,6 +82,12 @@ class NavigationTrackingService : Service() {
     private var currentStopStartElapsedMs: Long? = null
     private var currentStopQualifiedOneMin: Boolean = false
     private var completedTrafficJamStopsCount: Int = 0
+    private var overspeedStartElapsedMs: Long? = null
+    private var currentOverspeedCounted: Boolean = false
+    private var speedLimitExceedCount: Int = 0
+    private var worstOverspeedDeltaKmh: Double = 0.0
+    private var worstOverspeedSummary: String? = null
+    private var lastOverspeedVoiceElapsedMs: Long = 0L
     private val encounteredIncidentIds = HashSet<String>()
     private val encounteredIncidentCounts = LinkedHashMap<String, Int>()
     private var arrivalPromptSnoozedUntilElapsedMs: Long = 0L
@@ -139,6 +145,12 @@ class NavigationTrackingService : Service() {
         currentStopStartElapsedMs = null
         currentStopQualifiedOneMin = false
         completedTrafficJamStopsCount = 0
+        overspeedStartElapsedMs = null
+        currentOverspeedCounted = false
+        speedLimitExceedCount = 0
+        worstOverspeedDeltaKmh = 0.0
+        worstOverspeedSummary = null
+        lastOverspeedVoiceElapsedMs = 0L
         encounteredIncidentIds.clear()
         encounteredIncidentCounts.clear()
         arrivalPromptSnoozedUntilElapsedMs = 0L
@@ -355,6 +367,28 @@ class NavigationTrackingService : Service() {
         }
     }
 
+    private fun speakOverspeedAlert(limitKmh: Int) {
+        if (!ttsReady) return
+        val shouldSpeak = when (GuidanceState.snapshot.audioMode) {
+            NavAudioMode.FULL, NavAudioMode.ALERTS_ONLY -> true
+            NavAudioMode.SILENT -> false
+        }
+        if (!shouldSpeak) return
+        val engine = tts ?: return
+        val malay = listOf(Locale("ms", "MY"), Locale("ms"), Locale("id", "ID"))
+            .firstOrNull { engine.isLanguageAvailable(it) >= TextToSpeech.LANG_AVAILABLE }
+        if (malay != null) {
+            engine.language = malay
+            engine.setPitch(1.0f)
+            engine.setSpeechRate(1.0f)
+            requestNavAudioFocus()
+            val mode = if (doaInProgress) TextToSpeech.QUEUE_ADD else TextToSpeech.QUEUE_FLUSH
+            engine.speak("Perlahankan kenderaan. Had laju kawasan $limitKmh kilometer sejam.", mode, null, "nav-overspeed")
+        } else {
+            speakInstruction("Speed limit $limitKmh kilometres per hour. Please slow down.", "nav-overspeed", isAlert = true)
+        }
+    }
+
     private val callback = object : LocationCallback() {
         override fun onLocationResult(result: LocationResult) {
             val fix = result.lastLocation ?: return
@@ -473,6 +507,8 @@ class NavigationTrackingService : Service() {
             averageSpeedKmh = avgKmh,
             maxSpeedKmh = peakKmh,
             zeroSpeedStopsOverOneMinCount = completedTrafficJamStopsCount,
+            speedLimitExceedCount = speedLimitExceedCount,
+            worstOverspeedSummary = worstOverspeedSummary,
             incidentCountsByTitle = LinkedHashMap(encounteredIncidentCounts),
         )
     }
@@ -500,6 +536,7 @@ class NavigationTrackingService : Service() {
         }
 
         val nowElapsed = SystemClock.elapsedRealtime()
+        GuidanceState.lastServiceLocationFixElapsedMs = nowElapsed
         val accuracyMeters = if (fix.hasAccuracy()) fix.accuracy else 15f
         val isReliableGpsFix = accuracyMeters <= 65f
 
@@ -662,6 +699,38 @@ class NavigationTrackingService : Service() {
             }
         }
 
+        val speedInfo = RoadSpeedLimitRepository.resolveSpeedLimitNonBlocking(displayPoint, activeStepRoad)
+        val roadLimitKmh = speedInfo.limitKmh
+        val exceedMargin = speedKmh - roadLimitKmh.toFloat()
+        val rawOverspeed = exceedMargin >= 5.0f
+
+        var confirmedOverspeed = false
+        if (rawOverspeed) {
+            val osStart = overspeedStartElapsedMs
+            if (osStart == null) {
+                overspeedStartElapsedMs = nowElapsed
+                currentOverspeedCounted = false
+            } else if (nowElapsed - osStart >= 3_000L) {
+                confirmedOverspeed = true
+                if (!currentOverspeedCounted) {
+                    currentOverspeedCounted = true
+                    speedLimitExceedCount++
+                    if (!doaInProgress && !pendingDoaRecitation && nowElapsed - lastOverspeedVoiceElapsedMs >= 45_000L) {
+                        lastOverspeedVoiceElapsedMs = nowElapsed
+                        speakOverspeedAlert(roadLimitKmh)
+                    }
+                }
+                if (exceedMargin.toDouble() > worstOverspeedDeltaKmh) {
+                    worstOverspeedDeltaKmh = exceedMargin.toDouble()
+                    val cleanRoad = speedInfo.roadLabel.ifBlank { activeStepRoad.ifBlank { "Jalan Semasa" } }
+                    worstOverspeedSummary = "${speedKmh.toInt()} km/j di $cleanRoad (Had $roadLimitKmh km/j)"
+                }
+            }
+        } else if (exceedMargin <= 1.5f) {
+            overspeedStartElapsedMs = null
+            currentOverspeedCounted = false
+        }
+
         GuidanceState.publish(
             GuidanceState.snapshot.copy(
                 stepIndex = step,
@@ -671,6 +740,8 @@ class NavigationTrackingService : Service() {
                 carRollDegrees = dynamicRoll,
                 isBraking = brakingNow,
                 currentSpeedKmh = speedKmh,
+                currentSpeedLimitKmh = roadLimitKmh,
+                isOverSpeedLimit = confirmedOverspeed,
                 remainingDistanceMeters = remainingMeters,
                 remainingDurationSeconds = remainingSeconds,
                 traveledFraction = traveledFrac,

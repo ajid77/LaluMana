@@ -3,12 +3,47 @@ package my.muslimmaps.navigation
 import android.content.Context
 import android.os.SystemClock
 
-/**
- * 3 Mod Notifikasi Audio Navigasi LaluMana? (v1.0.1):
- * - FULL ("Notifikasi Penuh"): Semua panduan belokan, ketibaan, serta amaran trafik/jalan raya.
- * - ALERTS_ONLY ("Amaran sahaja"): Hanya amaran penting (Traffic Jam lebuh raya, Lencongan Wajib, & Insiden Komuniti).
- * - SILENT ("Senyap"): Tiada suara navigasi atau amaran (Bacaan Doa Menaiki Kenderaan TETAP dimainkan mengikut jadual doa).
- */
+enum class MapVisualTheme(
+    val id: String,
+    val titleMs: String,
+    val shortBadge: String,
+    val styleUrl: String,
+    val isDark: Boolean,
+) {
+    VELA_DAY(
+        id = "VELA_DAY",
+        titleMs = "OSM Cerah (Kontras Vela)",
+        shortBadge = "Peta: Cerah",
+        styleUrl = "https://tiles.openfreemap.org/styles/positron",
+        isDark = false,
+    ),
+    VELA_NIGHT(
+        id = "VELA_NIGHT",
+        titleMs = "OSM Malam (Gelap Vela)",
+        shortBadge = "Peta: Malam",
+        styleUrl = "https://tiles.openfreemap.org/styles/dark",
+        isDark = true,
+    ),
+    LIBERTY_3D(
+        id = "LIBERTY_3D",
+        titleMs = "OSM Klasik 3D (Liberty)",
+        shortBadge = "Peta: 3D",
+        styleUrl = "https://tiles.openfreemap.org/styles/liberty",
+        isDark = false,
+    );
+
+    fun nextTheme(): MapVisualTheme = when (this) {
+        VELA_DAY -> VELA_NIGHT
+        VELA_NIGHT -> LIBERTY_3D
+        LIBERTY_3D -> VELA_DAY
+    }
+
+    companion object {
+        fun fromId(id: String?): MapVisualTheme =
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: VELA_DAY
+    }
+}
+
 enum class NavAudioMode(
     val id: String,
     val titleMs: String,
@@ -24,7 +59,7 @@ enum class NavAudioMode(
     ALERTS_ONLY(
         id = "ALERTS_ONLY",
         titleMs = "Amaran sahaja",
-        subtitleMs = "Hanya amaran penting (Traffic Jam, Lencongan & Insiden)",
+        subtitleMs = "Hanya amaran penting (Had Laju, Traffic Jam, Lencongan & Insiden)",
         shortBadge = "Audio: Amaran sahaja",
     ),
     SILENT(
@@ -134,6 +169,8 @@ data class TripSynopsisReport(
     val averageSpeedKmh: Double,
     val maxSpeedKmh: Double,
     val zeroSpeedStopsOverOneMinCount: Int,
+    val speedLimitExceedCount: Int = 0,
+    val worstOverspeedSummary: String? = null,
     val incidentCountsByTitle: Map<String, Int>,
 )
 
@@ -152,11 +189,15 @@ data class GuidanceSnapshot(
     val carRollDegrees: Float = 0f,
     val isBraking: Boolean = false,
     val currentSpeedKmh: Float = 0f,
+    val currentSpeedLimitKmh: Int = 60,
+    val isOverSpeedLimit: Boolean = false,
     val remainingDistanceMeters: Double = 0.0,
     val remainingDurationSeconds: Long = 0L,
     val traveledFraction: Float = 0f,
     val liveTrafficGrade: LiveTrafficGrade? = null,
     val liveTrafficOverlayOn: Boolean = true,
+    val mapTheme: MapVisualTheme = MapVisualTheme.VELA_DAY,
+    val carProjectionSurfaceActive: Boolean = false,
     val audioMode: NavAudioMode = NavAudioMode.FULL,
     val voiceMuted: Boolean = false,
     val doaBannerActive: Boolean = false,
@@ -173,6 +214,13 @@ object GuidanceState {
     @Volatile
     var appSessionStartElapsedMs: Long = SystemClock.elapsedRealtime()
         private set
+
+    @Volatile
+    var lastNavigationStartElapsedMs: Long = 0L
+        private set
+
+    @Volatile
+    var lastServiceLocationFixElapsedMs: Long = 0L
 
     @Volatile
     var snapshot: GuidanceSnapshot = GuidanceSnapshot()
@@ -202,6 +250,12 @@ object GuidanceState {
         observers.forEach { it(value) }
     }
 
+    fun setCarProjectionSurfaceActive(active: Boolean) {
+        if (snapshot.carProjectionSurfaceActive != active) {
+            publish(snapshot.copy(carProjectionSurfaceActive = active))
+        }
+    }
+
     fun start(
         plan: RoutePlan,
         origin: RoutePoint? = snapshot.currentLocation,
@@ -209,6 +263,7 @@ object GuidanceState {
         musafirModeId: String = snapshot.musafirModeId,
         keepRerouteNotice: MandatoryRerouteNotice? = null,
     ) {
+        lastNavigationStartElapsedMs = SystemClock.elapsedRealtime()
         val initialStep = if (plan.steps.size > 1 && plan.steps[0].maneuver.equals("depart", ignoreCase = true)) 1 else 0
         val distToNext = if (origin != null && plan.steps.isNotEmpty()) {
             GeoMath.distanceMeters(origin, plan.steps[initialStep].point).toFloat()
@@ -224,6 +279,8 @@ object GuidanceState {
             }
             else -> snapshot.bearingDegrees
         }
+        val initialRoad = plan.steps.getOrNull(initialStep)?.road.orEmpty()
+        val initialLimit = RoadSpeedLimitRepository.resolveSpeedLimitNonBlocking(origin, initialRoad).limitKmh
         publish(
             GuidanceSnapshot(
                 route = plan,
@@ -235,11 +292,15 @@ object GuidanceState {
                 carRollDegrees = 0f,
                 isBraking = false,
                 currentSpeedKmh = snapshot.currentSpeedKmh,
+                currentSpeedLimitKmh = initialLimit,
+                isOverSpeedLimit = false,
                 remainingDistanceMeters = plan.distanceMeters,
                 remainingDurationSeconds = plan.effectiveDurationSeconds.toLong(),
                 traveledFraction = 0f,
                 liveTrafficGrade = plan.trafficGrade,
                 liveTrafficOverlayOn = snapshot.liveTrafficOverlayOn,
+                mapTheme = snapshot.mapTheme,
+                carProjectionSurfaceActive = snapshot.carProjectionSurfaceActive,
                 audioMode = snapshot.audioMode,
                 voiceMuted = snapshot.audioMode == NavAudioMode.SILENT,
                 doaBannerActive = showDoaBanner,
@@ -268,7 +329,10 @@ object GuidanceState {
                 active = false,
                 currentLocation = cur.currentLocation,
                 bearingDegrees = cur.bearingDegrees,
+                currentSpeedLimitKmh = cur.currentSpeedLimitKmh,
                 liveTrafficOverlayOn = cur.liveTrafficOverlayOn,
+                mapTheme = cur.mapTheme,
+                carProjectionSurfaceActive = cur.carProjectionSurfaceActive,
                 audioMode = cur.audioMode,
                 voiceMuted = cur.audioMode == NavAudioMode.SILENT,
                 doaBannerActive = false,
@@ -361,14 +425,38 @@ object GuidanceState {
 
     private const val AUDIO_PREFS = "user_settings"
     private const val KEY_NAV_AUDIO_MODE = "nav_audio_mode"
+    private const val KEY_MAP_THEME = "map_visual_theme"
 
     fun initAudioMode(context: Context): NavAudioMode {
-        val saved = context.applicationContext
-            .getSharedPreferences(AUDIO_PREFS, Context.MODE_PRIVATE)
-            .getString(KEY_NAV_AUDIO_MODE, NavAudioMode.FULL.id)
+        val prefs = context.applicationContext.getSharedPreferences(AUDIO_PREFS, Context.MODE_PRIVATE)
+        val saved = prefs.getString(KEY_NAV_AUDIO_MODE, NavAudioMode.FULL.id)
+        val savedTheme = MapVisualTheme.fromId(prefs.getString(KEY_MAP_THEME, MapVisualTheme.VELA_DAY.id))
         val mode = NavAudioMode.fromId(saved)
-        publish(snapshot.copy(audioMode = mode, voiceMuted = mode == NavAudioMode.SILENT))
+        publish(
+            snapshot.copy(
+                audioMode = mode,
+                voiceMuted = mode == NavAudioMode.SILENT,
+                mapTheme = savedTheme,
+            )
+        )
         return mode
+    }
+
+    fun setMapTheme(theme: MapVisualTheme, context: Context? = null) {
+        context?.applicationContext
+            ?.getSharedPreferences(AUDIO_PREFS, Context.MODE_PRIVATE)
+            ?.edit()
+            ?.putString(KEY_MAP_THEME, theme.id)
+            ?.apply()
+        if (snapshot.mapTheme != theme) {
+            publish(snapshot.copy(mapTheme = theme))
+        }
+    }
+
+    fun cycleMapTheme(context: Context? = null): MapVisualTheme {
+        val next = snapshot.mapTheme.nextTheme()
+        setMapTheme(next, context)
+        return next
     }
 
     fun setAudioMode(mode: NavAudioMode, context: Context? = null) {
@@ -400,7 +488,10 @@ object GuidanceState {
                 active = false,
                 currentLocation = snapshot.currentLocation,
                 bearingDegrees = snapshot.bearingDegrees,
+                currentSpeedLimitKmh = snapshot.currentSpeedLimitKmh,
                 liveTrafficOverlayOn = snapshot.liveTrafficOverlayOn,
+                mapTheme = snapshot.mapTheme,
+                carProjectionSurfaceActive = snapshot.carProjectionSurfaceActive,
                 audioMode = snapshot.audioMode,
                 voiceMuted = snapshot.audioMode == NavAudioMode.SILENT,
                 doaBannerActive = false,

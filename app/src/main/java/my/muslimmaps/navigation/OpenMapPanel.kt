@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.Typeface
 import android.location.Location
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -14,6 +15,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.delay
 import my.muslimmaps.mosque.NearbyPrayerPlace
 import my.muslimmaps.traffic.GoogleLiveTrafficRepository
 import org.maplibre.android.camera.CameraPosition
@@ -81,6 +83,10 @@ fun OpenMapPanel(
     carBraking: Boolean = false,
     gpsSignalLost: Boolean = false,
     liveTrafficEnabled: Boolean = true,
+    mapTheme: MapVisualTheme = MapVisualTheme.VELA_DAY,
+    carProjectionActive: Boolean = false,
+    recenterTrigger: Int = 0,
+    onCameraDetachedChange: ((Boolean) -> Unit)? = null,
     traveledFraction: Float = 0f,
     onSelectRouteOnMap: ((Int) -> Unit)? = null,
     onLongPress: (Double, Double) -> Unit,
@@ -97,13 +103,213 @@ fun OpenMapPanel(
     val latestCarRoll by rememberUpdatedState(carRollDegrees)
     val latestCarBraking by rememberUpdatedState(carBraking)
     val latestGpsLost by rememberUpdatedState(gpsSignalLost)
+    val latestLiveTraffic by rememberUpdatedState(liveTrafficEnabled)
     val latestSelectRoute by rememberUpdatedState(onSelectRouteOnMap)
+    val latestDetachedCb by rememberUpdatedState(onCameraDetachedChange)
+
     var map by remember { mutableStateOf<MapLibreMap?>(null) }
+    var styleGeneration by remember { mutableIntStateOf(0) }
+    var loadedThemeId by remember { mutableStateOf("") }
+    var userCameraDetached by remember { mutableStateOf(false) }
+    var userCustomZoom by remember { mutableDoubleStateOf(17.5) }
     var centeredInitialGps by remember { mutableStateOf(false) }
     var wasNavigating by remember { mutableStateOf(false) }
     var navTransitionEndMs by remember { mutableLongStateOf(0L) }
     var lastCarMeshKey by remember { mutableIntStateOf(Int.MIN_VALUE) }
     val motionEngine = remember { SmoothCarMotionEngine() }
+
+    fun setDetached(detached: Boolean) {
+        if (userCameraDetached != detached) {
+            userCameraDetached = detached
+            latestDetachedCb?.invoke(detached)
+        }
+    }
+
+    fun configureOpenMapStyle(ready: MapLibreMap, theme: MapVisualTheme) {
+        ready.setStyle(Style.Builder().fromUri(theme.styleUrl)) { style ->
+            val trafficTileSet = TileSet("2.2.0", GoogleLiveTrafficRepository.TRAFFIC_TILE_URL).apply {
+                maxZoom = 16f
+            }
+            style.addSource(RasterSource("google-traffic-src", trafficTileSet, 256))
+            val googleTrafficLayer = RasterLayer("google-traffic-layer", "google-traffic-src").withProperties(
+                rasterOpacity(if (theme.isDark) 0.76f else 0.66f),
+                rasterFadeDuration(800f),
+                visibility(if (latestLiveTraffic) Property.VISIBLE else Property.NONE),
+            )
+            when {
+                style.getLayer("building-3d") != null -> style.addLayerAbove(googleTrafficLayer, "building-3d")
+                style.getLayer("building") != null -> style.addLayerAbove(googleTrafficLayer, "building")
+                style.getLayer("poi_r20") != null -> style.addLayerBelow(googleTrafficLayer, "poi_r20")
+                style.getLayer("highway-name-path") != null -> style.addLayerBelow(googleTrafficLayer, "highway-name-path")
+                else -> style.addLayer(googleTrafficLayer)
+            }
+
+            style.addImage(DESTINATION_PIN_IMAGE, createDestinationPinBitmap())
+            style.addImage(PRAYER_STOP_PIN_IMAGE, createPrayerStopPinBitmap())
+            style.addImage(MOSQUE_POI_BADGE_IMAGE, createMosquePoiBadgeBitmap())
+            style.addImage(YELLOW_CAR_IMAGE, createYellowCarBitmap())
+
+            repeat(MAX_ROUTES) { index ->
+                val sourceId = "route-$index"
+                style.addSource(GeoJsonSource(sourceId, FeatureCollection.fromFeatures(emptyArray())))
+                style.addLayer(
+                    LineLayer("$sourceId-casing", sourceId).withProperties(
+                        lineColor(if (theme.isDark) "#475569" else "#64748B"),
+                        lineWidth(8.0f),
+                        lineCap(Property.LINE_CAP_ROUND),
+                        lineJoin(Property.LINE_JOIN_ROUND),
+                    )
+                )
+                style.addLayer(
+                    LineLayer("$sourceId-layer", sourceId).withProperties(
+                        lineColor(if (theme.isDark) "#94A3B8" else "#CBD5E1"),
+                        lineWidth(5.2f),
+                        lineCap(Property.LINE_CAP_ROUND),
+                        lineJoin(Property.LINE_JOIN_ROUND),
+                    )
+                )
+            }
+
+            style.addSource(GeoJsonSource("selected-route", FeatureCollection.fromFeatures(emptyArray())))
+            style.addLayer(
+                LineLayer("selected-route-casing", "selected-route").withProperties(
+                    lineColor("#1D4ED8"),
+                    lineWidth(12.5f),
+                    lineCap(Property.LINE_CAP_ROUND),
+                    lineJoin(Property.LINE_JOIN_ROUND),
+                )
+            )
+            style.addLayer(
+                LineLayer("selected-route-layer", "selected-route").withProperties(
+                    lineColor("#3B82F6"),
+                    lineWidth(8.2f),
+                    lineCap(Property.LINE_CAP_ROUND),
+                    lineJoin(Property.LINE_JOIN_ROUND),
+                )
+            )
+            style.addSource(GeoJsonSource("selected-route-traffic", FeatureCollection.fromFeatures(emptyArray())))
+            style.addLayer(
+                LineLayer("selected-route-traffic-layer", "selected-route-traffic").withProperties(
+                    lineColor(Expression.toColor(Expression.get("trafficColor"))),
+                    lineWidth(8.4f),
+                    lineCap(Property.LINE_CAP_ROUND),
+                    lineJoin(Property.LINE_JOIN_ROUND),
+                )
+            )
+
+            // Gelembung masa atas garisan laluan ala Vela Maps ("27 min")
+            style.addSource(GeoJsonSource("route-time-pills", FeatureCollection.fromFeatures(emptyArray())))
+            style.addLayer(
+                SymbolLayer("route-time-pills-layer", "route-time-pills").withProperties(
+                    iconImage(Expression.get("pillImg")),
+                    iconAnchor(Property.ICON_ANCHOR_BOTTOM),
+                    iconAllowOverlap(true),
+                    iconIgnorePlacement(true),
+                )
+            )
+
+            // Pin POI Masjid Berwarna Zamrud ala Vela Maps
+            style.addSource(GeoJsonSource("mosque-pins", FeatureCollection.fromFeatures(emptyArray())))
+            style.addLayer(
+                SymbolLayer("mosque-pins-layer", "mosque-pins").withProperties(
+                    iconImage(MOSQUE_POI_BADGE_IMAGE),
+                    iconSize(0.86f),
+                    iconAnchor(Property.ICON_ANCHOR_CENTER),
+                    iconAllowOverlap(true),
+                    iconIgnorePlacement(false),
+                )
+            )
+
+            style.addSource(GeoJsonSource("traffic-pins", FeatureCollection.fromFeatures(emptyArray())))
+            style.addLayer(
+                CircleLayer("traffic-pins-halo", "traffic-pins").withProperties(
+                    circleColor(Expression.toColor(Expression.get("pinColor"))),
+                    circleOpacity(0.28f),
+                    circleRadius(14f),
+                )
+            )
+            style.addLayer(
+                CircleLayer("traffic-pins-layer", "traffic-pins").withProperties(
+                    circleColor(Expression.toColor(Expression.get("pinColor"))),
+                    circleRadius(8.5f),
+                    circleStrokeColor("#FFD600"),
+                    circleStrokeWidth(2.4f),
+                )
+            )
+
+            style.addSource(GeoJsonSource("prayer-stop-pin", FeatureCollection.fromFeatures(emptyArray())))
+            style.addLayer(
+                CircleLayer("prayer-stop-target", "prayer-stop-pin").withProperties(
+                    circleColor("#059669"),
+                    circleOpacity(0.25f),
+                    circleRadius(13f),
+                    circleStrokeColor("#059669"),
+                    circleStrokeWidth(2f),
+                )
+            )
+            style.addLayer(
+                SymbolLayer("prayer-stop-symbol", "prayer-stop-pin").withProperties(
+                    iconImage(PRAYER_STOP_PIN_IMAGE),
+                    iconAnchor(Property.ICON_ANCHOR_BOTTOM),
+                    iconAllowOverlap(true),
+                    iconIgnorePlacement(true),
+                )
+            )
+
+            style.addSource(GeoJsonSource("current-position", FeatureCollection.fromFeatures(emptyArray())))
+            style.addLayer(
+                CircleLayer("current-position-halo", "current-position").withProperties(
+                    circleColor("#3B82F6"),
+                    circleOpacity(0.22f),
+                    circleRadius(16f),
+                )
+            )
+            style.addLayer(
+                CircleLayer("current-position-layer", "current-position").withProperties(
+                    circleColor("#2563EB"),
+                    circleRadius(8.5f),
+                    circleStrokeColor("#FFFFFF"),
+                    circleStrokeWidth(3f),
+                )
+            )
+            style.addLayer(
+                SymbolLayer("nav-yellow-car-layer", "current-position").withProperties(
+                    iconImage(YELLOW_CAR_IMAGE),
+                    iconSize(0.95f),
+                    iconAnchor(Property.ICON_ANCHOR_CENTER),
+                    iconAllowOverlap(true),
+                    iconIgnorePlacement(true),
+                    iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_VIEWPORT),
+                    iconPitchAlignment(Property.ICON_PITCH_ALIGNMENT_VIEWPORT),
+                    iconRotate(0f),
+                    visibility(Property.NONE),
+                )
+            )
+
+            style.addSource(GeoJsonSource("destination-pin", FeatureCollection.fromFeatures(emptyArray())))
+            style.addLayer(
+                CircleLayer("destination-pin-target", "destination-pin").withProperties(
+                    circleColor("#C62828"),
+                    circleOpacity(0.24f),
+                    circleRadius(13f),
+                    circleStrokeColor("#C62828"),
+                    circleStrokeWidth(2f),
+                )
+            )
+            style.addLayer(
+                SymbolLayer("destination-pin-symbol", "destination-pin").withProperties(
+                    iconImage(DESTINATION_PIN_IMAGE),
+                    iconAnchor(Property.ICON_ANCHOR_BOTTOM),
+                    iconAllowOverlap(true),
+                    iconIgnorePlacement(true),
+                )
+            )
+
+            lastCarMeshKey = Int.MIN_VALUE
+            loadedThemeId = theme.id
+            styleGeneration++
+        }
+    }
 
     fun refresh3DCarSpriteIfNeeded(ready: MapLibreMap, carHeadingDeg: Float, rollDeg: Float, braking: Boolean) {
         val style = ready.style ?: return
@@ -111,7 +317,7 @@ fun OpenMapPanel(
         val camTilt = ready.cameraPosition.tilt.toFloat()
         val relativeHeading = ((carHeadingDeg - camBearing) % 360f + 360f) % 360f
         val (key, bmp) = YellowCar3DPuck.getOrRenderCachedBitmap(
-            sizePx = 152,
+            sizePx = 148,
             relativeHeadingDeg = relativeHeading,
             tiltDeg = camTilt,
             rollDeg = rollDeg,
@@ -138,213 +344,72 @@ fun OpenMapPanel(
         lifecycleOwner.lifecycle.addObserver(observer)
         mapView.getMapAsync { ready ->
             map = ready
-            ready.setStyle(Style.Builder().fromUri("https://tiles.openfreemap.org/styles/liberty")) { style ->
-                val trafficTileSet = TileSet("2.2.0", GoogleLiveTrafficRepository.TRAFFIC_TILE_URL).apply {
-                    maxZoom = 16f
-                }
-                style.addSource(RasterSource("google-traffic-src", trafficTileSet, 256))
-                val googleTrafficLayer = RasterLayer("google-traffic-layer", "google-traffic-src").withProperties(
-                    rasterOpacity(0.64f),
-                    rasterFadeDuration(800f),
-                    visibility(if (liveTrafficEnabled) Property.VISIBLE else Property.NONE),
-                )
-                when {
-                    style.getLayer("building-3d") != null -> style.addLayerAbove(googleTrafficLayer, "building-3d")
-                    style.getLayer("building") != null -> style.addLayerAbove(googleTrafficLayer, "building")
-                    style.getLayer("poi_r20") != null -> style.addLayerBelow(googleTrafficLayer, "poi_r20")
-                    style.getLayer("highway-name-path") != null -> style.addLayerBelow(googleTrafficLayer, "highway-name-path")
-                    else -> style.addLayer(googleTrafficLayer)
-                }
+            ready.uiSettings.apply {
+                isCompassEnabled = false
+                isLogoEnabled = false
+                isAttributionEnabled = false
+                isRotateGesturesEnabled = true
+                isTiltGesturesEnabled = true
+                isZoomGesturesEnabled = true
+                isScrollGesturesEnabled = true
+            }
 
-                style.addImage(DESTINATION_PIN_IMAGE, createDestinationPinBitmap())
-                style.addImage(PRAYER_STOP_PIN_IMAGE, createPrayerStopPinBitmap())
-                style.addImage(YELLOW_CAR_IMAGE, createYellowCarBitmap())
+            ready.addOnCameraMoveStartedListener { reason ->
+                if (reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) {
+                    setDetached(true)
+                }
+            }
 
-                repeat(MAX_ROUTES) { index ->
-                    val sourceId = "route-$index"
-                    style.addSource(GeoJsonSource(sourceId, FeatureCollection.fromFeatures(emptyArray())))
-                    style.addLayer(
-                        LineLayer("$sourceId-casing", sourceId).withProperties(
-                            lineColor("#607D8B"),
-                            lineWidth(7.5f),
-                            lineCap(Property.LINE_CAP_ROUND),
-                            lineJoin(Property.LINE_JOIN_ROUND),
-                        )
-                    )
-                    style.addLayer(
-                        LineLayer("$sourceId-layer", sourceId).withProperties(
-                            lineColor("#CFD8DC"),
-                            lineWidth(4.8f),
-                            lineCap(Property.LINE_CAP_ROUND),
-                            lineJoin(Property.LINE_JOIN_ROUND),
-                        )
+            ready.addOnCameraMoveListener {
+                if (userCameraDetached) {
+                    userCustomZoom = ready.cameraPosition.zoom.coerceIn(10.0, 19.5)
+                }
+                if (latestNavActive) {
+                    val hdg = if (motionEngine.hasPosition) motionEngine.displayBearing.toFloat() else latestNavBearing
+                    val roll = if (motionEngine.hasPosition) motionEngine.displayRoll else latestCarRoll
+                    refresh3DCarSpriteIfNeeded(
+                        ready = ready,
+                        carHeadingDeg = hdg,
+                        rollDeg = roll,
+                        braking = latestCarBraking,
                     )
                 }
+            }
 
-                style.addSource(GeoJsonSource("selected-route", FeatureCollection.fromFeatures(emptyArray())))
-                style.addLayer(
-                    LineLayer("selected-route-casing", "selected-route").withProperties(
-                        lineColor("#0D47A1"),
-                        lineWidth(12f),
-                        lineCap(Property.LINE_CAP_ROUND),
-                        lineJoin(Property.LINE_JOIN_ROUND),
-                    )
-                )
-                style.addLayer(
-                    LineLayer("selected-route-layer", "selected-route").withProperties(
-                        lineColor("#29B6F6"),
-                        lineWidth(7.8f),
-                        lineCap(Property.LINE_CAP_ROUND),
-                        lineJoin(Property.LINE_JOIN_ROUND),
-                    )
-                )
-                style.addSource(GeoJsonSource("selected-route-traffic", FeatureCollection.fromFeatures(emptyArray())))
-                style.addLayer(
-                    LineLayer("selected-route-traffic-layer", "selected-route-traffic").withProperties(
-                        lineColor(Expression.toColor(Expression.get("trafficColor"))),
-                        lineWidth(8.0f),
-                        lineCap(Property.LINE_CAP_ROUND),
-                        lineJoin(Property.LINE_JOIN_ROUND),
-                    )
-                )
-
-                style.addSource(GeoJsonSource("mosque-pins", FeatureCollection.fromFeatures(emptyArray())))
-                style.addLayer(
-                    CircleLayer("mosque-pins-layer", "mosque-pins").withProperties(
-                        circleColor("#2E7D32"),
-                        circleRadius(6.5f),
-                        circleStrokeColor("#FFFFFF"),
-                        circleStrokeWidth(2f),
-                    )
-                )
-
-                style.addSource(GeoJsonSource("traffic-pins", FeatureCollection.fromFeatures(emptyArray())))
-                style.addLayer(
-                    CircleLayer("traffic-pins-halo", "traffic-pins").withProperties(
-                        circleColor(Expression.toColor(Expression.get("pinColor"))),
-                        circleOpacity(0.26f),
-                        circleRadius(14f),
-                    )
-                )
-                style.addLayer(
-                    CircleLayer("traffic-pins-layer", "traffic-pins").withProperties(
-                        circleColor(Expression.toColor(Expression.get("pinColor"))),
-                        circleRadius(8.5f),
-                        circleStrokeColor("#FFD600"),
-                        circleStrokeWidth(2.4f),
-                    )
-                )
-
-                style.addSource(GeoJsonSource("prayer-stop-pin", FeatureCollection.fromFeatures(emptyArray())))
-                style.addLayer(
-                    CircleLayer("prayer-stop-target", "prayer-stop-pin").withProperties(
-                        circleColor("#059669"),
-                        circleOpacity(0.25f),
-                        circleRadius(13f),
-                        circleStrokeColor("#059669"),
-                        circleStrokeWidth(2f),
-                    )
-                )
-                style.addLayer(
-                    SymbolLayer("prayer-stop-symbol", "prayer-stop-pin").withProperties(
-                        iconImage(PRAYER_STOP_PIN_IMAGE),
-                        iconAnchor(Property.ICON_ANCHOR_BOTTOM),
-                        iconAllowOverlap(true),
-                        iconIgnorePlacement(true),
-                    )
-                )
-
-                style.addSource(GeoJsonSource("current-position", FeatureCollection.fromFeatures(emptyArray())))
-                style.addLayer(
-                    CircleLayer("current-position-layer", "current-position").withProperties(
-                        circleColor("#1769AA"),
-                        circleRadius(8f),
-                        circleStrokeColor("#FFFFFF"),
-                        circleStrokeWidth(2.5f),
-                    )
-                )
-                style.addLayer(
-                    SymbolLayer("nav-yellow-car-layer", "current-position").withProperties(
-                        iconImage(YELLOW_CAR_IMAGE),
-                        iconSize(0.95f),
-                        iconAnchor(Property.ICON_ANCHOR_CENTER),
-                        iconAllowOverlap(true),
-                        iconIgnorePlacement(true),
-                        iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_VIEWPORT),
-                        iconPitchAlignment(Property.ICON_PITCH_ALIGNMENT_VIEWPORT),
-                        iconRotate(0f),
-                        visibility(Property.NONE),
-                    )
-                )
-
-                style.addSource(GeoJsonSource("destination-pin", FeatureCollection.fromFeatures(emptyArray())))
-                style.addLayer(
-                    CircleLayer("destination-pin-target", "destination-pin").withProperties(
-                        circleColor("#C62828"),
-                        circleOpacity(0.24f),
-                        circleRadius(13f),
-                        circleStrokeColor("#C62828"),
-                        circleStrokeWidth(2f),
-                    )
-                )
-                style.addLayer(
-                    SymbolLayer("destination-pin-symbol", "destination-pin").withProperties(
-                        iconImage(DESTINATION_PIN_IMAGE),
-                        iconAnchor(Property.ICON_ANCHOR_BOTTOM),
-                        iconAllowOverlap(true),
-                        iconIgnorePlacement(true),
-                    )
-                )
-
-                ready.uiSettings.isRotateGesturesEnabled = true
-                ready.uiSettings.isTiltGesturesEnabled = true
-
-                ready.addOnCameraMoveListener {
-                    if (latestNavActive) {
-                        val hdg = if (motionEngine.hasPosition) motionEngine.displayBearing.toFloat() else latestNavBearing
-                        val roll = if (motionEngine.hasPosition) motionEngine.displayRoll else latestCarRoll
-                        refresh3DCarSpriteIfNeeded(
-                            ready = ready,
-                            carHeadingDeg = hdg,
-                            rollDeg = roll,
-                            braking = latestCarBraking,
-                        )
-                    }
-                }
-
-                ready.addOnMapClickListener { clickedLatLng ->
-                    val routes = latestRoutes
-                    val callback = latestSelectRoute
-                    if (!latestNavActive && routes.size > 1 && callback != null) {
-                        val tapPt = RoutePoint(clickedLatLng.latitude, clickedLatLng.longitude)
-                        val zoomScale = (16.0 - ready.cameraPosition.zoom).coerceIn(-2.0, 7.0)
-                        val thresholdMeters = 180.0 * Math.pow(1.85, zoomScale)
-                        var bestIdx = -1
-                        var bestDist = thresholdMeters
-                        routes.forEachIndexed { idx, plan ->
-                            val step = (plan.geometry.size / 90).coerceAtLeast(1)
-                            for (i in plan.geometry.indices step step) {
-                                val d = GeoMath.distanceMeters(tapPt, plan.geometry[i])
-                                if (d < bestDist) {
-                                    bestDist = d
-                                    bestIdx = idx
-                                }
+            ready.addOnMapClickListener { clickedLatLng ->
+                val routes = latestRoutes
+                val callback = latestSelectRoute
+                if (!latestNavActive && routes.size > 1 && callback != null) {
+                    val tapPt = RoutePoint(clickedLatLng.latitude, clickedLatLng.longitude)
+                    val zoomScale = (16.0 - ready.cameraPosition.zoom).coerceIn(-2.0, 7.0)
+                    val thresholdMeters = 180.0 * Math.pow(1.85, zoomScale)
+                    var bestIdx = -1
+                    var bestDist = thresholdMeters
+                    routes.forEachIndexed { idx, plan ->
+                        val step = (plan.geometry.size / 90).coerceAtLeast(1)
+                        for (i in plan.geometry.indices step step) {
+                            val d = GeoMath.distanceMeters(tapPt, plan.geometry[i])
+                            if (d < bestDist) {
+                                bestDist = d
+                                bestIdx = idx
                             }
                         }
-                        if (bestIdx >= 0) {
-                            callback(bestIdx)
-                            return@addOnMapClickListener true
-                        }
                     }
-                    false
+                    if (bestIdx >= 0) {
+                        callback(bestIdx)
+                        return@addOnMapClickListener true
+                    }
                 }
-
-                ready.addOnMapLongClickListener { point ->
-                    latestLongPress(point.latitude, point.longitude)
-                    true
-                }
-                latestMapReady(ready)
+                false
             }
+
+            ready.addOnMapLongClickListener { point ->
+                latestLongPress(point.latitude, point.longitude)
+                true
+            }
+
+            configureOpenMapStyle(ready, mapTheme)
+            latestMapReady(ready)
         }
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
@@ -356,6 +421,63 @@ fun OpenMapPanel(
 
     AndroidView(modifier = modifier, factory = { mapView })
 
+    // Tukar tema peta OpenStreetMap secara langsung apabila pengguna menukar tema
+    LaunchedEffect(map, mapTheme) {
+        val ready = map ?: return@LaunchedEffect
+        if (loadedThemeId.isNotEmpty() && loadedThemeId != mapTheme.id) {
+            configureOpenMapStyle(ready, mapTheme)
+        }
+    }
+
+    // Butang Khas "Kembali ke Lokasi Semasa" (Recenter)
+    LaunchedEffect(recenterTrigger) {
+        if (recenterTrigger <= 0) return@LaunchedEffect
+        val ready = map ?: return@LaunchedEffect
+        setDetached(false)
+        userCustomZoom = 17.5
+        val pt = navigationLocation ?: currentLocation?.let { RoutePoint(it.latitude, it.longitude) } ?: return@LaunchedEffect
+        if (navigationActive) {
+            val viewHeight = mapView.height.takeIf { h -> h > 0 } ?: 1600
+            val wazeForwardBiasPx = (viewHeight * 0.34).coerceIn(160.0, 520.0)
+            val hdg = navigationBearing.toDouble()
+            motionEngine.updateTarget(
+                lat = pt.latitude,
+                lon = pt.longitude,
+                bearingDeg = hdg,
+                tiltDeg = 56.0,
+                zoom = 17.5,
+                rollDeg = carRollDegrees,
+                speedMps = navigationSpeedKmh / 3.6f,
+                snapImmediately = true,
+            )
+            ready.animateCamera(
+                CameraUpdateFactory.newCameraPosition(
+                    CameraPosition.Builder()
+                        .target(LatLng(pt.latitude, pt.longitude))
+                        .zoom(17.5)
+                        .bearing(hdg)
+                        .tilt(56.0)
+                        .padding(0.0, wazeForwardBiasPx, 0.0, 0.0)
+                        .build()
+                ),
+                500,
+            )
+        } else {
+            ready.animateCamera(
+                CameraUpdateFactory.newCameraPosition(
+                    CameraPosition.Builder()
+                        .target(LatLng(pt.latitude, pt.longitude))
+                        .zoom(15.6)
+                        .bearing(0.0)
+                        .tilt(0.0)
+                        .padding(0.0, 0.0, 0.0, 0.0)
+                        .build()
+                ),
+                500,
+            )
+        }
+    }
+
     LaunchedEffect(map) {
         map?.animateCamera(
             CameraUpdateFactory.newCameraPosition(
@@ -364,9 +486,10 @@ fun OpenMapPanel(
         )
     }
 
-    // 1. Kemas kini sasaran kedudukan & kamera (terasing daripada pin/trafik supaya animasi tidak terganggu)
+    // 1. Kemas kini sasaran kedudukan & kamera
     LaunchedEffect(
         map,
+        styleGeneration,
         currentLocation?.latitude,
         currentLocation?.longitude,
         navigationActive,
@@ -388,6 +511,9 @@ fun OpenMapPanel(
             else -> ready.cameraPosition.bearing
         }
 
+        style.getLayerAs<CircleLayer>("current-position-halo")?.setProperties(
+            visibility(if (navigationActive) Property.NONE else Property.VISIBLE),
+        )
         style.getLayerAs<CircleLayer>("current-position-layer")?.setProperties(
             visibility(if (navigationActive) Property.NONE else Property.VISIBLE),
         )
@@ -404,13 +530,15 @@ fun OpenMapPanel(
 
             if (navigationActive && !wasNavigating) {
                 wasNavigating = true
-                navTransitionEndMs = System.currentTimeMillis() + 1750L
+                setDetached(false)
+                userCustomZoom = 17.5
+                navTransitionEndMs = System.currentTimeMillis() + 1650L
                 motionEngine.updateTarget(
                     lat = it.latitude,
                     lon = it.longitude,
                     bearingDeg = resolvedBearing,
-                    tiltDeg = 58.0,
-                    zoom = 17.6,
+                    tiltDeg = 56.0,
+                    zoom = 17.5,
                     rollDeg = carRollDegrees,
                     speedMps = speedMps,
                     snapImmediately = true,
@@ -420,36 +548,28 @@ fun OpenMapPanel(
                 )
                 refresh3DCarSpriteIfNeeded(ready, resolvedBearing.toFloat(), carRollDegrees, carBraking)
 
-                val start2d = CameraPosition.Builder()
-                    .target(LatLng(it.latitude, it.longitude))
-                    .zoom(ready.cameraPosition.zoom.coerceIn(13.5, 16.0))
-                    .bearing(0.0)
-                    .tilt(0.0)
-                    .padding(0.0, 0.0, 0.0, 0.0)
-                    .build()
-                ready.moveCamera(CameraUpdateFactory.newCameraPosition(start2d))
-
                 val waze3d = CameraPosition.Builder()
                     .target(LatLng(it.latitude, it.longitude))
-                    .zoom(17.6)
+                    .zoom(17.5)
                     .bearing(resolvedBearing)
-                    .tilt(58.0)
+                    .tilt(56.0)
                     .padding(0.0, wazeForwardBiasPx, 0.0, 0.0)
                     .build()
-                ready.animateCamera(CameraUpdateFactory.newCameraPosition(waze3d), 1700)
+                ready.animateCamera(CameraUpdateFactory.newCameraPosition(waze3d), 1550)
             } else if (navigationActive) {
                 motionEngine.updateTarget(
                     lat = it.latitude,
                     lon = it.longitude,
                     bearingDeg = resolvedBearing,
-                    tiltDeg = 58.0,
-                    zoom = 17.6,
+                    tiltDeg = 56.0,
+                    zoom = if (userCameraDetached) userCustomZoom else 17.5,
                     rollDeg = carRollDegrees,
                     speedMps = speedMps,
                     snapImmediately = false,
                 )
             } else if (!navigationActive && wasNavigating) {
                 wasNavigating = false
+                setDetached(false)
                 navTransitionEndMs = 0L
                 motionEngine.reset()
                 style.getSourceAs<GeoJsonSource>("current-position")?.setGeoJson(
@@ -462,57 +582,88 @@ fun OpenMapPanel(
                     .tilt(0.0)
                     .padding(0.0, 0.0, 0.0, 0.0)
                     .build()
-                ready.animateCamera(CameraUpdateFactory.newCameraPosition(backTo2d), 1100)
+                ready.animateCamera(CameraUpdateFactory.newCameraPosition(backTo2d), 950)
             } else {
                 style.getSourceAs<GeoJsonSource>("current-position")?.setGeoJson(
                     Feature.fromGeometry(Point.fromLngLat(it.longitude, it.latitude)),
                 )
                 if (!centeredInitialGps && selectedDestinationPin == null) {
                     centeredInitialGps = true
-                    ready.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(it.latitude, it.longitude), 15.0))
+                    ready.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(it.latitude, it.longitude), 15.2))
                 }
             }
         }
     }
 
-    // 2. Gelung animasi VSync 60fps ala Waze (menggerakkan kereta kuning 3D + kamera serentak)
-    LaunchedEffect(map, navigationActive) {
+    // 2. Gelung animasi Kereta Kuning 3D:
+    //    Apabila HeadUnit Reloaded (carProjectionActive) sedang memancarkan peta kereta, gelung telefon diturunkan
+    //    secara pintar ke mod teman (3fps) supaya MainThread tidak pernah tepu atau mencetuskan ANR "Please Wait / Exit"!
+    LaunchedEffect(map, navigationActive, carProjectionActive) {
         val ready = map ?: return@LaunchedEffect
         if (!navigationActive) return@LaunchedEffect
         while (true) {
-            withFrameNanos { frameNanos ->
-                val style = ready.style ?: return@withFrameNanos
-                if (System.currentTimeMillis() < navTransitionEndMs) return@withFrameNanos
-                if (!motionEngine.step(frameNanos, allowDeadReckoning = !latestGpsLost)) return@withFrameNanos
+            if (carProjectionActive) {
+                delay(320L)
+                val style = ready.style
+                if (style != null && System.currentTimeMillis() >= navTransitionEndMs) {
+                    if (motionEngine.step(System.nanoTime(), allowDeadReckoning = !latestGpsLost)) {
+                        style.getSourceAs<GeoJsonSource>("current-position")?.setGeoJson(
+                            Feature.fromGeometry(Point.fromLngLat(motionEngine.displayLon, motionEngine.displayLat)),
+                        )
+                        if (!userCameraDetached) {
+                            val viewHeight = mapView.height.takeIf { h -> h > 0 } ?: 1600
+                            val wazeForwardBiasPx = (viewHeight * 0.34).coerceIn(160.0, 520.0)
+                            ready.moveCamera(
+                                CameraUpdateFactory.newCameraPosition(
+                                    CameraPosition.Builder()
+                                        .target(LatLng(motionEngine.displayLat, motionEngine.displayLon))
+                                        .zoom(motionEngine.displayZoom)
+                                        .bearing(motionEngine.displayBearing)
+                                        .tilt(motionEngine.displayTilt)
+                                        .padding(0.0, wazeForwardBiasPx, 0.0, 0.0)
+                                        .build()
+                                )
+                            )
+                        }
+                    }
+                }
+            } else {
+                withFrameNanos { frameNanos ->
+                    val style = ready.style ?: return@withFrameNanos
+                    if (System.currentTimeMillis() < navTransitionEndMs) return@withFrameNanos
+                    if (!motionEngine.step(frameNanos, allowDeadReckoning = !latestGpsLost)) return@withFrameNanos
 
-                val viewHeight = mapView.height.takeIf { h -> h > 0 } ?: 1600
-                val wazeForwardBiasPx = (viewHeight * 0.34).coerceIn(160.0, 520.0)
+                    style.getSourceAs<GeoJsonSource>("current-position")?.setGeoJson(
+                        Feature.fromGeometry(Point.fromLngLat(motionEngine.displayLon, motionEngine.displayLat)),
+                    )
+                    if (!userCameraDetached) {
+                        val viewHeight = mapView.height.takeIf { h -> h > 0 } ?: 1600
+                        val wazeForwardBiasPx = (viewHeight * 0.34).coerceIn(160.0, 520.0)
+                        val follow3d = CameraPosition.Builder()
+                            .target(LatLng(motionEngine.displayLat, motionEngine.displayLon))
+                            .zoom(motionEngine.displayZoom)
+                            .bearing(motionEngine.displayBearing)
+                            .tilt(motionEngine.displayTilt)
+                            .padding(0.0, wazeForwardBiasPx, 0.0, 0.0)
+                            .build()
+                        ready.moveCamera(CameraUpdateFactory.newCameraPosition(follow3d))
+                    }
 
-                style.getSourceAs<GeoJsonSource>("current-position")?.setGeoJson(
-                    Feature.fromGeometry(Point.fromLngLat(motionEngine.displayLon, motionEngine.displayLat)),
-                )
-                val follow3d = CameraPosition.Builder()
-                    .target(LatLng(motionEngine.displayLat, motionEngine.displayLon))
-                    .zoom(motionEngine.displayZoom)
-                    .bearing(motionEngine.displayBearing)
-                    .tilt(motionEngine.displayTilt)
-                    .padding(0.0, wazeForwardBiasPx, 0.0, 0.0)
-                    .build()
-                ready.moveCamera(CameraUpdateFactory.newCameraPosition(follow3d))
-
-                refresh3DCarSpriteIfNeeded(
-                    ready = ready,
-                    carHeadingDeg = motionEngine.displayBearing.toFloat(),
-                    rollDeg = motionEngine.displayRoll,
-                    braking = latestCarBraking,
-                )
+                    refresh3DCarSpriteIfNeeded(
+                        ready = ready,
+                        carHeadingDeg = motionEngine.displayBearing.toFloat(),
+                        rollDeg = motionEngine.displayRoll,
+                        braking = latestCarBraking,
+                    )
+                }
             }
         }
     }
 
-    // 3. Kemas kini pin, laluan alternatif, & jalur kesesakan trafik secara berasingan
+    // 3. Kemas kini pin, laluan alternatif, gelembung masa ala Vela ("27 min") & jalur kesesakan trafik
     LaunchedEffect(
         map,
+        styleGeneration,
         selectedDestinationPin,
         navigationActive,
         trafficPins,
@@ -561,6 +712,7 @@ fun OpenMapPanel(
         }
         style.getSourceAs<GeoJsonSource>("traffic-pins")?.setGeoJson(FeatureCollection.fromFeatures(trafficFeatures))
 
+        val pillFeatures = ArrayList<Feature>()
         repeat(MAX_ROUTES) { index ->
             val plan = routeAlternatives.getOrNull(index)
             val points = if (navigationActive || index == activeIndex) emptyList() else plan?.geometry.orEmpty()
@@ -573,14 +725,42 @@ fun OpenMapPanel(
             )
             val isPrayerOption = plan?.isPrayerStopRoute == true
             style.getLayerAs<LineLayer>("$sourceId-casing")?.setProperties(
-                lineColor(if (isPrayerOption) "#047857" else "#607D8B"),
-                lineWidth(7.5f),
+                lineColor(if (isPrayerOption) "#047857" else "#64748B"),
+                lineWidth(8.0f),
             )
             style.getLayerAs<LineLayer>("$sourceId-layer")?.setProperties(
-                lineColor(if (isPrayerOption) "#6EE7B7" else "#B0BEC5"),
-                lineWidth(4.8f),
+                lineColor(if (isPrayerOption) "#6EE7B7" else "#CBD5E1"),
+                lineWidth(5.2f),
             )
+
+            if (!navigationActive && plan != null && plan.geometry.size >= 4) {
+                val fracPos = when (index) {
+                    0 -> 0.48
+                    1 -> 0.62
+                    2 -> 0.36
+                    else -> 0.55
+                }
+                val anchorIdx = (plan.geometry.lastIndex * fracPos).toInt().coerceIn(0, plan.geometry.lastIndex)
+                val anchorPt = plan.geometry[anchorIdx]
+                val mins = (plan.effectiveDurationSeconds / 60.0).toInt().coerceAtLeast(1)
+                val durTxt = if (mins >= 60) "${mins / 60}j ${mins % 60}m" else "$mins min"
+                val imgId = "route-pill-$index-$mins-${index == activeIndex}-${plan.isPrayerStopRoute}"
+                style.addImage(
+                    imgId,
+                    createRouteTimePillBitmap(
+                        label = durTxt,
+                        isSelected = index == activeIndex,
+                        isPrayer = plan.isPrayerStopRoute,
+                    ),
+                )
+                pillFeatures += Feature.fromGeometry(Point.fromLngLat(anchorPt.longitude, anchorPt.latitude)).apply {
+                    addStringProperty("pillImg", imgId)
+                }
+            }
         }
+        style.getSourceAs<GeoJsonSource>("route-time-pills")?.setGeoJson(
+            FeatureCollection.fromFeatures(pillFeatures.toTypedArray()),
+        )
 
         val selectedPoints = activePlan?.geometry.orEmpty()
         val selectedFeature = if (selectedPoints.size >= 2) {
@@ -591,12 +771,12 @@ fun OpenMapPanel(
         )
         val isPrayerSelected = activePlan?.isPrayerStopRoute == true
         style.getLayerAs<LineLayer>("selected-route-casing")?.setProperties(
-            lineColor(if (isPrayerSelected) "#064E3B" else "#0D47A1"),
-            lineWidth(12f),
+            lineColor(if (isPrayerSelected) "#064E3B" else "#1D4ED8"),
+            lineWidth(12.5f),
         )
         style.getLayerAs<LineLayer>("selected-route-layer")?.setProperties(
-            lineColor(if (isPrayerSelected) "#10B981" else "#29B6F6"),
-            lineWidth(7.8f),
+            lineColor(if (isPrayerSelected) "#10B981" else "#3B82F6"),
+            lineWidth(8.2f),
         )
         style.getLayer("google-traffic-layer")?.setProperties(
             visibility(if (liveTrafficEnabled) Property.VISIBLE else Property.NONE),
@@ -612,6 +792,85 @@ fun OpenMapPanel(
         }
         style.getSourceAs<GeoJsonSource>("selected-route-traffic")?.setGeoJson(congestionFc)
     }
+}
+
+private fun createMosquePoiBadgeBitmap(): Bitmap {
+    val size = 44
+    val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bmp)
+    val cx = size / 2f
+    val cy = size / 2f
+    val r = 18f
+
+    val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.parseColor("#059669")
+    }
+    val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 3.2f
+        color = Color.WHITE
+    }
+    val fg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.WHITE
+    }
+    canvas.drawCircle(cx, cy, r, fill)
+    canvas.drawCircle(cx, cy, r, ring)
+    canvas.drawArc(RectF(cx - 8.5f, cy - 5f, cx + 8.5f, cy + 8f), 180f, 180f, true, fg)
+    canvas.drawRect(RectF(cx - 9f, cy + 1f, cx + 9f, cy + 8.5f), fg)
+    canvas.drawRect(RectF(cx - 1.2f, cy - 10f, cx + 1.2f, cy - 4f), fg)
+    return bmp
+}
+
+private fun createRouteTimePillBitmap(label: String, isSelected: Boolean, isPrayer: Boolean): Bitmap {
+    val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = 27f
+        typeface = Typeface.DEFAULT_BOLD
+        color = if (isSelected) Color.WHITE else Color.parseColor("#1E293B")
+    }
+    val textW = textPaint.measureText(label)
+    val w = (textW + 36f).toInt().coerceAtLeast(86)
+    val h = 58
+    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bmp)
+
+    val bgColor = when {
+        isSelected && isPrayer -> Color.parseColor("#059669")
+        isSelected -> Color.parseColor("#2563EB")
+        else -> Color.WHITE
+    }
+    val borderColor = when {
+        isSelected && isPrayer -> Color.WHITE
+        isSelected -> Color.WHITE
+        else -> Color.parseColor("#94A3B8")
+    }
+
+    val rect = RectF(4f, 4f, w - 4f, h - 12f)
+    val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = bgColor
+    }
+    val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2.6f
+        color = borderColor
+    }
+    canvas.drawRoundRect(rect, 15f, 15f, fill)
+    canvas.drawRoundRect(rect, 15f, 15f, border)
+
+    val ptr = Path().apply {
+        moveTo(w / 2f - 7f, rect.bottom)
+        lineTo(w / 2f + 7f, rect.bottom)
+        lineTo(w / 2f, h - 3f)
+        close()
+    }
+    canvas.drawPath(ptr, fill)
+
+    val tx = (w - textW) / 2f
+    val ty = rect.centerY() - ((textPaint.descent() + textPaint.ascent()) / 2f)
+    canvas.drawText(label, tx, ty, textPaint)
+    return bmp
 }
 
 internal fun createDestinationPinBitmap(): Bitmap {
@@ -698,9 +957,10 @@ internal fun createPrayerStopPinBitmap(): Bitmap {
 }
 
 internal fun createYellowCarBitmap(): Bitmap =
-    YellowCar3DPuck.renderBitmap(sizePx = 152, relativeHeadingDeg = 0f, tiltDeg = 58f)
+    YellowCar3DPuck.renderBitmap(sizePx = 148, relativeHeadingDeg = 0f, tiltDeg = 56f)
 
 private const val MAX_ROUTES = 4
 private const val DESTINATION_PIN_IMAGE = "destination-drop-pin"
 private const val PRAYER_STOP_PIN_IMAGE = "prayer-stop-mosque-pin"
+private const val MOSQUE_POI_BADGE_IMAGE = "mosque-poi-badge"
 internal const val YELLOW_CAR_IMAGE = "navigation-yellow-car"

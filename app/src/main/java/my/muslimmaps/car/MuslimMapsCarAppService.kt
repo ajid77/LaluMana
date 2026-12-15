@@ -157,13 +157,18 @@ private class MuslimMapsCarSession : Session() {
                     ).firstOrNull() ?: basePlan
                 }
             }.onSuccess { plan ->
+                CarInProcessNavigator.resetForNewDrive()
                 val playDoa = DoaKenderaanManager.evaluateAndConsumeTrigger(carContext, plan.distanceMeters)
                 GuidanceState.start(plan, origin, showDoaBanner = playDoa)
-                ContextCompat.startForegroundService(
-                    carContext,
-                    Intent(carContext, NavigationTrackingService::class.java)
-                        .putExtra(NavigationTrackingService.EXTRA_PLAY_DOA, playDoa),
-                )
+                runCatching {
+                    ContextCompat.startForegroundService(
+                        carContext,
+                        Intent(carContext, NavigationTrackingService::class.java)
+                            .putExtra(NavigationTrackingService.EXTRA_PLAY_DOA, playDoa),
+                    )
+                }.onFailure {
+                    if (playDoa) CarInProcessNavigator.playDoaFromCarContext(carContext)
+                }
             }.onFailure {
                 CarToast.makeText(carContext, "Gagal mengira laluan", CarToast.LENGTH_LONG).show()
             }
@@ -177,7 +182,7 @@ private class MuslimMapsCarSession : Session() {
             connectTimeout = 7_000
             readTimeout = 7_000
             setRequestProperty("Accept", "application/json")
-            setRequestProperty("User-Agent", "LaluMana/1.1.0 AndroidAuto")
+            setRequestProperty("User-Agent", "LaluMana/1.2.0 AndroidAuto")
         }
         return try {
             if (conn.responseCode !in 200..299) return null

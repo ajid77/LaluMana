@@ -206,36 +206,75 @@ internal class CarHudOverlayView(
             },
         )
 
-        // 3. Speedometer Bulat ala Waze (Bawah Kiri semasa memandu)
+        // 3. Lencana Berkembar HAD LAJU (Papan Tanda Putih-Merah) + Speedometer Digital KM/h (Bawah Kiri)
         speedCard.apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Color.argb(232, 17, 24, 39))
-                setStroke(dp(2), Color.rgb(52, 211, 153))
-            }
-            speedValueText.apply {
-                setTextColor(Color.WHITE)
-                setTextSize(TypedValue.COMPLEX_UNIT_PX, dpF(16f))
-                typeface = Typeface.DEFAULT_BOLD
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = pillBg(
+                fillColor = Color.argb(236, 17, 24, 39),
+                strokeColor = Color.rgb(52, 211, 153),
+                radiusPx = dpF(14f),
+                strokePx = dp(2),
+            )
+            setPadding(dp(6), dp(5), dp(10), dp(5))
+
+            val limitBox = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                text = "0"
+                background = pillBg(
+                    fillColor = Color.WHITE,
+                    strokeColor = Color.rgb(211, 47, 47),
+                    radiusPx = dpF(9f),
+                    strokePx = dp(2),
+                )
+                setPadding(dp(5), dp(2), dp(5), dp(2))
+                val limitHeader = TextView(context).apply {
+                    text = "HAD LAJU"
+                    setTextColor(Color.rgb(31, 41, 55))
+                    setTextSize(TypedValue.COMPLEX_UNIT_PX, dpF(7.2f))
+                    typeface = Typeface.DEFAULT_BOLD
+                    gravity = Gravity.CENTER
+                }
+                speedUnitText.apply {
+                    text = "60"
+                    setTextColor(Color.rgb(183, 28, 28))
+                    setTextSize(TypedValue.COMPLEX_UNIT_PX, dpF(14f))
+                    typeface = Typeface.DEFAULT_BOLD
+                    gravity = Gravity.CENTER
+                }
+                addView(limitHeader)
+                addView(speedUnitText)
             }
-            speedUnitText.apply {
-                setTextColor(Color.rgb(167, 243, 208))
-                setTextSize(TypedValue.COMPLEX_UNIT_PX, dpF(9f))
-                typeface = Typeface.DEFAULT_BOLD
+
+            val actualCol = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                text = "km/j"
+                setPadding(dp(8), 0, dp(2), 0)
+                speedValueText.apply {
+                    setTextColor(Color.WHITE)
+                    setTextSize(TypedValue.COMPLEX_UNIT_PX, dpF(19f))
+                    typeface = Typeface.DEFAULT_BOLD
+                    gravity = Gravity.CENTER
+                    text = "0"
+                }
+                val kmhCaption = TextView(context).apply {
+                    text = "KM/h"
+                    setTextColor(Color.rgb(167, 243, 208))
+                    setTextSize(TypedValue.COMPLEX_UNIT_PX, dpF(9f))
+                    typeface = Typeface.DEFAULT_BOLD
+                    gravity = Gravity.CENTER
+                }
+                addView(speedValueText)
+                addView(kmhCaption)
             }
-            addView(speedValueText)
-            addView(speedUnitText)
+
+            addView(limitBox)
+            addView(actualCol)
             visibility = GONE
         }
         safeAreaContainer.addView(
             speedCard,
-            LayoutParams(dp(54), dp(54), Gravity.BOTTOM or Gravity.START).apply {
+            LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.START).apply {
                 marginStart = dp(8)
                 bottomMargin = dp(8)
             },
@@ -373,7 +412,17 @@ internal class CarHudOverlayView(
             speedCard.visibility = VISIBLE
             idleQuotePill.visibility = GONE
             val kmh = snapshot.currentSpeedKmh.toInt().coerceAtLeast(0)
+            val limit = snapshot.currentSpeedLimitKmh.coerceIn(20, 130)
+            val over = snapshot.isOverSpeedLimit || (kmh - limit >= 5)
+            speedUnitText.text = limit.toString()
             speedValueText.text = kmh.toString()
+            speedValueText.setTextColor(if (over) Color.rgb(255, 82, 82) else Color.WHITE)
+            speedCard.background = pillBg(
+                fillColor = if (over) Color.argb(242, 127, 29, 29) else Color.argb(236, 17, 24, 39),
+                strokeColor = if (over) Color.rgb(255, 82, 82) else Color.rgb(52, 211, 153),
+                radiusPx = dpF(14f),
+                strokePx = dp(2),
+            )
         } else {
             speedCard.visibility = GONE
             idleQuotePill.visibility = VISIBLE

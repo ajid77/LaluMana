@@ -201,16 +201,18 @@ internal object YellowCar3DPuck {
         }.coerceAtLeast(0.8f)
     }
 
-    private val bitmapCache = LruCache<Int, Bitmap>(64)
+    private val bitmapCache = LruCache<Int, Bitmap>(96)
 
-    fun quantizeAngleKey(relativeHeadingDeg: Float, tiltDeg: Float, rollDeg: Float, braking: Boolean): Int {
+    fun quantizeAngleKey(sizePx: Int, relativeHeadingDeg: Float, tiltDeg: Float, rollDeg: Float, braking: Boolean): Int {
+        val sBucket = (sizePx / 8).coerceIn(8, 36)
         val hStep = (((relativeHeadingDeg % 360f) + 360f) % 360f / 3f).roundToInt() % 120
         val tStep = (tiltDeg.coerceIn(0f, 75f) / 2f).roundToInt()
         val rStep = (rollDeg.coerceIn(-14f, 14f) / 2f).roundToInt() + 10
         val bFlag = if (braking) 1 else 0
-        return (((hStep * 64 + tStep) * 32 + rStep) * 2) + bFlag
+        return ((((sBucket * 128 + hStep) * 64 + tStep) * 32 + rStep) * 2) + bFlag
     }
 
+    @Synchronized
     fun getOrRenderCachedBitmap(
         sizePx: Int = 152,
         relativeHeadingDeg: Float = 0f,
@@ -218,7 +220,7 @@ internal object YellowCar3DPuck {
         rollDeg: Float = 0f,
         braking: Boolean = false,
     ): Pair<Int, Bitmap> {
-        val key = quantizeAngleKey(relativeHeadingDeg, tiltDeg, rollDeg, braking)
+        val key = quantizeAngleKey(sizePx, relativeHeadingDeg, tiltDeg, rollDeg, braking)
         val cached = bitmapCache.get(key)
         if (cached != null && !cached.isRecycled) return key to cached
         val fresh = renderBitmap(

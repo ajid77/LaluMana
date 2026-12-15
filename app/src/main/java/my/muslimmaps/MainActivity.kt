@@ -21,6 +21,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
@@ -92,7 +93,10 @@ import my.muslimmaps.ui.ArrivalConfirmationOverlayCard
 import my.muslimmaps.ui.CleanFramelessYellowTriangleAlert
 import my.muslimmaps.ui.CreditsAttributionFooter
 import my.muslimmaps.ui.IconicStreetQuoteText
+import my.muslimmaps.ui.MapLayerAndRecenterFloatingButtons
 import my.muslimmaps.ui.MiniThreeLineMenuButton
+import my.muslimmaps.ui.OpenStreetMapBadgePill
+import my.muslimmaps.ui.SpeedLimitAndKmhOverlayBadge
 import my.muslimmaps.ui.SystematicMiniMenuDrawer
 import my.muslimmaps.ui.QuickDestinationIconBoxOverlay
 import my.muslimmaps.ui.TripSynopsisFullModal
@@ -682,6 +686,8 @@ private fun LaluManaHome(
     var showMainHamburgerMenu by remember { mutableStateOf(false) }
     var showNavAudioMenu by remember { mutableStateOf(false) }
     var showAndroidAutoDialog by remember { mutableStateOf(false) }
+    var recenterTrigger by remember { mutableIntStateOf(0) }
+    var isMapCameraDetached by remember { mutableStateOf(false) }
     var quickTags by remember { mutableStateOf(QuickTagRepository.readAll(context)) }
     var editingQuickTag by remember { mutableStateOf<SavedQuickTag?>(null) }
 
@@ -1436,6 +1442,10 @@ private fun LaluManaHome(
             carBraking = guidanceSnapshot.isBraking,
             gpsSignalLost = guidanceSnapshot.gpsSignalLost,
             liveTrafficEnabled = guidanceSnapshot.liveTrafficOverlayOn,
+            mapTheme = guidanceSnapshot.mapTheme,
+            carProjectionActive = guidanceSnapshot.carProjectionSurfaceActive,
+            recenterTrigger = recenterTrigger,
+            onCameraDetachedChange = { detached -> isMapCameraDetached = detached },
             traveledFraction = guidanceSnapshot.traveledFraction,
             onSelectRouteOnMap = { tappedIdx ->
                 if (tappedIdx in routeAlternatives.indices) {
@@ -1647,12 +1657,15 @@ private fun LaluManaHome(
                     }
                 }
 
-                // Pilihan Ikon "Masjid Berdekatan" tepat di bawah Box Carian Navigasi (dikawal dari Menu -> Perjalanan)
-                if (showMosqueIconUnderSearch || mosqueOnlyFilter) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
+                // Cip Kategori Pantas OpenStreetMap Ala Vela Maps di bawah Box Carian Navigasi
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    if (showMosqueIconUnderSearch || mosqueOnlyFilter) {
                         Surface(
                             onClick = {
                                 val nextState = !mosqueOnlyFilter
@@ -1680,7 +1693,7 @@ private fun LaluManaHome(
                             shadowElevation = 6.dp,
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
@@ -1688,14 +1701,48 @@ private fun LaluManaHome(
                                     imageVector = AppVectorIcons.mosque,
                                     contentDescription = "Masjid Berdekatan",
                                     tint = if (mosqueOnlyFilter) Color.White else Color(0xFF065F46),
-                                    modifier = Modifier.size(16.dp),
+                                    modifier = Modifier.size(15.dp),
                                 )
                                 Text(
                                     text = "Masjid Berdekatan",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = if (mosqueOnlyFilter) Color.White else Color(0xFF065F46),
-                                    softWrap = true,
+                                )
+                            }
+                        }
+                    }
+
+                    listOf(
+                        Triple("Makan", "restoran", Color(0xFFD97706)),
+                        Triple("Stesen Minyak", "petronas shell", Color(0xFF2563EB)),
+                        Triple("R&R / Parkir", "hentian parkir", Color(0xFF475569)),
+                    ).forEach { (chipLabel, searchKw, chipColor) ->
+                        Surface(
+                            onClick = {
+                                mosqueOnlyFilter = false
+                                suppressSuggestionFetch = false
+                                query = searchKw
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
+                            border = BorderStroke(1.1.dp, chipColor.copy(alpha = 0.55f)),
+                            tonalElevation = 3.dp,
+                            shadowElevation = 5.dp,
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Canvas(modifier = Modifier.size(8.dp)) {
+                                    drawCircle(color = chipColor)
+                                }
+                                Text(
+                                    text = chipLabel,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color(0xFF1F2937),
                                 )
                             }
                         }
@@ -2056,6 +2103,19 @@ private fun LaluManaHome(
                 }
             }
 
+            // Overlay HAD LAJU Kawasan + Speedometer Digital "KM/h" (bertukar merah apabila melebihi had laju)
+            if (guidanceSnapshot.mandatoryRerouteNotice == null) {
+                SpeedLimitAndKmhOverlayBadge(
+                    currentSpeedKmh = guidanceSnapshot.currentSpeedKmh,
+                    speedLimitKmh = guidanceSnapshot.currentSpeedLimitKmh,
+                    isOverSpeedLimit = guidanceSnapshot.isOverSpeedLimit,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .navigationBarsPadding()
+                        .padding(start = 12.dp, bottom = 86.dp),
+                )
+            }
+
             // Overlay Bawah Navigasi Aktif: ETA Tiba & Jumlah Keseluruhan Tempoh Sesi Aplikasi (reset apabila exit)
             if (guidanceSnapshot.mandatoryRerouteNotice == null) {
                 ActiveNavBottomTelemetryBar(
@@ -2283,7 +2343,7 @@ private fun LaluManaHome(
                                         Text(text = "Kemudahan: $fac", style = MaterialTheme.typography.bodySmall, softWrap = true)
                                     }
                                     info?.openingHours?.takeIf { it.isNotBlank() }?.let { hours ->
-                                        Text(text = "Waktu operasi: $hours", style = MaterialTheme.typography.bodySmall, softWrap = true)
+                                        Text(text = "Waktu operasi: ${TimeFormat12h.convertAny24hTokensInText(hours)}", style = MaterialTheme.typography.bodySmall, softWrap = true)
                                     }
                                     info?.phone?.takeIf { it.isNotBlank() }?.let { tel ->
                                         Text(text = "Telefon: $tel", style = MaterialTheme.typography.bodySmall, softWrap = true)
@@ -2608,7 +2668,7 @@ private fun LaluManaHome(
                                     softWrap = true,
                                 )
                                 Text(
-                                    text = "v1.1.0",
+                                    text = "v1.2.0",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = Color(0xFF059669),
                                     fontWeight = FontWeight.Bold,
@@ -2640,6 +2700,40 @@ private fun LaluManaHome(
                     }
                 }
             }
+        }
+
+        // [OVERLAY 0] BUTANG TERAPUNG GAYA VELA MAPS: PENUKAR TEMA PETA OSM + BUTANG KHAS KEMBALI KE LOKASI SEMASA (RECENTER)
+        val rightControlsBottomOffset = when {
+            navigating && guidanceSnapshot.mandatoryRerouteNotice != null -> 395.dp
+            navigating -> 152.dp
+            destination != null && routeAlternatives.isNotEmpty() -> 450.dp
+            destination != null -> 365.dp
+            else -> 98.dp
+        }
+        MapLayerAndRecenterFloatingButtons(
+            mapTheme = guidanceSnapshot.mapTheme,
+            isCameraDetached = isMapCameraDetached,
+            onCycleMapTheme = {
+                val nextTheme = GuidanceState.cycleMapTheme(context)
+                message = "Tema peta: ${nextTheme.titleMs}"
+            },
+            onRecenterLocation = {
+                recenterTrigger++
+            },
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(end = 16.dp, bottom = rightControlsBottomOffset),
+        )
+
+        if (!navigating && destination == null) {
+            OpenStreetMapBadgePill(
+                isDarkMap = guidanceSnapshot.mapTheme.isDark,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .navigationBarsPadding()
+                    .padding(start = 12.dp, bottom = 78.dp),
+            )
         }
 
         // [OVERLAY 1] IKON SEGI TIGA KUNING ALERT TANPA BULATAN LUAR (HANYA MUNCUL KETIKA NAVIGASI TELAH BERMULA SAHAJA)
@@ -3003,6 +3097,10 @@ private fun LaluManaHome(
                 liveTrafficOn = guidanceSnapshot.liveTrafficOverlayOn,
                 onToggleLiveTraffic = { nextTraffic ->
                     GoogleLiveTrafficRepository.setEnabled(context, nextTraffic)
+                },
+                mapTheme = guidanceSnapshot.mapTheme,
+                onSelectMapTheme = { chosenTheme ->
+                    GuidanceState.setMapTheme(chosenTheme, context)
                 },
                 onOpenAndroidAutoSetup = {
                     showAndroidAutoDialog = true
@@ -3766,7 +3864,7 @@ private suspend fun computePrayerInterceptForecast(
 
     return PrayerInterceptForecast(
         prayerName = finalPrayerName,
-        prayerClock = finalPrayerTime.toLocalTime().toString(),
+        prayerClock = TimeFormat12h.format(finalPrayerTime),
         prayerDateTime = finalPrayerTime,
         zoneCode = finalZone.code,
         minutesUntilPrayer = minsLeft,

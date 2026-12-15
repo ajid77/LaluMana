@@ -262,7 +262,7 @@ internal class SearchDestinationCarScreen(
             connectTimeout = 7_000
             readTimeout = 7_000
             setRequestProperty("Accept", "application/json")
-            setRequestProperty("User-Agent", "LaluMana/1.1.0 AndroidAuto")
+            setRequestProperty("User-Agent", "LaluMana/1.2.0 AndroidAuto")
         }
         return try {
             if (conn.responseCode !in 200..299) return emptyList()

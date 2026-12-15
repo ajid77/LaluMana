@@ -17,6 +17,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import my.muslimmaps.prayer.PrayerScheduleHelper
 import my.muslimmaps.prayer.PrayerStatusSummary
+import my.muslimmaps.prayer.TimeFormat12h
 
 /**
  * Memaparkan jadual 5 waktu solat JAKIM mengikut zon GPS semasa pemandu di skrin Android Auto.
@@ -99,11 +100,11 @@ internal class PrayerTimesCarScreen(
         } else {
             val day = currentSummary.today
             val prayers = listOf(
-                "Subuh" to "${day.subuh} (Syuruk ${day.syuruk})",
-                "Zohor" to day.zohor,
-                "Asar" to day.asar,
-                "Maghrib" to day.maghrib,
-                "Isyak" to day.isyak,
+                "Subuh" to "${TimeFormat12h.formatRaw24hClock(day.subuh)} (Syuruk ${TimeFormat12h.formatRaw24hClock(day.syuruk)})",
+                "Zohor" to TimeFormat12h.formatRaw24hClock(day.zohor),
+                "Asar" to TimeFormat12h.formatRaw24hClock(day.asar),
+                "Maghrib" to TimeFormat12h.formatRaw24hClock(day.maghrib),
+                "Isyak" to TimeFormat12h.formatRaw24hClock(day.isyak),
             )
             for ((name, timeLabel) in prayers) {
                 val isNext = name == currentSummary.upcomingName

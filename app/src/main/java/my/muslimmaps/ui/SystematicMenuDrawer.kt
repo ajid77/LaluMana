@@ -32,6 +32,7 @@ import my.muslimmaps.navigation.DoaKenderaanManager
 import my.muslimmaps.navigation.DoaSettings
 import my.muslimmaps.navigation.DoaTriggerMode
 import my.muslimmaps.navigation.FamousMaleQari
+import my.muslimmaps.navigation.MapVisualTheme
 import my.muslimmaps.navigation.NavAudioMode
 import my.muslimmaps.prayer.MusafirPrayerMode
 
@@ -119,6 +120,8 @@ fun SystematicMiniMenuDrawer(
     onToggleScreenAlwaysOn: (Boolean) -> Unit,
     liveTrafficOn: Boolean,
     onToggleLiveTraffic: (Boolean) -> Unit,
+    mapTheme: MapVisualTheme = MapVisualTheme.VELA_DAY,
+    onSelectMapTheme: (MapVisualTheme) -> Unit = {},
     onOpenAndroidAutoSetup: () -> Unit,
     musafirMode: MusafirPrayerMode,
     musafirDistanceKm: Int,
@@ -224,7 +227,7 @@ fun SystematicMiniMenuDrawer(
                                 softWrap = true,
                             )
                             Text(
-                                text = "v1.1.0 | Navigasi Komuniti & Musafir",
+                                text = "v1.2.0 | Navigasi Komuniti & Musafir",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color(0xFFA7F3D0),
                                 softWrap = true,
@@ -335,6 +338,50 @@ fun SystematicMiniMenuDrawer(
                                     checked = screenAlwaysOn,
                                     onCheckedChange = onToggleScreenAlwaysOn,
                                 )
+                            }
+                        }
+
+                        // Sub-menu 1.2b: Tema Peta OpenStreetMap (Ala Vela Maps)
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(7.dp),
+                            ) {
+                                Text(
+                                    text = "Gaya Peta OpenStreetMap",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    softWrap = true,
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    MapVisualTheme.entries.forEach { tOpt ->
+                                        val chosen = mapTheme == tOpt
+                                        Surface(
+                                            onClick = { onSelectMapTheme(tOpt) },
+                                            shape = RoundedCornerShape(9.dp),
+                                            color = if (chosen) Color(0xFF065F46) else Color.White,
+                                            border = BorderStroke(1.dp, if (chosen) Color(0xFF065F46) else Color(0xFFA7F3D0)),
+                                            modifier = Modifier.weight(1f),
+                                        ) {
+                                            Text(
+                                                text = tOpt.shortBadge.removePrefix("Peta: "),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (chosen) Color.White else Color(0xFF065F46),
+                                                textAlign = TextAlign.Center,
+                                                modifier = Modifier.padding(vertical = 6.dp, horizontal = 4.dp),
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
 
@@ -804,7 +851,7 @@ fun SystematicMiniMenuDrawer(
                                     softWrap = true,
                                 )
                                 Text(
-                                    text = "Versi: LaluMana? v1.1.0 | Lesen GNU GPLv3",
+                                    text = "Versi: LaluMana? v1.2.0 | Lesen GNU GPLv3",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = Color(0xFF047857),
                                     fontWeight = FontWeight.SemiBold,

@@ -37,7 +37,9 @@ import my.muslimmaps.navigation.NavigationDestination
 import my.muslimmaps.navigation.NavigationTrackingService
 import my.muslimmaps.navigation.RoutePoint
 import my.muslimmaps.prayer.PrayerScheduleHelper
+import androidx.car.app.navigation.NavigationManager
 import my.muslimmaps.prayer.PrayerStatusSummary
+import my.muslimmaps.prayer.TimeFormat12h
 
 /**
  * Skrin carian Masjid & Surau terdekat pada Android Auto, lengkap dengan info waktu solat JAKIM semasa.
@@ -135,7 +137,7 @@ internal class NearbyMosquesCarScreen(
 
         val headerTitle = prayerSummary?.let { summary ->
             val name = summary.upcomingName
-            val clock = summary.upcomingTime?.toLocalTime()?.toString()
+            val clock = summary.upcomingTime?.let { TimeFormat12h.format(it) }
             if (name != null && clock != null) "Masjid | $name $clock" else "Masjid & Surau Terdekat"
         } ?: "Masjid & Surau Terdekat"
 
@@ -218,12 +220,19 @@ internal class NearbyMosquesCarScreen(
                 )
             }.onSuccess { plan ->
                 mapRenderer.clearMosquePins()
+                CarInProcessNavigator.resetForNewDrive()
                 val playDoa = DoaKenderaanManager.evaluateAndConsumeTrigger(carContext, plan.distanceMeters)
+                runCatching { carContext.getCarService(NavigationManager::class.java).navigationStarted() }
                 GuidanceState.start(plan, origin, showDoaBanner = playDoa)
-                ContextCompat.startForegroundService(
-                    carContext,
-                    Intent(carContext, NavigationTrackingService::class.java).putExtra(NavigationTrackingService.EXTRA_PLAY_DOA, playDoa)
-                )
+                runCatching {
+                    ContextCompat.startForegroundService(
+                        carContext,
+                        Intent(carContext, NavigationTrackingService::class.java).putExtra(NavigationTrackingService.EXTRA_PLAY_DOA, playDoa)
+                    )
+                }.onFailure {
+                    if (playDoa) CarInProcessNavigator.playDoaFromCarContext(carContext)
+                }
+                mapRenderer.recenterOnDriver()
                 screenManager.popToRoot()
             }.onFailure {
                 isLoading = false

@@ -32,7 +32,7 @@ internal class ArrivalCarScreen(
             .setBackgroundColor(CarColor.GREEN)
             .setOnClickListener {
                 GuidanceState.confirmArrivalAndShowSynopsis()
-                carContext.stopService(Intent(carContext, NavigationTrackingService::class.java))
+                runCatching { carContext.startService(Intent(carContext, NavigationTrackingService::class.java).setAction(NavigationTrackingService.ACTION_STOP_NAVIGATION)) }
                 val synopsis = GuidanceState.snapshot.completedTripSynopsis
                 if (synopsis != null) {
                     screenManager.pop()
@@ -97,8 +97,8 @@ internal class TripSynopsisCarScreen(
                 .addText(String.format(Locale.US, "Kelajuan Maksima: %.1f km/j", synopsis.maxSpeedKmh))
                 .build(),
             Row.Builder()
-                .setTitle("Berhenti 0 km/j (> 1 Minit): ${synopsis.zeroSpeedStopsOverOneMinCount} kali")
-                .addText("Indikator kesesakan trafik jam sepanjang perjalanan")
+                .setTitle("Berhenti 0 km/j (> 1m): ${synopsis.zeroSpeedStopsOverOneMinCount}x | Had Laju: ${synopsis.speedLimitExceedCount}x")
+                .addText(synopsis.worstOverspeedSummary ?: "Tiada pelanggaran had laju direkodkan")
                 .build(),
             Row.Builder()
                 .setTitle("Ringkasan Insiden Dilaporkan")

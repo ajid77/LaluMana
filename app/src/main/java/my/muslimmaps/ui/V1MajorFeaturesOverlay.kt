@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.sp
 import my.muslimmaps.navigation.ArrivalConfirmationPrompt
 import my.muslimmaps.navigation.GuidanceState
 import my.muslimmaps.navigation.LiveTrafficGrade
+import my.muslimmaps.navigation.MapVisualTheme
 import my.muslimmaps.navigation.TripSynopsisReport
 import my.muslimmaps.places.QuickTagSlot
 import my.muslimmaps.places.SavedQuickTag
@@ -537,6 +538,16 @@ fun TripSynopsisFullModal(
                     },
                 )
 
+                val speedAccent = if (synopsis.speedLimitExceedCount > 0) Color(0xFFB71C1C) else Color(0xFF059669)
+                SynopsisMetricCard(
+                    iconKind = "SPEED_LIMIT",
+                    accentColor = speedAccent,
+                    label = "Rekod Melebihi Had Laju Kawasan",
+                    bigValue = if (synopsis.speedLimitExceedCount == 0) "Patuh Had Laju (0 kali)" else "${synopsis.speedLimitExceedCount} kali melebihi had",
+                    subNote = synopsis.worstOverspeedSummary
+                        ?: "Alhamdulillah, pemanduan anda kekal mematuhi had laju kawasan sepanjang perjalanan.",
+                )
+
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = Color(0xFFFFFBEB),
@@ -700,6 +711,10 @@ private fun SynopsisMetricIcon(kind: String, tint: Color) {
                 }
                 drawPath(bolt, tint, style = st)
             }
+            "SPEED_LIMIT" -> {
+                drawCircle(tint, radius = w * 0.41f, style = st)
+                drawLine(tint, Offset(w * 0.30f, h * 0.65f), Offset(w * 0.70f, h * 0.35f), strokeWidth = 2.2.dp.toPx(), cap = StrokeCap.Round)
+            }
             "JAM_STOP" -> {
                 val oct = Path().apply {
                     moveTo(w * 0.34f, h * 0.12f)
@@ -762,6 +777,197 @@ fun CreditsAttributionFooter(modifier: Modifier = Modifier) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             softWrap = true,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+        )
+    }
+}
+
+
+/**
+ * [7] Lencana Berkembar HAD LAJU Kawasan + Speedometer Digital "KM/h" (ala Vela Maps 05-navigation):
+ * Bertukar merah terang apabila pemandu melebihi had laju kawasan (>= Had + 5 km/j).
+ */
+@Composable
+fun SpeedLimitAndKmhOverlayBadge(
+    currentSpeedKmh: Float,
+    speedLimitKmh: Int,
+    isOverSpeedLimit: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val speedInt = currentSpeedKmh.toInt().coerceAtLeast(0)
+    val safeLimit = speedLimitKmh.coerceIn(20, 130)
+    val overNow = isOverSpeedLimit || (speedInt - safeLimit >= 5)
+
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(16.dp),
+        color = if (overNow) Color(0xFF7F1D1D).copy(alpha = 0.96f) else Color(0xFF111827).copy(alpha = 0.94f),
+        border = BorderStroke(2.dp, if (overNow) Color(0xFFFF5252) else Color(0xFF34D399)),
+        shadowElevation = 8.dp,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            // Papan tanda putih berbingkai merah HAD LAJU
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = Color.White,
+                border = BorderStroke(2.4.dp, Color(0xFFD32F2F)),
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        text = "HAD",
+                        fontSize = 8.sp,
+                        lineHeight = 9.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color(0xFF1F2937),
+                    )
+                    Text(
+                        text = "LAJU",
+                        fontSize = 8.sp,
+                        lineHeight = 9.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color(0xFF1F2937),
+                    )
+                    Text(
+                        text = safeLimit.toString(),
+                        fontSize = 16.sp,
+                        lineHeight = 18.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color(0xFFB71C1C),
+                    )
+                }
+            }
+
+            // Bacaan Kelajuan Semasa KM/h
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.padding(end = 4.dp),
+            ) {
+                Text(
+                    text = speedInt.toString(),
+                    fontSize = 24.sp,
+                    lineHeight = 26.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = if (overNow) Color(0xFFFF8A80) else Color.White,
+                )
+                Text(
+                    text = if (overNow) "KM/h (!)" else "KM/h",
+                    fontSize = 10.sp,
+                    lineHeight = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (overNow) Color(0xFFFFCDD2) else Color(0xFFA7F3D0),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * [8] Butang Terapung Gaya Vela Maps:
+ * - Penukar Lapisan / Tema Peta OpenStreetMap (Cerah Kontras / Malam Gelap / Klasik 3D)
+ * - Butang Khas "Kembali ke Lokasi Semasa" (Recenter Crosshair)
+ */
+@Composable
+fun MapLayerAndRecenterFloatingButtons(
+    mapTheme: MapVisualTheme,
+    isCameraDetached: Boolean,
+    onCycleMapTheme: () -> Unit,
+    onRecenterLocation: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        // Butang Lapisan / Tema Peta OSM
+        Surface(
+            onClick = onCycleMapTheme,
+            shape = RoundedCornerShape(23.dp),
+            color = if (mapTheme.isDark) Color(0xFF1E293B).copy(alpha = 0.95f) else Color.White.copy(alpha = 0.96f),
+            border = BorderStroke(1.2.dp, Color(0xFF059669)),
+            shadowElevation = 7.dp,
+            modifier = Modifier.size(46.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Canvas(modifier = Modifier.size(21.dp)) {
+                    val w = size.width
+                    val h = size.height
+                    val tint = if (mapTheme.isDark) Color(0xFFFDE68A) else Color(0xFF1E293B)
+                    val st = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    val topDiamond = Path().apply {
+                        moveTo(w * 0.50f, h * 0.14f)
+                        lineTo(w * 0.88f, h * 0.38f)
+                        lineTo(w * 0.50f, h * 0.62f)
+                        lineTo(w * 0.12f, h * 0.38f)
+                        close()
+                    }
+                    val bottomChevron = Path().apply {
+                        moveTo(w * 0.14f, h * 0.60f)
+                        lineTo(w * 0.50f, h * 0.84f)
+                        lineTo(w * 0.86f, h * 0.60f)
+                    }
+                    drawPath(topDiamond, tint, style = st)
+                    drawPath(bottomChevron, tint, style = st)
+                }
+            }
+        }
+
+        // Butang Khas Kembali Semula ke Lokasi Semasa (Recenter GPS Crosshair)
+        Surface(
+            onClick = onRecenterLocation,
+            shape = RoundedCornerShape(24.dp),
+            color = if (isCameraDetached) Color(0xFF2563EB) else Color.White.copy(alpha = 0.96f),
+            border = BorderStroke(
+                width = if (isCameraDetached) 2.dp else 1.3.dp,
+                color = if (isCameraDetached) Color.White else Color(0xFF2563EB),
+            ),
+            shadowElevation = 8.dp,
+            modifier = Modifier.size(48.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Canvas(modifier = Modifier.size(22.dp)) {
+                    val w = size.width
+                    val h = size.height
+                    val tint = if (isCameraDetached) Color.White else Color(0xFF2563EB)
+                    val st = Stroke(width = 2.1.dp.toPx(), cap = StrokeCap.Round)
+                    drawCircle(tint, radius = w * 0.32f, style = st)
+                    drawCircle(tint, radius = w * 0.12f)
+                    drawLine(tint, Offset(w * 0.50f, h * 0.06f), Offset(w * 0.50f, h * 0.22f), strokeWidth = 2.1.dp.toPx(), cap = StrokeCap.Round)
+                    drawLine(tint, Offset(w * 0.50f, h * 0.78f), Offset(w * 0.50f, h * 0.94f), strokeWidth = 2.1.dp.toPx(), cap = StrokeCap.Round)
+                    drawLine(tint, Offset(w * 0.06f, h * 0.50f), Offset(w * 0.22f, h * 0.50f), strokeWidth = 2.1.dp.toPx(), cap = StrokeCap.Round)
+                    drawLine(tint, Offset(w * 0.78f, h * 0.50f), Offset(w * 0.94f, h * 0.50f), strokeWidth = 2.1.dp.toPx(), cap = StrokeCap.Round)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * [9] Lencana Atribusi OpenStreetMap Kecil & Bersih ala Vela Maps (01-map / 08-map-light)
+ */
+@Composable
+fun OpenStreetMapBadgePill(
+    isDarkMap: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(8.dp),
+        color = if (isDarkMap) Color(0xFF0F172A).copy(alpha = 0.76f) else Color.White.copy(alpha = 0.82f),
+    ) {
+        Text(
+            text = "\u00A9 OpenStreetMap",
+            fontSize = 10.sp,
+            lineHeight = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = if (isDarkMap) Color(0xFFCBD5E1) else Color(0xFF475569),
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
         )
     }
 }

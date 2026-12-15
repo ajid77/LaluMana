@@ -52,6 +52,7 @@ import my.muslimmaps.prayer.LivePrayerOverlayModel
 import my.muslimmaps.prayer.MusafirPrayerMode
 import my.muslimmaps.prayer.PrayerJourneyPlanner
 import my.muslimmaps.prayer.PrayerScheduleHelper
+import my.muslimmaps.prayer.TimeFormat12h
 import my.muslimmaps.report.CommunityHazardRepository
 import my.muslimmaps.traffic.GoogleLiveTrafficRepository
 import org.maplibre.android.MapLibre
@@ -118,8 +119,11 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
     private var previewMosques: List<NearbyPrayerPlace> = emptyList()
     private var ambientMosques: List<NearbyPrayerPlace> = emptyList()
     private var visibleArea: Rect? = null
-    private var userZoom: Double = 16.8
+    private var userZoom: Double = 17.2
     var isPanMode: Boolean = false
+    var isCameraDetachedByGesture: Boolean = false
+    private var previewRouteGeometry: List<RoutePoint>? = null
+    private var appliedThemeId: String = ""
 
     @Volatile
     private var liveFreeDrivePoint: RoutePoint? = null
@@ -175,6 +179,8 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
             }
             if (!GuidanceState.snapshot.active) {
                 renderSnapshot(GuidanceState.snapshot)
+            } else {
+                CarInProcessNavigator.onCarPassiveFix(fix)
             }
         }
     }
@@ -272,6 +278,7 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
         overlay.startSensors()
         mainHandler.post(hudSecondTicker)
 
+        GuidanceState.setCarProjectionSurfaceActive(true)
         view.getMapAsync { map ->
             carMap = map
             map.uiSettings.apply {
@@ -281,7 +288,14 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
             }
             applyVisiblePadding()
 
-            map.setStyle(Style.Builder().fromUri("https://tiles.openfreemap.org/styles/liberty")) { style ->
+            val initTheme = GuidanceState.snapshot.mapTheme
+            appliedThemeId = initTheme.id
+            loadCarMapStyle(map, initTheme.styleUrl)
+        }
+    }
+
+    private fun loadCarMapStyle(map: MapLibreMap, styleUrl: String) {
+        map.setStyle(Style.Builder().fromUri(styleUrl)) { style ->
                 val trafficTiles = TileSet("2.2.0", GoogleLiveTrafficRepository.TRAFFIC_TILE_URL).apply {
                     maxZoom = 16f
                 }
@@ -423,7 +437,6 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
                 renderSnapshot(GuidanceState.snapshot)
                 startFrameLoop()
             }
-        }
     }
 
     private fun startFrameLoop() {
@@ -439,6 +452,11 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
 
     private fun stepAnimationFrame(frameNanos: Long) {
         val map = carMap ?: return
+        if (state.mapTheme.id != appliedThemeId) {
+            appliedThemeId = state.mapTheme.id
+            loadCarMapStyle(map, state.mapTheme.styleUrl)
+            return
+        }
         val style = map.style ?: return
         val state = GuidanceState.snapshot
         if (!state.active) return
@@ -449,7 +467,7 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
             Feature.fromGeometry(Point.fromLngLat(motionEngine.displayLon, motionEngine.displayLat)),
         )
 
-        if (!isPanMode && previewMosques.isEmpty()) {
+        if (!isPanMode && !isCameraDetachedByGesture && previewMosques.isEmpty() && previewRouteGeometry == null) {
             val pad = computeCameraPadding()
             val follow = CameraPosition.Builder()
                 .target(LatLng(motionEngine.displayLat, motionEngine.displayLon))
@@ -499,7 +517,7 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
     }
 
     override fun onScroll(distanceX: Float, distanceY: Float) {
-        if (!isPanMode) return
+        isCameraDetachedByGesture = true
         carMap?.scrollBy(-distanceX, -distanceY)
     }
 
@@ -518,7 +536,35 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
 
     fun recenterOnDriver() {
         isPanMode = false
+        isCameraDetachedByGesture = false
+        previewRouteGeometry = null
         val state = GuidanceState.snapshot
+        val posNow = (if (state.active) state.currentLocation else null) ?: resolveLiveOrFallbackLocation()
+        if (posNow != null && state.active) {
+            val pad = computeCameraPadding()
+            val navZoom = userZoom.coerceAtLeast(17.2)
+            motionEngine.updateTarget(
+                lat = posNow.latitude,
+                lon = posNow.longitude,
+                bearingDeg = state.bearingDegrees.toDouble(),
+                tiltDeg = 56.0,
+                zoom = navZoom,
+                rollDeg = state.carRollDegrees,
+                speedMps = state.currentSpeedKmh / 3.6f,
+                snapImmediately = true,
+            )
+            carMap?.animateCamera(
+                CameraPosition.Builder()
+                    .target(LatLng(posNow.latitude, posNow.longitude))
+                    .zoom(navZoom)
+                    .bearing(state.bearingDegrees.toDouble())
+                    .tilt(56.0)
+                    .padding(pad[0], pad[1], pad[2], pad[3])
+                    .build()
+                    .let(CameraUpdateFactory::newCameraPosition),
+                420,
+            )
+        }
         val pos = (if (state.active) state.currentLocation else null) ?: resolveLiveOrFallbackLocation()
         if (pos != null && !state.active) {
             val pad = computeCameraPadding()
@@ -575,6 +621,27 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
         }
     }
 
+    fun showRoutePreviewOnMap(plan: RoutePlan, origin: RoutePoint?) {
+        previewRouteGeometry = plan.geometry
+        val map = carMap ?: return
+        val style = map.style ?: return
+        if (plan.geometry.size >= 2) {
+            val line = Feature.fromGeometry(LineString.fromLngLats(plan.geometry.map { Point.fromLngLat(it.longitude, it.latitude) }))
+            style.getSourceAs<GeoJsonSource>("car-route")?.setGeoJson(FeatureCollection.fromFeature(line))
+            val b = LatLngBounds.Builder()
+            origin?.let { b.include(LatLng(it.latitude, it.longitude)) }
+            plan.geometry.forEach { b.include(LatLng(it.latitude, it.longitude)) }
+            runCatching { map.animateCamera(CameraUpdateFactory.newLatLngBounds(b.build(), 95), 500) }
+        }
+    }
+
+    fun clearRoutePreview() {
+        if (previewRouteGeometry == null) return
+        previewRouteGeometry = null
+        lastRenderedGeometry = null
+        renderSnapshot(GuidanceState.snapshot)
+    }
+
     fun clearMosquePins() {
         if (previewMosques.isEmpty()) return
         previewMosques = emptyList()
@@ -610,7 +677,7 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
         }
 
         val activeRoute = if (state.active) state.route else null
-        val activeGeometry = activeRoute?.geometry.orEmpty()
+        val activeGeometry = if (state.active) activeRoute?.geometry.orEmpty() else previewRouteGeometry.orEmpty()
         if (activeGeometry !== lastRenderedGeometry) {
             lastRenderedGeometry = activeGeometry
             val line = if (activeGeometry.size >= 2) {
@@ -677,6 +744,9 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
 
             if (state.active && !wasNavigating) {
                 wasNavigating = true
+                isPanMode = false
+                isCameraDetachedByGesture = false
+                previewRouteGeometry = null
                 navTransitionEndMs = System.currentTimeMillis() + 1_650L
                 val navZoom = userZoom.coerceAtLeast(17.4)
                 motionEngine.updateTarget(
@@ -693,7 +763,7 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
                     Feature.fromGeometry(Point.fromLngLat(pos.longitude, pos.latitude))
                 )
                 applyVisiblePadding()
-                if (!isPanMode && previewMosques.isEmpty()) {
+                if (!isPanMode && !isCameraDetachedByGesture && previewMosques.isEmpty() && previewRouteGeometry == null) {
                     val pad = computeCameraPadding()
                     map.animateCamera(
                         CameraUpdateFactory.newCameraPosition(
@@ -729,7 +799,7 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
                 style.getSourceAs<GeoJsonSource>("car-position")?.setGeoJson(
                     Feature.fromGeometry(Point.fromLngLat(pos.longitude, pos.latitude))
                 )
-                if (!isPanMode && previewMosques.isEmpty()) {
+                if (!isPanMode && !isCameraDetachedByGesture && previewMosques.isEmpty() && previewRouteGeometry == null) {
                     val pad = computeCameraPadding()
                     val targetZoom = if (!centeredInitialGps) {
                         centeredInitialGps = true
@@ -807,7 +877,7 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
                     if (summary != null && upName != null && upTime != null) {
                         val nearestMosqueName = ambientMosques.firstOrNull()?.name ?: summary.zone.name
                         LivePrayerOverlayModel(
-                            titleLine = "$upName ${upTime.toLocalTime()}",
+                            titleLine = "$upName ${TimeFormat12h.format(upTime)}",
                             targetDateTime = upTime,
                             mosqueLine = "Terdekat: $nearestMosqueName",
                             modeBadge = summary.zone.code,
@@ -874,6 +944,7 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
     }
 
     private fun destroyMapSurface() {
+        GuidanceState.setCarProjectionSurfaceActive(false)
         stopFrameLoop()
         mainHandler.removeCallbacks(hudSecondTicker)
         hudOverlay?.stopSensors()
