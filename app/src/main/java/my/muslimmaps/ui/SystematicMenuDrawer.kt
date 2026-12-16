@@ -34,7 +34,13 @@ import my.muslimmaps.backup.SettingsBackupManager
 import my.muslimmaps.car.CarAutoReadiness
 import my.muslimmaps.offline.DownloadedOfflinePackInfo
 import my.muslimmaps.offline.MalaysiaOfflineMapManager
+import my.muslimmaps.navigation.HabitualRouteManager
+import my.muslimmaps.navigation.MalaysiaRouteProfile
+import my.muslimmaps.places.FavouritePlacesRepository
+import my.muslimmaps.places.GoogleHybridSearchEngine
 import my.muslimmaps.places.SearchHistoryRepository
+import my.muslimmaps.safety.MalaysiaSafetyAlertRepository
+import my.muslimmaps.safety.SafetyAlertCategory
 import my.muslimmaps.update.GitHubReleaseInfo
 import my.muslimmaps.update.GitHubReleaseUpdater
 import java.util.Locale
@@ -132,6 +138,9 @@ fun SystematicMiniMenuDrawer(
     onToggleLiveTraffic: (Boolean) -> Unit,
     mapTheme: MapVisualTheme = MapVisualTheme.VELA_DAY,
     onSelectMapTheme: (MapVisualTheme) -> Unit = {},
+    routeProfile: MalaysiaRouteProfile = MalaysiaRouteProfile.PRACTICAL_FAST,
+    onSelectRouteProfile: (MalaysiaRouteProfile) -> Unit = {},
+    onOpenFavouritesDialog: () -> Unit = {},
     onOpenAndroidAutoSetup: () -> Unit,
     musafirMode: MusafirPrayerMode,
     musafirDistanceKm: Int,
@@ -161,7 +170,20 @@ fun SystematicMiniMenuDrawer(
 
     val drawerScope = rememberCoroutineScope()
     var openOfflineMapSub by remember { mutableStateOf(false) }
+    var openGoogleSearchSub by remember { mutableStateOf(false) }
+    var openRouteProfileSub by remember { mutableStateOf(false) }
+    var openSafetyRepoSub by remember { mutableStateOf(false) }
     var openBackupSub by remember { mutableStateOf(false) }
+
+    var nativeGoogleOn by remember { mutableStateOf(GoogleHybridSearchEngine.isNativeGoogleGeocoderEnabled(context)) }
+    var googleApiKeyDraft by remember { mutableStateOf(GoogleHybridSearchEngine.readGoogleApiKey(context)) }
+    var totalSafetyAlerts by remember { mutableIntStateOf(MalaysiaSafetyAlertRepository.loadAllActiveAlerts(context).size) }
+    var pendingAlertContrib by remember { mutableIntStateOf(MalaysiaSafetyAlertRepository.pendingContributionCount(context)) }
+    var syncingGitHubAlerts by remember { mutableStateOf(false) }
+    var newAlertTitleDraft by remember { mutableStateOf("") }
+    var newAlertSpeedDraft by remember { mutableStateOf("90") }
+    var favCount by remember { mutableIntStateOf(FavouritePlacesRepository.readAll(context).size) }
+    var habitualCount by remember { mutableIntStateOf(HabitualRouteManager.readAll(context).size) }
     var openMusafirSub by remember { mutableStateOf(false) }
     var openDoaSub by remember { mutableStateOf(false) }
     var openAudioSub by remember { mutableStateOf(false) }
@@ -268,7 +290,7 @@ fun SystematicMiniMenuDrawer(
                                 softWrap = true,
                             )
                             Text(
-                                text = "v1.4.0 | Navigasi Offline OSM, Musafir & Kajian",
+                                text = "v2.0.0 | Carian Hibrid Google, AWAS & Laluan Kebiasaan",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color(0xFFA7F3D0),
                                 softWrap = true,
@@ -586,6 +608,193 @@ fun SystematicMiniMenuDrawer(
                                         }
                                     }
                                 }
+                            }
+                        }
+
+                        SubMenuAccordionItem(
+                            title = "Carian Hibrid Google Maps + OSM",
+                            valueSummary = if (nativeGoogleOn) "Google Geocoder Aktif${if (googleApiKeyDraft.length >= 20) " + Places API" else ""}" else "OSM Sahaja",
+                            expanded = openGoogleSearchSub,
+                            onToggle = { openGoogleSearchSub = !openGoogleSearchSub },
+                        ) {
+                            Text(
+                                text = "Gabungkan pangkalan data lokasi Google (termasuk pautan Share Google Maps maps.app.goo.gl) bersama pangkalan data Offline OpenStreetMap Malaysia.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF065F46),
+                                softWrap = true,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "Aktifkan Enjin Google Geocoder Peranti (Percuma)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Switch(
+                                    checked = nativeGoogleOn,
+                                    onCheckedChange = { enabled ->
+                                        nativeGoogleOn = enabled
+                                        GoogleHybridSearchEngine.setNativeGoogleGeocoderEnabled(context, enabled)
+                                    },
+                                )
+                            }
+                            OutlinedTextField(
+                                value = googleApiKeyDraft,
+                                onValueChange = { nextKey ->
+                                    googleApiKeyDraft = nextKey
+                                    GoogleHybridSearchEngine.saveGoogleApiKey(context, nextKey)
+                                },
+                                singleLine = true,
+                                label = { Text("Google Places API Key (Pilihan BYOK)", style = MaterialTheme.typography.labelSmall) },
+                                placeholder = { Text("AIzaSy... (Kosongkan jika guna mod percuma)", style = MaterialTheme.typography.labelSmall) },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+
+                        SubMenuAccordionItem(
+                            title = "Profil Laluan Praktikal & Laluan Kebiasaan",
+                            valueSummary = "${routeProfile.shortChip} | $habitualCount Laluan Kebiasaan | $favCount Kesukaan",
+                            expanded = openRouteProfileSub,
+                            onToggle = { openRouteProfileSub = !openRouteProfileSub },
+                        ) {
+                            Text(
+                                text = "Nota: Destinasi rutin yang mempunyai 'Laluan Kebiasaan' akan memintas (bypass) profil di bawah secara automatik sambil mengekalkan amaran Banjir/Jalan Tutup.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF92400E),
+                                softWrap = true,
+                            )
+                            MalaysiaRouteProfile.entries.forEach { prof ->
+                                val isSel = routeProfile == prof
+                                Surface(
+                                    onClick = { onSelectRouteProfile(prof) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (isSel) Color(0xFFDBEAFE) else Color.White,
+                                    border = BorderStroke(1.2.dp, if (isSel) Color(0xFF1D4ED8) else Color(0xFFCBD5E1)),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(modifier = Modifier.padding(9.dp)) {
+                                        Text(prof.titleMs, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, color = Color(0xFF1E3A8A))
+                                        Text(prof.subtitleMs, style = MaterialTheme.typography.labelSmall, color = Color(0xFF475569), softWrap = true)
+                                    }
+                                }
+                            }
+                            FilledTonalButton(
+                                onClick = {
+                                    onDismiss()
+                                    onOpenFavouritesDialog()
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Urus Koleksi Lokasi Kesukaan ($favCount lokasi)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                            }
+                        }
+
+                        SubMenuAccordionItem(
+                            title = "Data AWAS/AES, Operasi & Kemalangan (GitHub)",
+                            valueSummary = "$totalSafetyAlerts lokasi aktif | $pendingAlertContrib sumbangan belum dihantar",
+                            expanded = openSafetyRepoSub,
+                            onToggle = {
+                                openSafetyRepoSub = !openSafetyRepoSub
+                                totalSafetyAlerts = MalaysiaSafetyAlertRepository.loadAllActiveAlerts(context).size
+                                pendingAlertContrib = MalaysiaSafetyAlertRepository.pendingContributionCount(context)
+                            },
+                        ) {
+                            Text(
+                                text = "Koordinat lalai Kamera AWAS/AES JPJ, Zon Operasi Polis & Blackspot Kemalangan dimuatkan secara automatik. Anda boleh menyegerak data terkini atau menghantar koordinat pengesahan ke repo GitHub ajid77/LaluMana.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF065F46),
+                                softWrap = true,
+                            )
+                            FilledTonalButton(
+                                enabled = !syncingGitHubAlerts,
+                                onClick = {
+                                    syncingGitHubAlerts = true
+                                    drawerScope.launch {
+                                        MalaysiaSafetyAlertRepository.syncLatestFromGitHubIfNeeded(context, force = true)
+                                            .onSuccess { cnt ->
+                                                totalSafetyAlerts = cnt
+                                                onStatusBannerMessage("Berjaya menyegerak $cnt koordinat AWAS/Operasi/Blackspot dari GitHub!")
+                                            }
+                                            .onFailure {
+                                                onStatusBannerMessage("Menggunakan $totalSafetyAlerts koordinat luar talian sedia ada.")
+                                            }
+                                        syncingGitHubAlerts = false
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = if (syncingGitHubAlerts) "Menyegerak dari GitHub..." else "Segerak Data Alert Terkini dari Repo GitHub",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+
+                            if (currentGpsLocation != null) {
+                                OutlinedTextField(
+                                    value = newAlertTitleDraft,
+                                    onValueChange = { newAlertTitleDraft = it },
+                                    singleLine = true,
+                                    label = { Text("Nama Lokasi Alert Semasa (Pilihan)", style = MaterialTheme.typography.labelSmall) },
+                                    placeholder = { Text("Cth: Kamera AWAS / Zon Speed Trap", style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                OutlinedTextField(
+                                    value = newAlertSpeedDraft,
+                                    onValueChange = { newAlertSpeedDraft = it.filter(Char::isDigit).take(3) },
+                                    singleLine = true,
+                                    label = { Text("Had Laju Lokasi Ini (km/j)", style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    SafetyAlertCategory.entries.forEach { cat ->
+                                        OutlinedButton(
+                                            onClick = {
+                                                val lim = newAlertSpeedDraft.toIntOrNull()?.takeIf { it in 20..130 }
+                                                val brg = if (currentGpsLocation.hasBearing()) currentGpsLocation.bearing.toInt() else 0
+                                                MalaysiaSafetyAlertRepository.addUserSafetyAlert(
+                                                    context = context,
+                                                    category = cat,
+                                                    title = newAlertTitleDraft.ifBlank { cat.titleMs },
+                                                    roadName = "GPS Semasa",
+                                                    latitude = currentGpsLocation.latitude,
+                                                    longitude = currentGpsLocation.longitude,
+                                                    speedLimitKmh = lim,
+                                                    bearingDeg = brg,
+                                                )
+                                                newAlertTitleDraft = ""
+                                                totalSafetyAlerts = MalaysiaSafetyAlertRepository.loadAllActiveAlerts(context).size
+                                                pendingAlertContrib = MalaysiaSafetyAlertRepository.pendingContributionCount(context)
+                                                onStatusBannerMessage("Lokasi '${cat.shortBadge}' direkodkan pada GPS semasa!")
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                                            modifier = Modifier.weight(1f),
+                                        ) {
+                                            Text("+ ${cat.shortBadge}", style = MaterialTheme.typography.labelSmall, fontSize = 10.sp)
+                                        }
+                                    }
+                                }
+                            }
+
+                            Button(
+                                onClick = {
+                                    MalaysiaSafetyAlertRepository.launchSubmitContributionsToGitHubRepo(context)
+                                        .onSuccess { onStatusBannerMessage(it) }
+                                        .onFailure { onStatusBannerMessage(it.localizedMessage ?: "Tiada rekod baharu") }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1D4ED8)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = "Hantar Koordinat Alert & Undian ke Repo GitHub ($pendingAlertContrib)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    softWrap = true,
+                                )
                             }
                         }
 
@@ -1157,7 +1366,7 @@ fun SystematicMiniMenuDrawer(
                                     softWrap = true,
                                 )
                                 Text(
-                                    text = "Versi: LaluMana? v1.4.0 | Lesen GNU GPLv3",
+                                    text = "Versi: LaluMana? v2.0.0 | Lesen GNU GPLv3",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = Color(0xFF047857),
                                     fontWeight = FontWeight.SemiBold,
@@ -1197,7 +1406,7 @@ fun SystematicMiniMenuDrawer(
                                                         releaseCheckStatus = "Versi baharu ditemui: ${info.tagName}!"
                                                         onFoundGitHubRelease(info)
                                                     } else {
-                                                        releaseCheckStatus = "Anda sudah menggunakan versi terkini (v1.4.0 / GitHub: ${info.tagName})."
+                                                        releaseCheckStatus = "Anda sudah menggunakan versi terkini (v2.0.0 / GitHub: ${info.tagName})."
                                                     }
                                                 }
                                                 .onFailure { err ->

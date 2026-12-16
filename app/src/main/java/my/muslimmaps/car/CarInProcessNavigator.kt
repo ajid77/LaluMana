@@ -15,7 +15,11 @@ import my.muslimmaps.navigation.ArrivalConfirmationPrompt
 import my.muslimmaps.navigation.CarOsrmRouter
 import my.muslimmaps.navigation.DoaKenderaanManager
 import my.muslimmaps.navigation.GeoMath
+import my.muslimmaps.LaluManaAppHolder
 import my.muslimmaps.navigation.GuidanceState
+import my.muslimmaps.navigation.HabitualRouteManager
+import my.muslimmaps.safety.MalaysiaSafetyAlertRepository
+import my.muslimmaps.safety.SafetyVerificationPrompt
 import my.muslimmaps.navigation.NavigationDestination
 import my.muslimmaps.navigation.RoadSpeedLimitRepository
 import my.muslimmaps.navigation.RoutePlan
@@ -50,6 +54,7 @@ internal object CarInProcessNavigator {
     private var worstSummary: String? = null
     private var worstDelta: Double = 0.0
     private var pitstopVisited: Boolean = false
+    private val promptedSafetyIds = HashSet<String>()
 
     fun resetForNewDrive() {
         val nowEl = SystemClock.elapsedRealtime()
@@ -74,6 +79,7 @@ internal object CarInProcessNavigator {
         worstSummary = null
         worstDelta = 0.0
         pitstopVisited = false
+        promptedSafetyIds.clear()
     }
 
     fun playDoaFromCarContext(context: Context) {
@@ -125,6 +131,7 @@ internal object CarInProcessNavigator {
             if (d in 1.5..400.0) totalDistM += d
         }
         lastPt = rawHere
+        HabitualRouteManager.onDriveBreadcrumbFix(rawHere)
 
         val speedMps = if (fix.hasSpeed()) fix.speed.coerceAtLeast(0f) else 0f
         val speedKmh = speedMps * 3.6f
@@ -155,7 +162,7 @@ internal object CarInProcessNavigator {
             kotlin.math.abs(GeoMath.shortestSignedAngleDelta(snap.segmentBearingDegrees.toDouble(), fix.bearing.toDouble()))
         } else 0.0
         val turnedAway = headingDiv >= 50.0 && (crossTrack >= 10.0 || speedKmh >= 14.0f)
-        val offThreshold = if (speedKmh > 65f) 36.0 else 26.0
+        val offThreshold = if (route.isHabitualRoutineRoute) 75.0 else if (speedKmh > 65f) 36.0 else 26.0
 
         if (accuracyOk && (turnedAway || crossTrack > offThreshold)) {
             if (offRouteCount == 0) offRouteFirstMs = nowEl
@@ -201,7 +208,23 @@ internal object CarInProcessNavigator {
         val frac = if (route.distanceMeters > 1.0) (1.0 - (remMeters / route.distanceMeters)).toFloat().coerceIn(0f, 1f) else 0f
 
         val roadName = route.steps.getOrNull(step)?.road.orEmpty()
-        val speedInfo = RoadSpeedLimitRepository.resolveSpeedLimitNonBlocking(displayPt, roadName)
+        val speedInfo = RoadSpeedLimitRepository.resolveSpeedLimitNonBlocking(displayPt, roadName, brg)
+        val (aheadSafety, verifyCand) = runCatching {
+            MalaysiaSafetyAlertRepository.scanRouteAhead(
+                context = LaluManaAppHolder.appContext,
+                here = rawHere,
+                carBearingDeg = brg,
+                routeGeometry = route.geometry,
+                nearestGeomIdx = nearestGeom,
+                alreadyPromptedIds = promptedSafetyIds,
+            )
+        }.getOrDefault(null to null)
+        var verifyPrompt = cur.safetyVerificationPrompt
+        if (verifyPrompt != null && nowEl >= verifyPrompt.expiresAtElapsedMs) verifyPrompt = null
+        if (verifyCand != null && verifyPrompt == null) {
+            promptedSafetyIds.add(verifyCand.id)
+            verifyPrompt = SafetyVerificationPrompt(verifyCand, nowEl + 10_500L)
+        }
         val limitKmh = speedInfo.limitKmh
         val overMargin = speedKmh - limitKmh.toFloat()
         val isOver = overMargin >= 5.0f
@@ -229,6 +252,10 @@ internal object CarInProcessNavigator {
                 isBraking = braking,
                 currentSpeedKmh = speedKmh,
                 currentSpeedLimitKmh = limitKmh,
+                currentSpeedLimitEstimated = speedInfo.isEstimatedStatutory,
+                currentSpeedLimitRoadLabel = speedInfo.roadLabel,
+                approachingSafetyAlert = aheadSafety,
+                safetyVerificationPrompt = verifyPrompt,
                 isOverSpeedLimit = isOver,
                 remainingDistanceMeters = remMeters,
                 remainingDurationSeconds = remSec,

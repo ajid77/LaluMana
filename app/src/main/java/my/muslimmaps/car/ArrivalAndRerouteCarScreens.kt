@@ -11,7 +11,11 @@ import androidx.car.app.model.MessageTemplate
 import androidx.car.app.model.Row
 import androidx.car.app.model.Template
 import my.muslimmaps.analytics.TripAnalyticsJournal
+import androidx.car.app.CarToast
 import my.muslimmaps.navigation.GuidanceState
+import my.muslimmaps.navigation.HabitualRouteManager
+import my.muslimmaps.safety.MalaysiaSafetyAlertPoint
+import my.muslimmaps.safety.MalaysiaSafetyAlertRepository
 import my.muslimmaps.navigation.MandatoryRerouteNotice
 import my.muslimmaps.navigation.NavigationTrackingService
 import my.muslimmaps.navigation.TripSynopsisReport
@@ -30,7 +34,9 @@ internal class ArrivalCarScreen(
         val yesAction = Action.Builder()
             .setTitle("Ya")
             .setOnClickListener {
+                val completedRoute = GuidanceState.snapshot.route
                 GuidanceState.confirmArrivalAndShowSynopsis()
+                runCatching { HabitualRouteManager.finalizeAndLearnDriveSession(carContext, completedRoute) }
                 runCatching {
                     carContext.startService(
                         Intent(carContext, NavigationTrackingService::class.java)
@@ -197,8 +203,9 @@ internal class RerouteChoiceCarScreen(
             )
         }
 
+        val keepLabel = if (notice.isAdvisoryOnlyForHabitual) "Kekal Kebiasaan" else "Kekal Laluan"
         val keepAction = Action.Builder()
-            .setTitle("Kekal Laluan")
+            .setTitle(keepLabel)
             .setOnClickListener {
                 GuidanceState.dismissRerouteNotice()
                 onDismissed()
@@ -211,6 +218,50 @@ internal class RerouteChoiceCarScreen(
             .setHeaderAction(Action.BACK)
             .setActionStrip(ActionStrip.Builder().addAction(keepAction).build())
             .setSingleList(listBuilder.build())
+            .build()
+    }
+}
+
+
+internal class SafetyVerifyCarScreen(
+    carContext: CarContext,
+    private val alert: MalaysiaSafetyAlertPoint,
+    private val onDone: () -> Unit,
+) : Screen(carContext) {
+
+    override fun onGetTemplate(): Template = SafeCarTemplates.safeScreenTemplate(
+        screen = this,
+        fallbackTitle = "Sahkan Data Alert",
+    ) {
+        val yesAction = Action.Builder()
+            .setTitle("Ya, Masih Ada")
+            .setOnClickListener {
+                MalaysiaSafetyAlertRepository.recordVerificationVote(carContext, alert.id, stillActive = true)
+                GuidanceState.dismissSafetyVerification()
+                runCatching { CarToast.makeText(carContext, "Terima kasih! Disahkan aktif.", CarToast.LENGTH_SHORT).show() }
+                onDone()
+                runCatching { screenManager.pop() }
+            }
+            .build()
+
+        val noAction = Action.Builder()
+            .setTitle("Tiada")
+            .setOnClickListener {
+                MalaysiaSafetyAlertRepository.recordVerificationVote(carContext, alert.id, stillActive = false)
+                GuidanceState.dismissSafetyVerification()
+                runCatching { CarToast.makeText(carContext, "Rekod dikemas kini.", CarToast.LENGTH_SHORT).show() }
+                onDone()
+                runCatching { screenManager.pop() }
+            }
+            .build()
+
+        val spdText = alert.speedLimitKmh?.let { " (Had $it km/j)" }.orEmpty()
+        MessageTemplate.Builder("${alert.title}$spdText di ${alert.highwayOrRoad}. Adakah lokasi ini masih tepat / aktif?")
+            .setTitle("Pengesahan Komuniti LaluMana?")
+            .setHeaderAction(Action.BACK)
+            .setIcon(CarIconFactory.warningTriangleIcon)
+            .addAction(yesAction)
+            .addAction(noAction)
             .build()
     }
 }

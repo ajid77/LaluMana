@@ -1,7 +1,7 @@
 # LaluMana?
 
 [![Build LaluMana APK](https://github.com/ajid77/lalumana/actions/workflows/android.yml/badge.svg)](https://github.com/ajid77/lalumana/actions/workflows/android.yml)
-[![Release](https://img.shields.io/badge/Version-v1.4.0-059669.svg)](https://github.com/ajid77/lalumana/releases)
+[![Release](https://img.shields.io/badge/Version-v2.0.0-059669.svg)](https://github.com/ajid77/lalumana/releases)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-green.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Android%20%7C%20Android%20Auto-blue.svg)](#5-sokongan-penuh-android-auto--headunit-reloaded-hur)
 
@@ -13,7 +13,16 @@
 
 
 
-## Sorotan Keluaran Mutakhir `v1.4.0` (`versionCode = 140`)
+
+## Sorotan Keluaran Utama `v2.0.0` (`versionCode = 200`)
+1. **Enjin Carian Hibrid Google + OpenStreetMap + Offline (`GoogleHybridSearchEngine`):** Mengaktifkan *Android Native Google Play Geocoder* secara lalai (tanpa kunci API), penghurai penuh pautan *Share* Google Maps (`maps.app.goo.gl`, `goo.gl/maps`, `maps.google.com`, `google.navigation:`), pilihan *BYOK Google Places API Key*, serta pangkalan data Offline OSM Malaysia.
+2. **4 Profil Pemilihan Laluan Praktikal Malaysia (`MalaysiaRouteProfile`):** Pilihan **Terpantas & Praktikal**, **Paling Jimat Minyak (~Liter)**, **Kurang Simpang**, dan **Terdekat / Bebas Tol**, lengkap dengan penalti belok kanan melintas arus trafik utama (*Left-Hand Traffic*).
+3. **Enjin Had Laju Generasi Ke-2 (`RoadSpeedLimitRepository`):** Penapisan jalan selari arah kompas kereta (`<= 32°`), matriks had laju JKR/LLM Malaysia (`E1–E39`, `FT`, Jalan Negeri, Persiaran Putrajaya), indikator anggaran `~`, serta dialog pembetulan had laju dengan 1 ketikan pada papan tanda `HAD LAJU`.
+4. **Database Lalai Kamera AWAS/AES, Zon Operasi Polis & *Blackspot* Kemalangan (`MalaysiaSafetyAlertRepository`):** Dilengkapi 39+ koordinat lalai Malaysia (`community_alerts_malaysia.json`), kad pengesahan **"Masih aktif? [Ya / Tiada]"** di jalanan, *Live Sync* automatik dari GitHub, serta penghantaran sumbangan koordinat 1-klik ke repo `ajid77/LaluMana` (disokong auto-merge `.github/workflows/sync-community-alerts.yml`).
+5. **Enjin Memori Laluan Kebiasaan & Budaya Pemandu (`HabitualRouteManager`):** Mempelajari atau mengunci laluan rutin pemandu, **memintas (*bypass*)** algoritma profil laluan biasa apabila menuju destinasi rutin, dan mengekalkan laluan kebiasaan sambil menyenaraikan amaran kritikal (Banjir / Jalan Tutup / Tanah Runtuh) sebagai pilihan pertimbangan tanpa paksaan.
+6. **Koleksi Lokasi "Kesukaan" Tanpa Had (`FavouritePlacesRepository`):** Simpan lokasi kegemaran/rutin tanpa had mengikut kategori, disegerakkan penuh ke Telefon, HeadUnit Reloaded / Android Auto, dan sistem JSON *Backup & Restore* v2.
+
+## Sorotan Keluaran Mutakhir `v2.0.0` (`versionCode = 200`)
 1. **Peta Offline Malaysia (OpenStreetMap) & Pangkalan Data Penuh Masjid/Surau (`MalaysiaOfflineMapManager`):** Muat turun jubin peta vektor OSM mengikut zon negeri Malaysia atau 35 km sekitar GPS semasa, lengkap dengan ribuan titik Masjid, Surau, Musolla & Surau R&R (termasuk poligon bangunan OSM `way`/`relation`).
 2. **Re-Route Segera Sejurus Tukar Arah:** Pengesanan songsang arah pemanduan (`>= 50°`) dan sisihan jalan (`26m/36m`) mengira semula laluan baharu dalam masa ~1.4 saat pada Telefon dan HUR.
 3. **Warna Tunggal Memenuhi Keseluruhan Jalan & Tindihan Merah Kesesakan Sahaja:** Lebar laluan aktif mengikut zum penuh jalan dalam satu warna bersih (`#2563EB` / `#059669`), ditindih warna **Merah (`#DC2626`)** hanya pada bahagian jalan yang sesak dan kembali ke warna asal sejurus kesesakan dilepasi.
@@ -24,13 +33,13 @@
 8. **Semakan Automatik Release Baharu GitHub (`GitHubReleaseUpdater`):** Menyemak `github.com/ajid77/LaluMana` untuk keluaran baharu dan memuat turun APK secara automatik.
 9. **Kajian & Emel Ringkasan Perjalanan Harian / Bulanan (`TripAnalyticsJournal`):** Hantar laporan analitik penuh berserta dataset CSV perjalanan harian atau bulanan terus ke emel pilihan pengguna.
 
-## Sorotan Keluaran Mutakhir `v1.4.0` (`versionCode = 140`)
+## Sorotan Keluaran Mutakhir `v2.0.0` (`versionCode = 200`)
 - **Kestabilan Penuh HeadUnit Reloaded (HUR) & Android Auto (`SafeCarTemplates` + `ActionsConstraints`):** Mematuhi sepenuhnya kekangan tindakan primer & had tajuk `androidx.car.app:1.7.0`, menambah kebenaran `androidx.car.app.MAP_TEMPLATES`, mengeluarkan sesi `FEATURE_CLUSTER` yang konflik, serta melengkapkan semua skrin kereta dengan pemulihan templat anti-ranap.
 - **Enjin Peta Kereta `TextureView` (`textureMode(true)`) & `MainThread`:** Mengelakkan konflik *nested SurfaceView / Vulkan swapchain* di dalam `VirtualDisplay Presentation` pada Head Unit Android 10+.
 - **Perlindungan Servis Latar Belakang Android 14/15 (`safePromoteToForeground`):** Menghalang ralat `ForegroundServiceStartNotAllowedException` apabila HUR disambungkan ketika skrin telefon terkunci, disokong oleh `CarInProcessNavigator`.
 - **Pangkalan Data Lokasi Luar Talian Malaysia (`MalaysiaOfflineGazetteer`):** Carian serta-merta (<5 ms) untuk ~90 bandar, pekan, lapangan terbang, universiti & masjid utama seluruh Malaysia (termasuk Putrajaya, Banting, KLIA, Shah Alam, Melaka, JB, Ipoh, Kuantan, Kota Bharu, Kuching, Kota Kinabalu) walaupun ketika rangkaian pejabat/firewall menyekat pelayan carian luar.
 
-## Apa Yang Baharu Dalam `v1.4.0` (Keluaran Mutakhir)
+## Apa Yang Baharu Dalam `v2.0.0` (Keluaran Mutakhir)
 
 1. **Algoritma *End-of-Time* Jamak Takdim & Jamak Takhir (Format Masa 12 Jam `AM/PM` Sepenuhnya):**
    - **Jamak Takhir:** Mengira keseluruhan tempoh masa sebenar sehingga **tamat waktu kedua** *(contoh: memandu jam `1:00 PM` waktu Zohor dengan Maghrib `7:30 PM` memberikan baki tempoh keseluruhan `6 jam 30 minit` sehingga Maghrib)*. Mengingatkan pemandu memasang niat Jamak Takhir sebelum waktu pertama tamat dan mengutamakan **Laluan Terpantas (Terus)** selagi ETA tiba sebelum waktu kedua berakhir.
@@ -74,7 +83,7 @@
 
 ## Muat Turun & Pemasangan APK
 
-1. Buka halaman [**GitHub Releases**](https://github.com/ajid77/lalumana/releases) dan muat turun **`LaluMana-debug.apk`** daripada keluaran terkini **`v1.4.0`**.
+1. Buka halaman [**GitHub Releases**](https://github.com/ajid77/lalumana/releases) dan muat turun **`LaluMana-debug.apk`** daripada keluaran terkini **`v2.0.0`**.
 2. Pasang pada peranti Android anda, buka **LaluMana?**, dan benarkan akses **Lokasi (Precise)** serta **Notifikasi**.
 
 ### Bina Sendiri Dari Kod Sumber (Build From Source)
@@ -89,7 +98,7 @@ Fail APK dijana di: `app/build/outputs/apk/debug/app-debug.apk`.
 
 ---
 
-## Struktur Modul Kod Sumber (`v1.4.0`)
+## Struktur Modul Kod Sumber (`v2.0.0`)
 
 - `app/src/main/java/my/muslimmaps/MainActivity.kt` — Skrin utama Jetpack Compose, carian & cip POI OpenStreetMap, pemilih laluan `Takdim`/`Takhir`, dan penyelarasan *overlay*.
 - `app/src/main/java/my/muslimmaps/ui/SystematicMenuDrawer.kt` — Ikon Tiga Line Mini penjuru atas kiri (*Tetapan*, *Perjalanan*, *Perihal aplikasi*) & petikan ikonik bawah skrin.

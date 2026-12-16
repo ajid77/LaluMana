@@ -3,8 +3,13 @@ package my.muslimmaps
 import android.app.Application
 import android.content.Context
 import android.os.SystemClock
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import my.muslimmaps.navigation.DoaKenderaanManager
 import my.muslimmaps.navigation.GuidanceState
+import my.muslimmaps.safety.MalaysiaSafetyAlertRepository
 import my.muslimmaps.traffic.GoogleLiveTrafficRepository
 import org.maplibre.android.MapLibre
 
@@ -14,6 +19,8 @@ object LaluManaAppHolder {
 }
 
 class LaluManaApplication : Application() {
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     override fun onCreate() {
         super.onCreate()
         LaluManaAppHolder.appContext = applicationContext
@@ -22,5 +29,8 @@ class LaluManaApplication : Application() {
         GuidanceState.initAudioMode(this)
         GoogleLiveTrafficRepository.initAndReadEnabled(this)
         DoaKenderaanManager.precacheQariAudioAsync(this)
+        appScope.launch {
+            MalaysiaSafetyAlertRepository.syncLatestFromGitHubIfNeeded(applicationContext, force = false)
+        }
     }
 }

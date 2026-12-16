@@ -53,6 +53,7 @@ import my.muslimmaps.prayer.PrayerJourneyPlanner
 import my.muslimmaps.prayer.PrayerScheduleHelper
 import my.muslimmaps.prayer.TimeFormat12h
 import my.muslimmaps.report.CommunityHazardRepository
+import my.muslimmaps.safety.MalaysiaSafetyAlertRepository
 import my.muslimmaps.traffic.GoogleLiveTrafficRepository
 import org.maplibre.android.MapLibre
 import org.maplibre.android.camera.CameraPosition
@@ -652,11 +653,20 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
             val style = carMap?.style ?: return@runOnMain
             lastHazardRefreshMs = System.currentTimeMillis()
             val reports = CommunityHazardRepository.readActiveReports(carContext)
-            val features = reports.map { rep ->
-                Feature.fromGeometry(Point.fromLngLat(rep.longitude, rep.latitude)).apply {
+            val safetyAlerts = MalaysiaSafetyAlertRepository.loadAllActiveAlerts(carContext)
+            val features = ArrayList<Feature>(reports.size + safetyAlerts.size)
+            reports.forEach { rep ->
+                features += Feature.fromGeometry(Point.fromLngLat(rep.longitude, rep.latitude)).apply {
                     addStringProperty("id", rep.id)
                     addStringProperty("pinColor", rep.hazardType.badgeColorHex)
                     addStringProperty("label", rep.hazardType.titleMs)
+                }
+            }
+            safetyAlerts.forEach { sa ->
+                features += Feature.fromGeometry(Point.fromLngLat(sa.longitude, sa.latitude)).apply {
+                    addStringProperty("id", sa.id)
+                    addStringProperty("pinColor", sa.category.badgeColorHex)
+                    addStringProperty("label", sa.title)
                 }
             }
             style.getSourceAs<GeoJsonSource>("car-traffic-pins")

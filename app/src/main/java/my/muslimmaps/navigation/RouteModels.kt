@@ -2,6 +2,52 @@ package my.muslimmaps.navigation
 
 import android.content.Context
 import android.os.SystemClock
+import my.muslimmaps.safety.ApproachingSafetyAlertBanner
+import my.muslimmaps.safety.SafetyVerificationPrompt
+
+enum class MalaysiaRouteProfile(
+    val id: String,
+    val titleMs: String,
+    val shortChip: String,
+    val subtitleMs: String,
+) {
+    PRACTICAL_FAST(
+        id = "PRACTICAL_FAST",
+        titleMs = "Terpantas & Praktikal",
+        shortChip = "Praktikal",
+        subtitleMs = "Utamakan jalan utama & elak belok kanan melintas arus trafik",
+    ),
+    ECO_FUEL(
+        id = "ECO_FUEL",
+        titleMs = "Paling Jimat Minyak",
+        shortChip = "Jimat Minyak",
+        subtitleMs = "Seimbang jarak pendek & kelajuan malar tanpa lencongan jauh",
+    ),
+    LOW_INTERSECTIONS(
+        id = "LOW_INTERSECTIONS",
+        titleMs = "Kurang Simpang",
+        shortChip = "Kurang Simpang",
+        subtitleMs = "Minimumkan bilangan belokan & lintasan trafik melintang",
+    ),
+    SHORTEST_NO_TOLL(
+        id = "SHORTEST_NO_TOLL",
+        titleMs = "Terdekat / Elak Tol",
+        shortChip = "Terdekat / Bebas Tol",
+        subtitleMs = "Jarak kilometer terpendek atau laluan bebas tol",
+    );
+
+    fun nextProfile(): MalaysiaRouteProfile = when (this) {
+        PRACTICAL_FAST -> ECO_FUEL
+        ECO_FUEL -> LOW_INTERSECTIONS
+        LOW_INTERSECTIONS -> SHORTEST_NO_TOLL
+        SHORTEST_NO_TOLL -> PRACTICAL_FAST
+    }
+
+    companion object {
+        fun fromId(id: String?): MalaysiaRouteProfile =
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: PRACTICAL_FAST
+    }
+}
 
 enum class MapVisualTheme(
     val id: String,
@@ -59,7 +105,7 @@ enum class NavAudioMode(
     ALERTS_ONLY(
         id = "ALERTS_ONLY",
         titleMs = "Amaran sahaja",
-        subtitleMs = "Hanya amaran penting (Had Laju, Traffic Jam, Lencongan & Insiden)",
+        subtitleMs = "Hanya amaran penting (Had Laju, AWAS, Traffic Jam, Lencongan & Insiden)",
         shortBadge = "Audio: Amaran sahaja",
     ),
     SILENT(
@@ -141,6 +187,13 @@ data class RoutePlan(
     val prayerStopMosqueName: String? = null,
     val prayerStopPoint: RoutePoint? = null,
     val prayerStopDetail: String? = null,
+    val isHabitualRoutineRoute: Boolean = false,
+    val habitualCorridorId: String? = null,
+    val habitualViaWaypoints: List<RoutePoint> = emptyList(),
+    val turnCount: Int = 0,
+    val crossTrafficRightTurnCount: Int = 0,
+    val estimatedFuelLitres: Double = 0.0,
+    val practicalityNote: String? = null,
 ) {
     val effectiveDurationSeconds: Double
         get() = durationInTrafficSeconds?.takeIf { it > 0.0 } ?: durationSeconds
@@ -152,6 +205,7 @@ data class MandatoryRerouteNotice(
     val reasonDetail: String,
     val alternativeRoutes: List<RoutePlan>,
     val appliedRouteIndex: Int = 0,
+    val isAdvisoryOnlyForHabitual: Boolean = false,
 )
 
 data class HighSpeedJamAlert(
@@ -190,6 +244,8 @@ data class GuidanceSnapshot(
     val isBraking: Boolean = false,
     val currentSpeedKmh: Float = 0f,
     val currentSpeedLimitKmh: Int = 60,
+    val currentSpeedLimitEstimated: Boolean = false,
+    val currentSpeedLimitRoadLabel: String = "",
     val isOverSpeedLimit: Boolean = false,
     val remainingDistanceMeters: Double = 0.0,
     val remainingDurationSeconds: Long = 0L,
@@ -197,12 +253,15 @@ data class GuidanceSnapshot(
     val liveTrafficGrade: LiveTrafficGrade? = null,
     val liveTrafficOverlayOn: Boolean = true,
     val mapTheme: MapVisualTheme = MapVisualTheme.VELA_DAY,
+    val routeProfile: MalaysiaRouteProfile = MalaysiaRouteProfile.PRACTICAL_FAST,
     val carProjectionSurfaceActive: Boolean = false,
     val audioMode: NavAudioMode = NavAudioMode.FULL,
     val voiceMuted: Boolean = false,
     val doaBannerActive: Boolean = false,
     val musafirModeId: String = "JAMAK_TAKDIM",
     val mandatoryRerouteNotice: MandatoryRerouteNotice? = null,
+    val approachingSafetyAlert: ApproachingSafetyAlertBanner? = null,
+    val safetyVerificationPrompt: SafetyVerificationPrompt? = null,
     val highSpeedJamAlert: HighSpeedJamAlert? = null,
     val gpsSignalLost: Boolean = false,
     val silentRerouteBanner: String? = null,
@@ -280,7 +339,11 @@ object GuidanceState {
             else -> snapshot.bearingDegrees
         }
         val initialRoad = plan.steps.getOrNull(initialStep)?.road.orEmpty()
-        val initialLimit = RoadSpeedLimitRepository.resolveSpeedLimitNonBlocking(origin, initialRoad).limitKmh
+        val initialSpeedInfo = RoadSpeedLimitRepository.resolveSpeedLimitNonBlocking(origin, initialRoad, initialBearing)
+        HabitualRouteManager.startTrackingDriveSession(
+            origin = origin ?: plan.geometry.firstOrNull(),
+            destination = NavigationDestination(plan.destinationName, plan.destination.latitude, plan.destination.longitude),
+        )
         publish(
             GuidanceSnapshot(
                 route = plan,
@@ -292,7 +355,9 @@ object GuidanceState {
                 carRollDegrees = 0f,
                 isBraking = false,
                 currentSpeedKmh = snapshot.currentSpeedKmh,
-                currentSpeedLimitKmh = initialLimit,
+                currentSpeedLimitKmh = initialSpeedInfo.limitKmh,
+                currentSpeedLimitEstimated = initialSpeedInfo.isEstimatedStatutory,
+                currentSpeedLimitRoadLabel = initialSpeedInfo.roadLabel,
                 isOverSpeedLimit = false,
                 remainingDistanceMeters = plan.distanceMeters,
                 remainingDurationSeconds = plan.effectiveDurationSeconds.toLong(),
@@ -300,17 +365,43 @@ object GuidanceState {
                 liveTrafficGrade = plan.trafficGrade,
                 liveTrafficOverlayOn = snapshot.liveTrafficOverlayOn,
                 mapTheme = snapshot.mapTheme,
+                routeProfile = snapshot.routeProfile,
                 carProjectionSurfaceActive = snapshot.carProjectionSurfaceActive,
                 audioMode = snapshot.audioMode,
                 voiceMuted = snapshot.audioMode == NavAudioMode.SILENT,
                 doaBannerActive = showDoaBanner,
                 musafirModeId = musafirModeId,
                 mandatoryRerouteNotice = keepRerouteNotice,
+                approachingSafetyAlert = null,
+                safetyVerificationPrompt = null,
                 highSpeedJamAlert = snapshot.highSpeedJamAlert,
                 arrivalConfirmationPrompt = null,
                 completedTripSynopsis = null,
             )
         )
+    }
+
+    fun publishAdvisoryRerouteNotice(notice: MandatoryRerouteNotice) {
+        if (!snapshot.active) return
+        publish(snapshot.copy(mandatoryRerouteNotice = notice))
+    }
+
+    fun setApproachingSafetyAlert(banner: ApproachingSafetyAlertBanner?) {
+        if (snapshot.approachingSafetyAlert != banner) {
+            publish(snapshot.copy(approachingSafetyAlert = banner))
+        }
+    }
+
+    fun promptSafetyVerification(prompt: SafetyVerificationPrompt?) {
+        if (snapshot.safetyVerificationPrompt != prompt) {
+            publish(snapshot.copy(safetyVerificationPrompt = prompt))
+        }
+    }
+
+    fun dismissSafetyVerification() {
+        if (snapshot.safetyVerificationPrompt != null) {
+            publish(snapshot.copy(safetyVerificationPrompt = null))
+        }
     }
 
     fun promptArrivalConfirmation(prompt: ArrivalConfirmationPrompt) {
@@ -330,14 +421,19 @@ object GuidanceState {
                 currentLocation = cur.currentLocation,
                 bearingDegrees = cur.bearingDegrees,
                 currentSpeedLimitKmh = cur.currentSpeedLimitKmh,
+                currentSpeedLimitEstimated = cur.currentSpeedLimitEstimated,
+                currentSpeedLimitRoadLabel = cur.currentSpeedLimitRoadLabel,
                 liveTrafficOverlayOn = cur.liveTrafficOverlayOn,
                 mapTheme = cur.mapTheme,
+                routeProfile = cur.routeProfile,
                 carProjectionSurfaceActive = cur.carProjectionSurfaceActive,
                 audioMode = cur.audioMode,
                 voiceMuted = cur.audioMode == NavAudioMode.SILENT,
                 doaBannerActive = false,
                 musafirModeId = cur.musafirModeId,
                 mandatoryRerouteNotice = null,
+                approachingSafetyAlert = null,
+                safetyVerificationPrompt = null,
                 highSpeedJamAlert = null,
                 arrivalConfirmationPrompt = null,
                 completedTripSynopsis = synopsis,
@@ -426,20 +522,40 @@ object GuidanceState {
     private const val AUDIO_PREFS = "user_settings"
     private const val KEY_NAV_AUDIO_MODE = "nav_audio_mode"
     private const val KEY_MAP_THEME = "map_visual_theme"
+    private const val KEY_ROUTE_PROFILE = "malaysia_route_profile"
 
     fun initAudioMode(context: Context): NavAudioMode {
         val prefs = context.applicationContext.getSharedPreferences(AUDIO_PREFS, Context.MODE_PRIVATE)
         val saved = prefs.getString(KEY_NAV_AUDIO_MODE, NavAudioMode.FULL.id)
         val savedTheme = MapVisualTheme.fromId(prefs.getString(KEY_MAP_THEME, MapVisualTheme.VELA_DAY.id))
+        val savedProfile = MalaysiaRouteProfile.fromId(prefs.getString(KEY_ROUTE_PROFILE, MalaysiaRouteProfile.PRACTICAL_FAST.id))
         val mode = NavAudioMode.fromId(saved)
         publish(
             snapshot.copy(
                 audioMode = mode,
                 voiceMuted = mode == NavAudioMode.SILENT,
                 mapTheme = savedTheme,
+                routeProfile = savedProfile,
             )
         )
         return mode
+    }
+
+    fun setRouteProfile(profile: MalaysiaRouteProfile, context: Context? = null) {
+        context?.applicationContext
+            ?.getSharedPreferences(AUDIO_PREFS, Context.MODE_PRIVATE)
+            ?.edit()
+            ?.putString(KEY_ROUTE_PROFILE, profile.id)
+            ?.apply()
+        if (snapshot.routeProfile != profile) {
+            publish(snapshot.copy(routeProfile = profile))
+        }
+    }
+
+    fun cycleRouteProfile(context: Context? = null): MalaysiaRouteProfile {
+        val next = snapshot.routeProfile.nextProfile()
+        setRouteProfile(next, context)
+        return next
     }
 
     fun setMapTheme(theme: MapVisualTheme, context: Context? = null) {
@@ -489,14 +605,19 @@ object GuidanceState {
                 currentLocation = snapshot.currentLocation,
                 bearingDegrees = snapshot.bearingDegrees,
                 currentSpeedLimitKmh = snapshot.currentSpeedLimitKmh,
+                currentSpeedLimitEstimated = snapshot.currentSpeedLimitEstimated,
+                currentSpeedLimitRoadLabel = snapshot.currentSpeedLimitRoadLabel,
                 liveTrafficOverlayOn = snapshot.liveTrafficOverlayOn,
                 mapTheme = snapshot.mapTheme,
+                routeProfile = snapshot.routeProfile,
                 carProjectionSurfaceActive = snapshot.carProjectionSurfaceActive,
                 audioMode = snapshot.audioMode,
                 voiceMuted = snapshot.audioMode == NavAudioMode.SILENT,
                 doaBannerActive = false,
                 musafirModeId = snapshot.musafirModeId,
                 mandatoryRerouteNotice = null,
+                approachingSafetyAlert = null,
+                safetyVerificationPrompt = null,
                 highSpeedJamAlert = null,
                 arrivalConfirmationPrompt = null,
                 completedTripSynopsis = snapshot.completedTripSynopsis,

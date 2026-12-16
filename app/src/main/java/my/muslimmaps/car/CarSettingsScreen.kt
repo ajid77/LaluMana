@@ -34,6 +34,15 @@ internal class CarSettingsScreen(
 
         val rows = listOf(
             Row.Builder()
+                .setTitle("Profil Laluan: ${snap.routeProfile.titleMs}")
+                .addText(snap.routeProfile.subtitleMs)
+                .setOnClickListener {
+                    val nextProf = GuidanceState.cycleRouteProfile(carContext)
+                    CarToast.makeText(carContext, "Profil Laluan: ${nextProf.titleMs}", CarToast.LENGTH_SHORT).show()
+                    invalidate()
+                }
+                .build(),
+            Row.Builder()
                 .setTitle("Tema Peta OSM: ${snap.mapTheme.titleMs}")
                 .addText("Ketik untuk tukar Cerah Kontras / Malam Gelap / Klasik 3D")
                 .setOnClickListener {

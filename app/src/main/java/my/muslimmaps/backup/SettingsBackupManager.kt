@@ -6,7 +6,10 @@ import android.net.Uri
 import androidx.core.content.FileProvider
 import my.muslimmaps.analytics.TripAnalyticsJournal
 import my.muslimmaps.navigation.GuidanceState
+import my.muslimmaps.navigation.HabitualRouteManager
+import my.muslimmaps.places.FavouritePlacesRepository
 import my.muslimmaps.places.SearchHistoryRepository
+import my.muslimmaps.safety.MalaysiaSafetyAlertRepository
 import my.muslimmaps.traffic.GoogleLiveTrafficRepository
 import org.json.JSONObject
 import java.io.File
@@ -29,7 +32,7 @@ object SettingsBackupManager {
         val appCtx = context.applicationContext
         val root = JSONObject()
         root.put("app", "LaluMana?")
-        root.put("backupFormatVersion", 1)
+        root.put("backupFormatVersion", 2)
         root.put("createdAtEpochMs", System.currentTimeMillis())
 
         val prefsContainer = JSONObject()
@@ -53,6 +56,9 @@ object SettingsBackupManager {
         }
         root.put("sharedPreferences", prefsContainer)
         root.put("searchHistory", SearchHistoryRepository.exportJsonArray(appCtx))
+        root.put("favouritePlaces", FavouritePlacesRepository.exportJsonArray(appCtx))
+        root.put("habitualRoutes", HabitualRouteManager.exportJsonArray(appCtx))
+        root.put("safetyAlerts", MalaysiaSafetyAlertRepository.exportJsonObject(appCtx))
         root.put("tripJournal", TripAnalyticsJournal.exportJsonObject(appCtx))
         return root.toString(2)
     }
@@ -117,6 +123,9 @@ object SettingsBackupManager {
         }
 
         SearchHistoryRepository.importJsonArray(appCtx, root.optJSONArray("searchHistory"))
+        FavouritePlacesRepository.importJsonArray(appCtx, root.optJSONArray("favouritePlaces"))
+        HabitualRouteManager.importJsonArray(appCtx, root.optJSONArray("habitualRoutes"))
+        MalaysiaSafetyAlertRepository.importJsonObject(appCtx, root.optJSONObject("safetyAlerts"))
         TripAnalyticsJournal.importJsonObject(appCtx, root.optJSONObject("tripJournal"))
 
         GuidanceState.initAudioMode(appCtx)

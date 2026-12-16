@@ -35,6 +35,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import my.muslimmaps.report.CommunityHazardRepository
+import my.muslimmaps.safety.MalaysiaSafetyAlertRepository
+import my.muslimmaps.safety.SafetyVerificationPrompt
 import my.muslimmaps.traffic.GoogleLiveTrafficRepository
 import java.util.Locale
 
@@ -55,6 +57,8 @@ class NavigationTrackingService : Service() {
     private var offRouteFirstElapsedMs = 0L
     private var isRerouting = false
     private var activeRerouteJob: Job? = null
+    private val spokenSafetyAlertIds = HashSet<String>()
+    private val promptedSafetyVerifyIds = HashSet<String>()
     private var lastRerouteMillis = 0L
     private var lastOffRouteRerouteElapsedMs = 0L
     private var lastTrafficRecheckMillis = 0L
@@ -549,6 +553,7 @@ class NavigationTrackingService : Service() {
         val rawHere = RoutePoint(fix.latitude, fix.longitude)
         if (isReliableGpsFix) {
             updateTripTelemetryOnFix(fix, rawHere, route)
+            HabitualRouteManager.onDriveBreadcrumbFix(rawHere)
         }
 
         route.prayerStopPoint?.let { stopPt ->
@@ -573,7 +578,11 @@ class NavigationTrackingService : Service() {
 
         // Re-route Segera v1.4.0 sejurus kenderaan menukar arah (> 50 darjah menyimpang) atau keluar jalan (> 26m/36m)
         val crossTrackDist = snap?.crossTrackMeters ?: 0.0
-        val offRouteThreshold = if (speedKmh > 65f) 36.0 else 26.0
+        val offRouteThreshold = when {
+            route.isHabitualRoutineRoute -> 75.0
+            speedKmh > 65f -> 36.0
+            else -> 26.0
+        }
         val headingDivergenceDeg = if (snap != null && fix.hasBearing() && speedKmh >= 8.0f) {
             kotlin.math.abs(GeoMath.shortestSignedAngleDelta(snap.segmentBearingDegrees.toDouble(), fix.bearing.toDouble()))
         } else 0.0
@@ -695,7 +704,31 @@ class NavigationTrackingService : Service() {
             }
         }
 
-        val speedInfo = RoadSpeedLimitRepository.resolveSpeedLimitNonBlocking(displayPoint, activeStepRoad)
+        val speedInfo = RoadSpeedLimitRepository.resolveSpeedLimitNonBlocking(displayPoint, activeStepRoad, bearing)
+        val (aheadSafetyBanner, verifyCandidate) = MalaysiaSafetyAlertRepository.scanRouteAhead(
+            context = applicationContext,
+            here = rawHere,
+            carBearingDeg = bearing,
+            routeGeometry = route.geometry,
+            nearestGeomIdx = nearestGeometry,
+            alreadyPromptedIds = promptedSafetyVerifyIds,
+        )
+        if (aheadSafetyBanner != null && aheadSafetyBanner.distanceAheadMeters <= 650 &&
+            spokenSafetyAlertIds.add(aheadSafetyBanner.alert.id) && !doaInProgress
+        ) {
+            speakInstruction(aheadSafetyBanner.alert.category.voicePromptEn, "nav-safety-${aheadSafetyBanner.alert.id}", isAlert = true)
+        }
+        var activeVerifyPrompt = old.safetyVerificationPrompt
+        if (activeVerifyPrompt != null && nowElapsed >= activeVerifyPrompt.expiresAtElapsedMs) {
+            activeVerifyPrompt = null
+        }
+        if (verifyCandidate != null && activeVerifyPrompt == null) {
+            promptedSafetyVerifyIds.add(verifyCandidate.id)
+            activeVerifyPrompt = SafetyVerificationPrompt(
+                alert = verifyCandidate,
+                expiresAtElapsedMs = nowElapsed + 10_500L,
+            )
+        }
         val roadLimitKmh = speedInfo.limitKmh
         val exceedMargin = speedKmh - roadLimitKmh.toFloat()
         val rawOverspeed = exceedMargin >= 5.0f
@@ -737,6 +770,10 @@ class NavigationTrackingService : Service() {
                 isBraking = brakingNow,
                 currentSpeedKmh = speedKmh,
                 currentSpeedLimitKmh = roadLimitKmh,
+                currentSpeedLimitEstimated = speedInfo.isEstimatedStatutory,
+                currentSpeedLimitRoadLabel = speedInfo.roadLabel,
+                approachingSafetyAlert = aheadSafetyBanner,
+                safetyVerificationPrompt = activeVerifyPrompt,
                 isOverSpeedLimit = confirmedOverspeed,
                 remainingDistanceMeters = remainingMeters,
                 remainingDurationSeconds = remainingSeconds,
@@ -825,12 +862,18 @@ class NavigationTrackingService : Service() {
             if (aheadMeters != null && aheadMeters <= 12_000.0) {
                 handledBlockingHazardIds += report.id
                 val distLabel = if (aheadMeters < 1000) "${aheadMeters.toInt()} m" else "%.1f km".format(aheadMeters / 1000.0)
+                val isHabitual = route.isHabitualRoutineRoute
                 triggerMandatoryRerouteWithChoices(
                     here = here,
                     oldRoute = route,
-                    reasonTitle = "Lencongan Wajib: ${report.hazardType.titleMs}",
-                    reasonDetail = "Laporan '${report.hazardType.titleMs}' dikesan $distLabel di hadapan laluan anda. Laluan baharu dipilih secara automatik, atau pilih laluan lain di bawah:",
+                    reasonTitle = if (isHabitual) "Amaran Laluan Kebiasaan: ${report.hazardType.titleMs}" else "Lencongan Wajib: ${report.hazardType.titleMs}",
+                    reasonDetail = if (isHabitual) {
+                        "Laporan '${report.hazardType.titleMs}' dikesan $distLabel di hadapan Laluan Kebiasaan anda. Laluan kebiasaan anda DIKEKALKAN - sila pilih lencongan di bawah hanya jika anda mahu menukar jalan:"
+                    } else {
+                        "Laporan '${report.hazardType.titleMs}' dikesan $distLabel di hadapan laluan anda. Laluan baharu dipilih secara automatik, atau pilih laluan lain di bawah:"
+                    },
                     avoidPoint = hazardPt,
+                    advisoryOnlyKeepCurrentRoute = isHabitual,
                 )
                 break
             }
@@ -906,11 +949,17 @@ class NavigationTrackingService : Service() {
         reasonTitle: String,
         reasonDetail: String,
         avoidPoint: RoutePoint?,
+        advisoryOnlyKeepCurrentRoute: Boolean = false,
     ) {
         isRerouting = true
         lastRerouteMillis = System.currentTimeMillis()
         if (!doaInProgress) {
-            speakInstruction("Route updated due to road hazard ahead", "nav-reroute", isAlert = true)
+            val speech = if (advisoryOnlyKeepCurrentRoute) {
+                "Caution. Road hazard reported ahead on your routine route. Detour options are listed for your consideration."
+            } else {
+                "Route updated due to road hazard ahead"
+            }
+            speakInstruction(speech, "nav-reroute", isAlert = true)
         }
         val keepStop = if (oldRoute.isPrayerStopRoute && !pitstopVisited) oldRoute.prayerStopPoint else null
         serviceScope.launch {
@@ -930,20 +979,33 @@ class NavigationTrackingService : Service() {
                 )
             }.onSuccess { alternatives ->
                 if (GuidanceState.snapshot.active && alternatives.isNotEmpty()) {
-                    val primaryNew = alternatives.first()
-                    val notice = MandatoryRerouteNotice(
-                        id = System.currentTimeMillis(),
-                        reasonTitle = reasonTitle,
-                        reasonDetail = reasonDetail,
-                        alternativeRoutes = alternatives,
-                        appliedRouteIndex = 0,
-                    )
-                    GuidanceState.start(
-                        plan = primaryNew,
-                        origin = here,
-                        showDoaBanner = GuidanceState.snapshot.doaBannerActive,
-                        keepRerouteNotice = notice,
-                    )
+                    if (advisoryOnlyKeepCurrentRoute) {
+                        val notice = MandatoryRerouteNotice(
+                            id = System.currentTimeMillis(),
+                            reasonTitle = reasonTitle,
+                            reasonDetail = reasonDetail,
+                            alternativeRoutes = alternatives,
+                            appliedRouteIndex = -1,
+                            isAdvisoryOnlyForHabitual = true,
+                        )
+                        GuidanceState.publishAdvisoryRerouteNotice(notice)
+                    } else {
+                        val primaryNew = alternatives.first()
+                        val notice = MandatoryRerouteNotice(
+                            id = System.currentTimeMillis(),
+                            reasonTitle = reasonTitle,
+                            reasonDetail = reasonDetail,
+                            alternativeRoutes = alternatives,
+                            appliedRouteIndex = 0,
+                            isAdvisoryOnlyForHabitual = false,
+                        )
+                        GuidanceState.start(
+                            plan = primaryNew,
+                            origin = here,
+                            showDoaBanner = GuidanceState.snapshot.doaBannerActive,
+                            keepRerouteNotice = notice,
+                        )
+                    }
                 }
             }
             isRerouting = false

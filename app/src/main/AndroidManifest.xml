@@ -133,6 +133,8 @@
                 <data android:scheme="http" />
                 <data android:host="maps.google.com" />
                 <data android:host="maps.app.goo.gl" />
+                <data android:host="goo.gl" />
+                <data android:host="www.google.com" android:pathPrefix="/maps" />
             </intent-filter>
         </activity>
 

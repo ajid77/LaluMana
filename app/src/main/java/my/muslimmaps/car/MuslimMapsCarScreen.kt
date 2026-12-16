@@ -39,6 +39,8 @@ internal class MuslimMapsCarScreen(carContext: CarContext) : Screen(carContext) 
     private var lastTripKey = ""
     private var lastTripUpdateMs = 0L
     private var lastToastedJamId = 0L
+    private var lastToastedSafetyId = ""
+    private var lastVerifyPromptId = ""
     private var lastHandledRerouteId = 0L
     private var lastGpsLostShown = false
     private var lastSilentRerouteText: String? = null
@@ -73,6 +75,29 @@ internal class MuslimMapsCarScreen(carContext: CarContext) : Screen(carContext) 
                 CarToast.makeText(carContext, update.silentRerouteBanner, CarToast.LENGTH_SHORT).show()
             } else if (update.silentRerouteBanner == null) {
                 lastSilentRerouteText = null
+            }
+
+            update.approachingSafetyAlert?.let { banner ->
+                if (banner.alert.id != lastToastedSafetyId && banner.distanceAheadMeters <= 650) {
+                    lastToastedSafetyId = banner.alert.id
+                    val lim = banner.alert.speedLimitKmh?.let { " ($it km/j)" }.orEmpty()
+                    runCatching {
+                        CarToast.makeText(
+                            carContext,
+                            "${banner.alert.category.shortBadge}: ${banner.alert.title}$lim - ${banner.distanceAheadMeters}m",
+                            CarToast.LENGTH_LONG,
+                        ).show()
+                    }
+                }
+            }
+
+            update.safetyVerificationPrompt?.let { vp ->
+                if (vp.alert.id != lastVerifyPromptId && screenManager.top === this && update.arrivalConfirmationPrompt == null) {
+                    lastVerifyPromptId = vp.alert.id
+                    runCatching {
+                        screenManager.push(SafetyVerifyCarScreen(carContext, vp.alert) { })
+                    }
+                }
             }
 
             update.highSpeedJamAlert?.let { jam ->

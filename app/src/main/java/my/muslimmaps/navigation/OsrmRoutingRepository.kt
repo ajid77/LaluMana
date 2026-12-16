@@ -27,45 +27,72 @@ class OsrmRoutingRepository(
         return requestOsrmRoutes(listOf(start, end), destinationName, alternativesCount = 0).first()
     }
 
-    fun routes(start: RoutePoint, end: RoutePoint, destinationName: String): List<RoutePlan> {
-        val executor = Executors.newFixedThreadPool(3)
+    fun routeThroughWaypoints(
+        waypoints: List<RoutePoint>,
+        destinationName: String,
+    ): RoutePlan? {
+        if (waypoints.size < 2) return null
+        val raw = runCatching {
+            requestOsrmRoutes(waypoints, destinationName, alternativesCount = 0).firstOrNull()
+        }.getOrNull() ?: runCatching {
+            requestValhallaRoutes(waypoints, destinationName, avoidTolls = false, alternates = 0).firstOrNull()
+        }.getOrNull() ?: return null
+        val analyzed = analyzeMalaysiaPracticality(raw)
+        return if (GuidanceState.snapshot.liveTrafficOverlayOn) {
+            GoogleLiveTrafficRepository.enrichRoutesWithLiveTraffic(waypoints.first(), waypoints.last(), listOf(analyzed))
+                .firstOrNull() ?: analyzed
+        } else analyzed
+    }
+
+    fun routes(
+        start: RoutePoint,
+        end: RoutePoint,
+        destinationName: String,
+        profile: MalaysiaRouteProfile = GuidanceState.snapshot.routeProfile,
+    ): List<RoutePlan> {
+        val executor = Executors.newFixedThreadPool(4)
         val osrmFuture = executor.submit(Callable {
             runCatching { requestOsrmRoutes(listOf(start, end), destinationName, alternativesCount = 3) }
                 .getOrDefault(emptyList())
         })
         val valhallaStdFuture = executor.submit(Callable {
-            runCatching { requestValhallaRoutes(listOf(start, end), destinationName, avoidTolls = false, alternates = 2) }
+            runCatching { requestValhallaRoutes(listOf(start, end), destinationName, avoidTolls = false, alternates = 2, shortestCosting = false) }
+                .getOrDefault(emptyList())
+        })
+        val valhallaShortestFuture = executor.submit(Callable {
+            runCatching { requestValhallaRoutes(listOf(start, end), destinationName, avoidTolls = false, alternates = 0, shortestCosting = true) }
                 .getOrDefault(emptyList())
         })
         val valhallaNoTollFuture = executor.submit(Callable {
             val straightKm = GeoMath.distanceMeters(start, end) / 1000.0
-            if (straightKm >= 6.0) {
-                runCatching { requestValhallaRoutes(listOf(start, end), destinationName, avoidTolls = true, alternates = 0) }
+            if (straightKm >= 4.0 || profile == MalaysiaRouteProfile.SHORTEST_NO_TOLL) {
+                runCatching { requestValhallaRoutes(listOf(start, end), destinationName, avoidTolls = true, alternates = 1, shortestCosting = false) }
                     .getOrDefault(emptyList())
             } else emptyList()
         })
 
         val osrmList = runCatching { osrmFuture.get(14, TimeUnit.SECONDS) }.getOrDefault(emptyList())
         val valhallaStd = runCatching { valhallaStdFuture.get(12, TimeUnit.SECONDS) }.getOrDefault(emptyList())
+        val valhallaShort = runCatching { valhallaShortestFuture.get(10, TimeUnit.SECONDS) }.getOrDefault(emptyList())
         val valhallaNoToll = runCatching { valhallaNoTollFuture.get(12, TimeUnit.SECONDS) }.getOrDefault(emptyList())
         executor.shutdownNow()
 
         val merged = mutableListOf<RoutePlan>()
+        val allCandidates = (osrmList + valhallaStd + valhallaShort).map { analyzeMalaysiaPracticality(it) }
 
-        val allPrimary = (osrmList + valhallaStd).sortedBy { it.durationSeconds }
-        for (candidate in allPrimary) {
+        for (candidate in allCandidates) {
             if (merged.none { isSimilarRoute(it, candidate) }) {
                 merged += candidate
             }
-            if (merged.size >= 3) break
+            if (merged.size >= 5) break
         }
 
-        for (noToll in valhallaNoToll) {
-            val taggedNoToll = noToll.copy(routeBadge = "Elak Tol", hasToll = false)
+        for (noTollRaw in valhallaNoToll) {
+            val taggedNoToll = analyzeMalaysiaPracticality(noTollRaw).copy(routeBadge = "Elak Tol", hasToll = false)
             val dupIdx = merged.indexOfFirst { isSimilarRoute(it, taggedNoToll) }
             if (dupIdx == -1) {
                 merged += taggedNoToll
-            } else if (dupIdx > 0) {
+            } else {
                 merged[dupIdx] = merged[dupIdx].copy(routeBadge = "Elak Tol", hasToll = false)
             }
         }
@@ -77,25 +104,92 @@ class OsrmRoutingRepository(
         if (merged.size == 1) {
             val primary = merged.first()
             tryPerpendicularAlternative(start, end, destinationName, primary)?.let { alt ->
-                merged += alt
+                merged += analyzeMalaysiaPracticality(alt)
             }
         }
 
-        val sorted = merged.sortedBy { it.durationSeconds }.take(3).mapIndexed { idx, plan ->
+        val trafficEnriched = if (GuidanceState.snapshot.liveTrafficOverlayOn) {
+            GoogleLiveTrafficRepository.enrichRoutesWithLiveTraffic(start, end, merged)
+        } else {
+            merged
+        }
+
+        val minDist = trafficEnriched.minOf { it.distanceMeters }.coerceAtLeast(1.0)
+        val minTurns = trafficEnriched.minOf { it.turnCount }
+        val minFuel = trafficEnriched.minOf { it.estimatedFuelLitres }
+
+        val ranked = trafficEnriched.sortedBy { p ->
+            when (profile) {
+                MalaysiaRouteProfile.PRACTICAL_FAST -> {
+                    p.effectiveDurationSeconds + (p.crossTrafficRightTurnCount * 28.0) + (p.turnCount * 10.0)
+                }
+                MalaysiaRouteProfile.ECO_FUEL -> {
+                    val jamPenaltyL = ((p.trafficDelaySeconds ?: 0.0) / 600.0) * 0.18
+                    (p.estimatedFuelLitres + jamPenaltyL) * 1000.0
+                }
+                MalaysiaRouteProfile.LOW_INTERSECTIONS -> {
+                    (p.turnCount * 180.0) + (p.crossTrafficRightTurnCount * 240.0) + p.effectiveDurationSeconds * 0.35
+                }
+                MalaysiaRouteProfile.SHORTEST_NO_TOLL -> {
+                    val tollPenaltyM = if (p.hasToll) 6_500.0 else 0.0
+                    p.distanceMeters + tollPenaltyM
+                }
+            }
+        }.take(4)
+
+        return ranked.mapIndexed { idx, plan ->
             val roadSummary = plan.summaryRoad.ifBlank { extractDominantRoad(plan.steps) }
             val badge = when {
-                idx == 0 -> "Terpantas"
-                plan.routeBadge == "Elak Tol" -> "Elak Tol"
-                !plan.hasToll && merged.first().hasToll -> "Elak Tol"
+                idx == 0 -> when (profile) {
+                    MalaysiaRouteProfile.PRACTICAL_FAST -> "Terpantas & Praktikal"
+                    MalaysiaRouteProfile.ECO_FUEL -> "Paling Jimat Minyak"
+                    MalaysiaRouteProfile.LOW_INTERSECTIONS -> "Kurang Simpang"
+                    MalaysiaRouteProfile.SHORTEST_NO_TOLL -> if (!plan.hasToll) "Terdekat (Bebas Tol)" else "Jarak Terdekat"
+                }
+                !plan.hasToll && ranked.first().hasToll -> "Elak Tol"
+                plan.estimatedFuelLitres <= minFuel + 0.03 -> "Jimat Minyak"
+                plan.turnCount <= minTurns -> "Kurang Simpang"
+                plan.distanceMeters <= minDist * 1.03 -> "Laluan Dekat"
                 else -> "Alternatif"
             }
             plan.copy(routeBadge = badge, summaryRoad = roadSummary)
         }
-        return if (GuidanceState.snapshot.liveTrafficOverlayOn) {
-            GoogleLiveTrafficRepository.enrichRoutesWithLiveTraffic(start, end, sorted)
-        } else {
-            sorted
+    }
+
+    private fun analyzeMalaysiaPracticality(plan: RoutePlan): RoutePlan {
+        var turns = 0
+        var crossRightTurns = 0
+        for (step in plan.steps) {
+            val m = step.maneuver.lowercase(Locale.US)
+            val roadLow = step.road.lowercase(Locale.US)
+            val isHighwayRamp = m.contains("ramp") || m.contains("merge") || roadLow.startsWith("e")
+            val isActualTurn = m in listOf("left", "right", "sharp left", "sharp right", "uturn", "roundabout")
+            if (isActualTurn) {
+                turns++
+                if (!isHighwayRamp && (m == "right" || m == "sharp right" || m == "uturn")) {
+                    crossRightTurns++
+                }
+            }
         }
+        val km = plan.distanceMeters / 1000.0
+        val avgKmh = if (plan.durationSeconds > 10.0) (km / (plan.durationSeconds / 3600.0)) else 55.0
+        val speedFactor = when {
+            avgKmh < 30.0 -> 1.28
+            avgKmh in 55.0..90.0 -> 0.94
+            avgKmh > 105.0 -> 1.12
+            else -> 1.0
+        }
+        val fuelLitres = ((km * 0.068 * speedFactor) + (turns * 0.018)).coerceAtLeast(0.05)
+        val fuelStr = String.format(Locale.US, "~%.1fL minyak", fuelLitres)
+        val crossNote = if (crossRightTurns == 0) "Tiada lintas arus kanan" else "$crossRightTurns belok lintas arus"
+        val pNote = "$turns simpang ($crossNote) | $fuelStr"
+
+        return plan.copy(
+            turnCount = turns,
+            crossTrafficRightTurnCount = crossRightTurns,
+            estimatedFuelLitres = fuelLitres,
+            practicalityNote = pNote,
+        )
     }
 
     fun routeViaPrayerStop(
@@ -228,7 +322,7 @@ class OsrmRoutingRepository(
         connection.connectTimeout = 9_000
         connection.readTimeout = 14_000
         connection.setRequestProperty("Accept", "application/json")
-        connection.setRequestProperty("User-Agent", "LaluMana/0.4.0 Android (OpenStreetMap routing)")
+        connection.setRequestProperty("User-Agent", "LaluMana/2.0.0 Android (OpenStreetMap routing)")
         try {
             val status = connection.responseCode
             if (status !in 200..299) error("Routing service HTTP $status")
@@ -338,6 +432,7 @@ class OsrmRoutingRepository(
         avoidTolls: Boolean,
         alternates: Int,
         pitstopName: String? = null,
+        shortestCosting: Boolean = false,
     ): List<RoutePlan> {
         val locationsArr = JSONArray()
         points.forEach { pt ->
@@ -356,17 +451,16 @@ class OsrmRoutingRepository(
         if (alternates > 0 && points.size == 2) {
             reqJson.put("alternates", alternates)
         }
+        val autoOpts = JSONObject()
+            .put("maneuver_penalty", 12)
+            .put("country_crossing_penalty", 2000)
         if (avoidTolls) {
-            reqJson.put(
-                "costing_options",
-                JSONObject().put(
-                    "auto",
-                    JSONObject()
-                        .put("use_tolls", 0.0)
-                        .put("toll_booth_penalty", 2000)
-                )
-            )
+            autoOpts.put("use_tolls", 0.0).put("toll_booth_penalty", 2000)
         }
+        if (shortestCosting) {
+            autoOpts.put("shortest", true)
+        }
+        reqJson.put("costing_options", JSONObject().put("auto", autoOpts))
 
         val encoded = URLEncoder.encode(reqJson.toString(), "UTF-8")
         val url = "$VALHALLA_ENDPOINT?json=$encoded"
@@ -375,7 +469,7 @@ class OsrmRoutingRepository(
         conn.connectTimeout = 8_500
         conn.readTimeout = 11_000
         conn.setRequestProperty("Accept", "application/json")
-        conn.setRequestProperty("User-Agent", "LaluMana/0.4.0 Android")
+        conn.setRequestProperty("User-Agent", "LaluMana/2.0.0 Android")
         try {
             if (conn.responseCode !in 200..299) return emptyList()
             val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }

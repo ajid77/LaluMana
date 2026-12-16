@@ -24,6 +24,7 @@ import kotlinx.coroutines.withContext
 import my.muslimmaps.mosque.NearbyPrayerPlacesRepository
 import my.muslimmaps.navigation.DoaKenderaanManager
 import my.muslimmaps.navigation.GuidanceState
+import my.muslimmaps.navigation.HabitualRouteManager
 import my.muslimmaps.navigation.LiveTrafficGrade
 import my.muslimmaps.navigation.NavigationDestination
 import my.muslimmaps.navigation.NavigationTrackingService
@@ -90,12 +91,19 @@ internal class RoutePreviewCarScreen(
 
         scope.launch {
             runCatching {
+                val destPt = RoutePoint(destination.latitude, destination.longitude)
+                val habitualCorridor = HabitualRouteManager.findMatchingCorridor(carContext, origin, destPt)
                 val direct = withContext(Dispatchers.IO) {
-                    routingRepo.routes(
+                    val standard = routingRepo.routes(
                         start = origin,
-                        end = RoutePoint(destination.latitude, destination.longitude),
+                        end = destPt,
                         destinationName = destination.name,
+                        profile = GuidanceState.snapshot.routeProfile,
                     )
+                    val habitualPlan = habitualCorridor?.let {
+                        HabitualRouteManager.buildHabitualBypassRoutePlan(it, origin, destination, routingRepo)
+                    }
+                    if (habitualPlan != null) listOf(habitualPlan) + standard else standard
                 }
                 if (direct.isEmpty()) error("Tiada laluan pemanduan ditemui.")
                 baseDirectRoutes = direct

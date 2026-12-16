@@ -87,7 +87,19 @@ import my.muslimmaps.navigation.RoutePoint
 import my.muslimmaps.analytics.TripAnalyticsJournal
 import my.muslimmaps.backup.SettingsBackupManager
 import my.muslimmaps.offline.MalaysiaOfflineMapManager
+import my.muslimmaps.navigation.HabitualRouteManager
+import my.muslimmaps.navigation.MalaysiaRouteProfile
+import my.muslimmaps.navigation.RoadSpeedLimitRepository
+import my.muslimmaps.places.FavouriteCategory
+import my.muslimmaps.places.FavouritePlaceEntry
+import my.muslimmaps.places.FavouritePlacesRepository
+import my.muslimmaps.places.GoogleHybridSearchEngine
 import my.muslimmaps.places.MalaysiaOfflineGazetteer
+import my.muslimmaps.safety.MalaysiaSafetyAlertRepository
+import my.muslimmaps.ui.ApproachingSafetyAlertOverlayBanner
+import my.muslimmaps.ui.FavouritePlacesManagerDialog
+import my.muslimmaps.ui.SafetyAlertVerificationOverlayCard
+import my.muslimmaps.ui.SpeedLimitCorrectionDialog
 import my.muslimmaps.places.QuickTagRepository
 import my.muslimmaps.places.SearchHistoryRepository
 import my.muslimmaps.ui.GitHubUpdatePromptDialog
@@ -562,6 +574,7 @@ private object AppVectorIcons {
 class MainActivity : ComponentActivity() {
     private var incomingGeoTarget by mutableStateOf<NavigationDestination?>(null)
     private var incomingGeoQuery by mutableStateOf<String?>(null)
+    private var incomingSharedRawLink by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -571,9 +584,11 @@ class MainActivity : ComponentActivity() {
                 LaluManaHome(
                     externalTarget = incomingGeoTarget,
                     externalQuery = incomingGeoQuery,
+                    externalSharedMapText = incomingSharedRawLink,
                     onExternalConsumed = {
                         incomingGeoTarget = null
                         incomingGeoQuery = null
+                        incomingSharedRawLink = null
                     },
                 )
             }
@@ -594,11 +609,23 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleGeoIntent(intent: Intent?) {
-        val uri = intent?.data ?: return
-        if (!uri.scheme.equals("geo", ignoreCase = true)) return
-        parseGeoUri(uri)?.let { (dest, q) ->
-            incomingGeoTarget = dest
-            incomingGeoQuery = q
+        if (intent == null) return
+        if (intent.action == Intent.ACTION_SEND && intent.type?.startsWith("text/") == true) {
+            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
+            if (!sharedText.isNullOrBlank()) {
+                incomingSharedRawLink = sharedText
+                return
+            }
+        }
+        val uri = intent.data ?: return
+        val scheme = uri.scheme.orEmpty().lowercase(Locale.US)
+        if (scheme == "geo") {
+            parseGeoUri(uri)?.let { (dest, q) ->
+                incomingGeoTarget = dest
+                incomingGeoQuery = q
+            }
+        } else if (scheme in listOf("http", "https", "google.navigation")) {
+            incomingSharedRawLink = uri.toString()
         }
     }
 }
@@ -642,6 +669,7 @@ private fun parseGeoUri(uri: Uri): Pair<NavigationDestination?, String?>? {
 private fun LaluManaHome(
     externalTarget: NavigationDestination? = null,
     externalQuery: String? = null,
+    externalSharedMapText: String? = null,
     onExternalConsumed: () -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -698,6 +726,10 @@ private fun LaluManaHome(
     var isMapCameraDetached by remember { mutableStateOf(false) }
     var quickTags by remember { mutableStateOf(QuickTagRepository.readAll(context)) }
     var editingQuickTag by remember { mutableStateOf<SavedQuickTag?>(null) }
+    var favouritePlaces by remember { mutableStateOf(FavouritePlacesRepository.readAll(context)) }
+    var showFavouritesDialog by remember { mutableStateOf(false) }
+    var showSpeedLimitCorrectionDialog by remember { mutableStateOf(false) }
+    var habitualRoutesVersion by remember { mutableIntStateOf(0) }
 
     var routeAlternatives by remember { mutableStateOf<List<RoutePlan>>(emptyList()) }
     var selectedRouteIndex by remember { mutableIntStateOf(0) }
@@ -1126,9 +1158,25 @@ private fun LaluManaHome(
                 )
             }
 
+        val favInstantMatches = FavouritePlacesRepository.searchFavourites(context, trimmed, originPt, limit = 4)
+            .map { (fav, distM) ->
+                PlaceSuggestion(
+                    id = fav.id,
+                    title = fav.title,
+                    subtitle = listOfNotNull("Kesukaan (${fav.category.labelMs})", fav.addressLine.takeIf { it.isNotBlank() }).joinToString(" | "),
+                    latitude = fav.latitude,
+                    longitude = fav.longitude,
+                    distanceMeters = distM,
+                    isMosque = fav.category == FavouriteCategory.MOSQUE,
+                    categoryLabel = "Lokasi Kesukaan",
+                    fullAddress = fav.addressLine,
+                )
+            }
+
         if (!hasSubmittedFullSearch) {
-            suggestions = historyMatches
-            showSuggestions = historyMatches.isNotEmpty()
+            val typingInstant = mergeSuggestions(favInstantMatches, historyMatches)
+            suggestions = typingInstant
+            showSuggestions = typingInstant.isNotEmpty()
             searchingSuggestions = false
             return@LaunchedEffect
         }
@@ -1285,11 +1333,28 @@ private fun LaluManaHome(
         )
     }
 
-    suspend fun fetchRoutes(target: NavigationDestination): Pair<RoutePoint, List<RoutePlan>> {
+    suspend fun fetchRoutes(
+        target: NavigationDestination,
+        chosenProfile: MalaysiaRouteProfile = guidanceSnapshot.routeProfile,
+    ): Pair<RoutePoint, List<RoutePlan>> {
         val fix = location ?: error("Menunggu isyarat GPS semasa anda")
         val origin = RoutePoint(fix.latitude, fix.longitude)
         val end = RoutePoint(target.latitude, target.longitude)
-        val alternatives = withContext(Dispatchers.IO) { routingRepo.routes(origin, end, target.name) }
+        val habitualCorridor = HabitualRouteManager.findMatchingCorridor(context, origin, end)
+        val alternatives = withContext(Dispatchers.IO) {
+            val standard = routingRepo.routes(origin, end, target.name, profile = chosenProfile)
+            val habitualPlan = habitualCorridor?.let {
+                HabitualRouteManager.buildHabitualBypassRoutePlan(it, origin, target, routingRepo)
+            }
+            if (habitualPlan != null) {
+                listOf(habitualPlan) + standard.filterNot {
+                    kotlin.math.abs(it.distanceMeters - habitualPlan.distanceMeters) < 120.0 &&
+                        kotlin.math.abs(it.durationSeconds - habitualPlan.durationSeconds) < 35.0
+                }
+            } else {
+                standard
+            }
+        }
         return origin to alternatives
     }
 
@@ -1357,10 +1422,11 @@ private fun LaluManaHome(
 
         routeAlternatives = combined
         // Jika pengguna memilih Jamak Takdim / Solat Biasa yang memerlukan hentian solat, pratonton laluan Singgah Solat atau Terpantas mengikut keutamaan Fiqh
-        val defaultIdx = if (advice?.recommendedPrayerRoute != null && !advice.preferDirectRouteFirst) {
-            combined.indexOfFirst { it.isPrayerStopRoute }.takeIf { it >= 0 } ?: 0
-        } else {
-            0
+        val defaultIdx = when {
+            combined.firstOrNull()?.isHabitualRoutineRoute == true -> 0
+            advice?.recommendedPrayerRoute != null && !advice.preferDirectRouteFirst ->
+                combined.indexOfFirst { it.isPrayerStopRoute }.takeIf { it >= 0 } ?: 0
+            else -> 0
         }
         selectedRouteIndex = defaultIdx
         route = null
@@ -1492,7 +1558,27 @@ private fun LaluManaHome(
         }
     }
 
-    LaunchedEffect(externalTarget, externalQuery, location != null) {
+    LaunchedEffect(externalTarget, externalQuery, externalSharedMapText, location != null) {
+        if (!externalSharedMapText.isNullOrBlank()) {
+            message = "Menghuraikan lokasi pautan Google Maps..."
+            val resolved = GoogleHybridSearchEngine.resolveSharedGoogleMapsInput(externalSharedMapText)
+            onExternalConsumed()
+            if (resolved.destination != null) {
+                previewDestinationOnMap(
+                    title = resolved.destination.name,
+                    lat = resolved.destination.latitude,
+                    lon = resolved.destination.longitude,
+                    initialCategory = "Pautan Kongsi Google Maps",
+                )
+            } else if (!resolved.fallbackSearchQuery.isNullOrBlank()) {
+                suppressSuggestionFetch = true
+                query = resolved.fallbackSearchQuery
+                submitDirectSearch(resolved.fallbackSearchQuery)
+            } else {
+                message = "Pautan lokasi tidak dapat dikenal pasti."
+            }
+            return@LaunchedEffect
+        }
         if (location == null) return@LaunchedEffect
         when {
             externalTarget != null -> {
@@ -1842,6 +1928,31 @@ private fun LaluManaHome(
                                     color = if (mosqueOnlyFilter) Color.White else Color(0xFF065F46),
                                 )
                             }
+                        }
+                    }
+
+                    Surface(
+                        onClick = {
+                            favouritePlaces = FavouritePlacesRepository.readAll(context)
+                            showFavouritesDialog = true
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color(0xFFFFFBEB),
+                        border = BorderStroke(1.3.dp, Color(0xFFD97706)),
+                        tonalElevation = 4.dp,
+                        shadowElevation = 6.dp,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Text(
+                                text = "Kesukaan (${favouritePlaces.size})",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF92400E),
+                            )
                         }
                     }
 
@@ -2199,6 +2310,10 @@ private fun LaluManaHome(
                     )
                 }
 
+                guidanceSnapshot.approachingSafetyAlert?.let { safetyBanner ->
+                    ApproachingSafetyAlertOverlayBanner(banner = safetyBanner)
+                }
+
                 // Amaran kehilangan isyarat GPS selepas tempoh menunggu 15 saat
                 if (guidanceSnapshot.gpsSignalLost) {
                     Surface(
@@ -2241,6 +2356,8 @@ private fun LaluManaHome(
                     currentSpeedKmh = guidanceSnapshot.currentSpeedKmh,
                     speedLimitKmh = guidanceSnapshot.currentSpeedLimitKmh,
                     isOverSpeedLimit = guidanceSnapshot.isOverSpeedLimit,
+                    isEstimatedLimit = guidanceSnapshot.currentSpeedLimitEstimated,
+                    onTapCorrectLimit = { showSpeedLimitCorrectionDialog = true },
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .navigationBarsPadding()
@@ -2285,6 +2402,29 @@ private fun LaluManaHome(
                         contentDescription = "Tamatkan navigasi",
                         tint = Color.White,
                         modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
+
+            guidanceSnapshot.safetyVerificationPrompt?.let { verifyPrompt ->
+                if (guidanceSnapshot.mandatoryRerouteNotice == null && guidanceSnapshot.arrivalConfirmationPrompt == null) {
+                    SafetyAlertVerificationOverlayCard(
+                        prompt = verifyPrompt,
+                        onVoteYes = {
+                            MalaysiaSafetyAlertRepository.recordVerificationVote(context, verifyPrompt.alert.id, stillActive = true)
+                            GuidanceState.dismissSafetyVerification()
+                            message = "Disahkan aktif! Anda boleh hantar ke repo GitHub melalui Menu > Tetapan."
+                        },
+                        onVoteNo = {
+                            MalaysiaSafetyAlertRepository.recordVerificationVote(context, verifyPrompt.alert.id, stillActive = false)
+                            GuidanceState.dismissSafetyVerification()
+                            message = "Maklum balas 'Tiada' direkodkan."
+                        },
+                        onDismiss = { GuidanceState.dismissSafetyVerification() },
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .navigationBarsPadding()
+                            .padding(horizontal = 14.dp, vertical = 152.dp),
                     )
                 }
             }
@@ -2513,17 +2653,114 @@ private fun LaluManaHome(
                         }
 
                         if (!hasRoutes && !routeLoading) {
-                            Button(
-                                enabled = location != null,
-                                onClick = { confirmAndPlanRoutes(activeTarget) },
+                            val isAlreadyFav = remember(favouritePlaces, activeTarget) {
+                                FavouritePlacesRepository.findMatchingFavourite(context, activeTarget.latitude, activeTarget.longitude) != null
+                            }
+                            Row(
                                 modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text("Sahkan Lokasi & Cari Pilihan Laluan")
+                                OutlinedButton(
+                                    onClick = {
+                                        val cleanName = info?.title ?: activeTarget.name
+                                        val cleanAddr = info?.fullAddress.orEmpty()
+                                        favouritePlaces = FavouritePlacesRepository.addOrUpdate(
+                                            context = context,
+                                            title = cleanName,
+                                            addressLine = cleanAddr,
+                                            latitude = activeTarget.latitude,
+                                            longitude = activeTarget.longitude,
+                                        )
+                                        message = "Disimpan ke Lokasi Kesukaan: '$cleanName'"
+                                    },
+                                    border = BorderStroke(1.2.dp, Color(0xFFD97706)),
+                                    modifier = Modifier.weight(0.44f),
+                                ) {
+                                    Text(
+                                        text = if (isAlreadyFav) "Dalam Kesukaan" else "+ Kesukaan",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFF92400E),
+                                    )
+                                }
+                                Button(
+                                    enabled = location != null,
+                                    onClick = { confirmAndPlanRoutes(activeTarget) },
+                                    modifier = Modifier.weight(0.56f),
+                                ) {
+                                    Text("Cari Pilihan Laluan", fontWeight = FontWeight.Bold)
+                                }
                             }
                         }
 
-                        // Panel Pertimbangan Fiqh Musafir (Jamak Takdim, Jamak Takhir & Qasar >= 2 Marhalah / 81 km)
+                        // Panel Profil Pemilihan Laluan Praktikal Malaysia v2.0 + Memori Laluan Kebiasaan
                         if (hasRoutes) {
+                            val hasHabitualFirst = routeAlternatives.firstOrNull()?.isHabitualRoutineRoute == true
+                            if (hasHabitualFirst) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = Color(0xFFFFFBEB),
+                                    border = BorderStroke(1.2.dp, Color(0xFFF59E0B)),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(
+                                            text = "Laluan Kebiasaan Anda aktif (memintas profil biasa; amaran Banjir/Jalan Tutup kekal dipaparkan).",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(0xFF92400E),
+                                            modifier = Modifier.weight(1f),
+                                            softWrap = true,
+                                        )
+                                        TextButton(
+                                            onClick = {
+                                                val origPt = location?.let { RoutePoint(it.latitude, it.longitude) }
+                                                HabitualRouteManager.clearHabitualForDestination(
+                                                    context,
+                                                    origPt,
+                                                    RoutePoint(activeTarget.latitude, activeTarget.longitude),
+                                                )
+                                                habitualRoutesVersion++
+                                                confirmAndPlanRoutes(activeTarget)
+                                            },
+                                        ) {
+                                            Text("Reset", style = MaterialTheme.typography.labelSmall, color = Color(0xFFB91C1C))
+                                        }
+                                    }
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                MalaysiaRouteProfile.entries.forEach { prof ->
+                                    val isCurrentProf = guidanceSnapshot.routeProfile == prof
+                                    Surface(
+                                        onClick = {
+                                            GuidanceState.setRouteProfile(prof, context)
+                                            confirmAndPlanRoutes(activeTarget)
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (isCurrentProf) Color(0xFF1E3A8A) else Color(0xFFF1F5F9),
+                                        border = BorderStroke(1.dp, if (isCurrentProf) Color(0xFF1E3A8A) else Color(0xFFCBD5E1)),
+                                    ) {
+                                        Text(
+                                            text = prof.shortChip,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isCurrentProf) Color.White else Color(0xFF1E293B),
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        )
+                                    }
+                                }
+                            }
                             val advice = journeyAdvice
                             if (advice != null) {
                                 Surface(
@@ -2733,6 +2970,14 @@ private fun LaluManaHome(
                                             color = durColor,
                                         )
 
+                                        option.practicalityNote?.takeIf { it.isNotBlank() }?.let { pracNote ->
+                                            Text(
+                                                text = pracNote,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (option.isHabitualRoutineRoute) Color(0xFF92400E) else Color(0xFF475569),
+                                                softWrap = true,
+                                            )
+                                        }
                                         option.prayerStopDetail?.takeIf { it.isNotBlank() }?.let { pNote ->
                                             Text(
                                                 text = pNote,
@@ -2746,6 +2991,33 @@ private fun LaluManaHome(
                             }
 
                             val chosenPlan = routeAlternatives[safeSelectedIdx]
+                            if (!chosenPlan.isHabitualRoutineRoute && !chosenPlan.isPrayerStopRoute && location != null) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val origPt = RoutePoint(location!!.latitude, location!!.longitude)
+                                        HabitualRouteManager.lockPlanAsHabitualRoute(context, origPt, chosenPlan)
+                                        favouritePlaces = FavouritePlacesRepository.addOrUpdate(
+                                            context = context,
+                                            title = activeTarget.name,
+                                            addressLine = info?.fullAddress.orEmpty(),
+                                            latitude = activeTarget.latitude,
+                                            longitude = activeTarget.longitude,
+                                        )
+                                        habitualRoutesVersion++
+                                        message = "Dikunci sebagai Laluan Kebiasaan & Lokasi Kesukaan anda!"
+                                        confirmAndPlanRoutes(activeTarget)
+                                    },
+                                    border = BorderStroke(1.2.dp, Color(0xFFD97706)),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = "Kunci Laluan Ini Sebagai Laluan Kebiasaan Saya",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFF92400E),
+                                    )
+                                }
+                            }
                             Button(
                                 onClick = { beginNavigation(chosenPlan, safeSelectedIdx) },
                                 colors = ButtonDefaults.buttonColors(
@@ -2800,7 +3072,7 @@ private fun LaluManaHome(
                                     softWrap = true,
                                 )
                                 Text(
-                                    text = "v1.4.0",
+                                    text = "v2.0.0",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = Color(0xFF059669),
                                     fontWeight = FontWeight.Bold,
@@ -3092,7 +3364,7 @@ private fun LaluManaHome(
                                 modifier = Modifier.weight(1f),
                             )
                             TextButton(onClick = { GuidanceState.dismissRerouteNotice() }) {
-                                Text("Kekal Laluan Ini")
+                                Text(if (notice.isAdvisoryOnlyForHabitual) "Kekal Laluan Kebiasaan" else "Kekal Laluan Ini")
                             }
                         }
                         Text(
@@ -3160,7 +3432,10 @@ private fun LaluManaHome(
             ArrivalConfirmationOverlayCard(
                 prompt = arrivalPrompt,
                 onConfirmYes = {
+                    val finishedPlan = guidanceSnapshot.route
                     GuidanceState.confirmArrivalAndShowSynopsis()
+                    HabitualRouteManager.finalizeAndLearnDriveSession(context, finishedPlan)
+                    favouritePlaces = FavouritePlacesRepository.readAll(context)
                     GuidanceState.snapshot.completedTripSynopsis?.let { doneSynopsis ->
                         TripAnalyticsJournal.recordCompletedTrip(
                             context = context,
@@ -3181,9 +3456,22 @@ private fun LaluManaHome(
 
         // [OVERLAY 6] PAPARAN BESAR SINOPSIS PERJALANAN SELEPAS KLIK "YA"
         guidanceSnapshot.completedTripSynopsis?.let { tripReport ->
+            val endPt = guidanceSnapshot.route?.destination
             TripSynopsisFullModal(
                 synopsis = tripReport,
                 formatDistanceFn = { meters -> formatDistance(meters) },
+                onSaveDestinationToFavourites = if (endPt != null) {
+                    {
+                        favouritePlaces = FavouritePlacesRepository.addOrUpdate(
+                            context = context,
+                            title = tripReport.destinationName,
+                            addressLine = "",
+                            latitude = endPt.latitude,
+                            longitude = endPt.longitude,
+                        )
+                        message = "Disimpan ke Lokasi Kesukaan: '${tripReport.destinationName}'"
+                    }
+                } else null,
                 onClose = {
                     GuidanceState.dismissTripSynopsis()
                     returnToMainMenu()
@@ -3225,6 +3513,75 @@ private fun LaluManaHome(
             )
         }
 
+        if (showSpeedLimitCorrectionDialog) {
+            val pt = guidanceSnapshot.currentLocation ?: location?.let { RoutePoint(it.latitude, it.longitude) }
+            SpeedLimitCorrectionDialog(
+                currentLimitKmh = guidanceSnapshot.currentSpeedLimitKmh,
+                roadLabel = guidanceSnapshot.currentSpeedLimitRoadLabel,
+                onSelectCorrectedLimit = { newLimit ->
+                    showSpeedLimitCorrectionDialog = false
+                    if (pt != null) {
+                        MalaysiaSafetyAlertRepository.saveCommunitySpeedLimitOverride(
+                            context = context,
+                            point = pt,
+                            roadLabel = guidanceSnapshot.currentSpeedLimitRoadLabel,
+                            limitKmh = newLimit,
+                        )
+                        RoadSpeedLimitRepository.invalidateCacheAt(pt)
+                        GuidanceState.publish(
+                            GuidanceState.snapshot.copy(
+                                currentSpeedLimitKmh = newLimit,
+                                currentSpeedLimitEstimated = false,
+                            )
+                        )
+                        message = "Had laju jalan ini dikemas kini kepada $newLimit km/j (boleh disumbang ke repo GitHub)."
+                    }
+                },
+                onDismiss = { showSpeedLimitCorrectionDialog = false },
+            )
+        }
+
+        if (showFavouritesDialog) {
+            val candDest = destination
+            val candLoc = location
+            val canSave = candDest != null || candLoc != null
+            val defaultName = candDest?.name ?: "Lokasi Rutin Saya"
+            FavouritePlacesManagerDialog(
+                favourites = favouritePlaces,
+                canSaveCurrentPinOrGps = canSave,
+                currentCandidateTitle = defaultName,
+                onSelectFavourite = { fav ->
+                    showFavouritesDialog = false
+                    previewDestinationOnMap(
+                        title = fav.title,
+                        lat = fav.latitude,
+                        lon = fav.longitude,
+                        initialCategory = "Kesukaan (${fav.category.labelMs})",
+                        initialAddress = fav.addressLine,
+                    )
+                },
+                onSaveCurrentWithCustomTitle = { customTitle, cat ->
+                    val lat = candDest?.latitude ?: candLoc?.latitude
+                    val lon = candDest?.longitude ?: candLoc?.longitude
+                    if (lat != null && lon != null) {
+                        favouritePlaces = FavouritePlacesRepository.addOrUpdate(
+                            context = context,
+                            title = customTitle.ifBlank { defaultName },
+                            addressLine = selectedPlaceInfo?.fullAddress.orEmpty(),
+                            latitude = lat,
+                            longitude = lon,
+                            category = cat,
+                        )
+                        message = "Lokasi Kesukaan disimpan!"
+                    }
+                },
+                onDeleteFavourite = { id ->
+                    favouritePlaces = FavouritePlacesRepository.removeById(context, id)
+                },
+                onDismiss = { showFavouritesDialog = false },
+            )
+        }
+
         availableGitHubRelease?.let { rel ->
             GitHubUpdatePromptDialog(
                 release = rel,
@@ -3259,6 +3616,15 @@ private fun LaluManaHome(
                 mapTheme = guidanceSnapshot.mapTheme,
                 onSelectMapTheme = { chosenTheme ->
                     GuidanceState.setMapTheme(chosenTheme, context)
+                },
+                routeProfile = guidanceSnapshot.routeProfile,
+                onSelectRouteProfile = { chosenProf ->
+                    GuidanceState.setRouteProfile(chosenProf, context)
+                    destination?.let { activeDest -> confirmAndPlanRoutes(activeDest) }
+                },
+                onOpenFavouritesDialog = {
+                    favouritePlaces = FavouritePlacesRepository.readAll(context)
+                    showFavouritesDialog = true
                 },
                 onOpenAndroidAutoSetup = {
                     showAndroidAutoDialog = true
@@ -4253,7 +4619,7 @@ private fun fetchOverpassElementTags(
     conn.doOutput = true
     conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=utf-8")
     conn.setRequestProperty("Accept", "application/json")
-    conn.setRequestProperty("User-Agent", "LaluMana/1.4.0 Android")
+    conn.setRequestProperty("User-Agent", "LaluMana/2.0.0 Android")
     return try {
         val body = "data=" + URLEncoder.encode(query, Charsets.UTF_8.name())
         conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
@@ -4329,7 +4695,7 @@ private fun requestNominatimJson(url: String): String? {
     conn.readTimeout = 7000
     conn.setRequestProperty("Accept", "application/json")
     conn.setRequestProperty("Accept-Language", "ms,en")
-    conn.setRequestProperty("User-Agent", "LaluMana/1.4.0 Android")
+    conn.setRequestProperty("User-Agent", "LaluMana/2.0.0 Android")
     return try {
         if (conn.responseCode !in 200..299) null
         else conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
@@ -4464,10 +4830,40 @@ private suspend fun fetchAutocompleteSuggestions(
             fullAddress = "${place.name}, ${place.stateArea}, Malaysia",
         )
     }
+    val favMatches = FavouritePlacesRepository.searchFavourites(LaluManaAppHolder.appContext, query, originPt, limit = 4).map { (fav, distM) ->
+        PlaceSuggestion(
+            id = fav.id,
+            title = fav.title,
+            subtitle = "Kesukaan (${fav.category.labelMs})",
+            latitude = fav.latitude,
+            longitude = fav.longitude,
+            distanceMeters = distM,
+            isMosque = fav.category == FavouriteCategory.MOSQUE,
+            categoryLabel = "Lokasi Kesukaan",
+            fullAddress = fav.addressLine,
+        )
+    }
+    val googleDeferred = async {
+        runCatching { GoogleHybridSearchEngine.searchMalaysiaHybrid(LaluManaAppHolder.appContext, query, originPt, limit = 7) }
+            .getOrDefault(emptyList())
+            .map { g ->
+                PlaceSuggestion(
+                    id = g.id,
+                    title = g.title,
+                    subtitle = g.subtitle,
+                    latitude = g.latitude,
+                    longitude = g.longitude,
+                    distanceMeters = g.distanceMeters,
+                    isMosque = g.isMosque,
+                    categoryLabel = g.sourceBadge,
+                    fullAddress = g.fullAddress,
+                )
+            }
+    }
     val nominatimDeferred = async { runCatching { queryNominatimSuggestions(query, origin) }.getOrDefault(emptyList()) }
     val photonDeferred = async { runCatching { queryPhotonSuggestions(query, origin) }.getOrDefault(emptyList()) }
-    val online = mergeSuggestions(nominatimDeferred.await(), photonDeferred.await())
-    mergeSuggestions(offlineMosqueHits, mergeSuggestions(online, offlineFallback))
+    val online = mergeSuggestions(googleDeferred.await(), mergeSuggestions(nominatimDeferred.await(), photonDeferred.await()))
+    mergeSuggestions(favMatches, mergeSuggestions(offlineMosqueHits, mergeSuggestions(online, offlineFallback)))
 }
 
 private fun queryNominatimSuggestions(query: String, origin: Location?): List<PlaceSuggestion> {
@@ -4478,7 +4874,7 @@ private fun queryNominatimSuggestions(query: String, origin: Location?): List<Pl
     connection.readTimeout = 7000
     connection.setRequestProperty("Accept", "application/json")
     connection.setRequestProperty("Accept-Language", "ms,en")
-    connection.setRequestProperty("User-Agent", "LaluMana/1.4.0 Android")
+    connection.setRequestProperty("User-Agent", "LaluMana/2.0.0 Android")
     return try {
         if (connection.responseCode !in 200..299) return emptyList()
         val arr = JSONArray(connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })
@@ -4554,7 +4950,7 @@ private fun queryPhotonSuggestions(query: String, origin: Location?): List<Place
     connection.connectTimeout = 6000
     connection.readTimeout = 6000
     connection.setRequestProperty("Accept", "application/json")
-    connection.setRequestProperty("User-Agent", "LaluMana/1.4.0 Android")
+    connection.setRequestProperty("User-Agent", "LaluMana/2.0.0 Android")
     return try {
         if (connection.responseCode !in 200..299) return emptyList()
         val root = JSONObject(connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })

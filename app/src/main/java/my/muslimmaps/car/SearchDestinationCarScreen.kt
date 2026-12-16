@@ -24,6 +24,8 @@ import my.muslimmaps.navigation.GeoMath
 import my.muslimmaps.navigation.NavigationDestination
 import my.muslimmaps.navigation.RoutePoint
 import my.muslimmaps.offline.MalaysiaOfflineMapManager
+import my.muslimmaps.places.FavouritePlacesRepository
+import my.muslimmaps.places.GoogleHybridSearchEngine
 import my.muslimmaps.places.MalaysiaOfflineGazetteer
 import my.muslimmaps.places.QuickTagRepository
 import my.muslimmaps.places.SearchHistoryRepository
@@ -161,6 +163,24 @@ internal class SearchDestinationCarScreen(
                     )
                     count++
                 }
+            }
+
+            val savedFavourites = FavouritePlacesRepository.searchFavourites(carContext, "", origin, limit = 4)
+            for ((fav, distM) in savedFavourites) {
+                if (count >= maxItems) break
+                val dest = NavigationDestination(fav.title, fav.latitude, fav.longitude)
+                val dStr = distM?.let { m -> if (m >= 1000.0) String.format(Locale.US, "%.1f km", m / 1000.0) else "${m.toInt()} m" }
+                val sub = listOfNotNull("Kesukaan (${fav.category.labelMs})", dStr, fav.addressLine.takeIf { it.isNotBlank() }).joinToString(" | ")
+                itemList.addItem(
+                    Row.Builder()
+                        .setTitle(fav.title)
+                        .addText(sub)
+                        .setImage(CarIconFactory.quickTagIcon(my.muslimmaps.places.QuickTagSlot.FAVORITE), Row.IMAGE_TYPE_ICON)
+                        .setBrowsable(true)
+                        .setOnClickListener { screenManager.push(RoutePreviewCarScreen(carContext, mapRenderer, dest)) }
+                        .build()
+                )
+                count++
             }
 
             for (hist in historySuggestions) {
@@ -313,11 +333,31 @@ internal class SearchDestinationCarScreen(
         isSearching = true
         invalidate()
 
+        val favHits = FavouritePlacesRepository.searchFavourites(carContext, query, origin, limit = 4).map { (fav, distM) ->
+            val dStr = distM?.let { m -> if (m >= 1000.0) String.format(Locale.US, "%.1f km", m / 1000.0) else "${m.toInt()} m" }
+            CarSearchCandidate(
+                title = fav.title,
+                subtitle = listOfNotNull("Kesukaan", dStr, fav.addressLine.takeIf { it.isNotBlank() }).joinToString(" | "),
+                destination = NavigationDestination(fav.title, fav.latitude, fav.longitude),
+                isMosque = fav.category == my.muslimmaps.places.FavouriteCategory.MOSQUE,
+            )
+        }
         searchJob = scope.launch {
+            val googleHybrid = runCatching {
+                GoogleHybridSearchEngine.searchMalaysiaHybrid(carContext, query, origin, limit = 6)
+            }.getOrDefault(emptyList()).map { g ->
+                val dStr = g.distanceMeters?.let { m -> if (m >= 1000.0) String.format(Locale.US, "%.1f km", m / 1000.0) else "${m.toInt()} m" }
+                CarSearchCandidate(
+                    title = g.title,
+                    subtitle = listOfNotNull(dStr, g.subtitle).joinToString(" | "),
+                    destination = NavigationDestination(g.title, g.latitude, g.longitude),
+                    isMosque = g.isMosque,
+                )
+            }
             val remote = withContext(Dispatchers.IO) {
                 runCatching { queryNominatimMalaysia(query, origin) }.getOrDefault(emptyList())
             }
-            searchResults = (historySuggestions + offlineMosques + remote + offlineTowns)
+            searchResults = (favHits + historySuggestions + offlineMosques + googleHybrid + remote + offlineTowns)
                 .distinctBy { it.title.lowercase(Locale.US) }
             isSearching = false
             invalidate()
@@ -338,7 +378,7 @@ internal class SearchDestinationCarScreen(
             connectTimeout = 7_000
             readTimeout = 7_000
             setRequestProperty("Accept", "application/json")
-            setRequestProperty("User-Agent", "LaluMana/1.4.0 AndroidAuto")
+            setRequestProperty("User-Agent", "LaluMana/2.0.0 AndroidAuto")
         }
         return try {
             if (conn.responseCode !in 200..299) return emptyList()
