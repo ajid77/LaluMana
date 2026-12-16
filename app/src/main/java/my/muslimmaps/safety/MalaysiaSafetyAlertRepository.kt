@@ -40,6 +40,14 @@ enum class SafetyAlertCategory(
         voicePromptEn = "Caution. Pothole reported ahead. Watch the road.",
         isPersistent = true,
     ),
+    FLOOD_PRONE_RAIN(
+        id = "FLOOD_PRONE_RAIN",
+        titleMs = "Zon Mudah Banjir Bila Hujan",
+        shortBadge = "Risiko Banjir Hujan",
+        badgeColorHex = "#0369A1",
+        voicePromptEn = "Caution. Rain flood-prone road zone ahead.",
+        isPersistent = true,
+    ),
     POLICE_OPS_ZONE(
         id = "POLICE_OPS_ZONE",
         titleMs = "Zon Lazim Operasi Polis / Speed Trap",
@@ -75,6 +83,7 @@ data class MalaysiaSafetyAlertPoint(
     val bidirectional: Boolean,
     val yesVotes: Int,
     val noVotes: Int,
+    val conditionTag: String = "ALWAYS",
     val isUserAdded: Boolean = false,
 ) {
     val confidencePercent: Int
@@ -343,6 +352,8 @@ object MalaysiaSafetyAlertRepository {
         nearestGeomIdx: Int,
         alreadyPromptedIds: Set<String>,
     ): Pair<ApproachingSafetyAlertBanner?, MalaysiaSafetyAlertPoint?> {
+        CorridorWeatherChecker.refreshNonBlockingIfNeeded(here)
+        val isRaining = CorridorWeatherChecker.isCurrentlyRainingNearDriver
         val alerts = loadAllActiveAlerts(context)
         if (alerts.isEmpty()) return null to null
 
@@ -350,6 +361,10 @@ object MalaysiaSafetyAlertRepository {
         var promptCandidate: MalaysiaSafetyAlertPoint? = null
 
         for (alert in alerts) {
+            // Jika amaran khusus waktu hujan sahaja (FLOOD_PRONE_RAIN) dan cuaca sedang kering, jangan ganggu dengan amaran suara
+            if (alert.category == SafetyAlertCategory.FLOOD_PRONE_RAIN && alert.conditionTag.equals("WHEN_RAINING", true) && !isRaining) {
+                continue
+            }
             val pt = RoutePoint(alert.latitude, alert.longitude)
             val directMeters = GeoMath.distanceMeters(here, pt)
             if (directMeters > 1_250.0) continue
@@ -480,6 +495,7 @@ object MalaysiaSafetyAlertRepository {
                         bidirectional = o.optBoolean("bidirectional", true),
                         yesVotes = o.optInt("yesVotes", 1).coerceAtLeast(0),
                         noVotes = o.optInt("noVotes", 0).coerceAtLeast(0),
+                        conditionTag = o.optString("conditionTag", "ALWAYS"),
                         isUserAdded = isUserAdded,
                     )
                 )

@@ -14,6 +14,13 @@
 
 
 
+
+## Kemas Kini Praktikal Musafir Malaysia `v2.1.0` (`versionCode = 210`)
+- **Prinsip Ketat Solat Tamam vs Pilihan Musafir (Qasar/Jamak):** Solat Qasar **tidak akan dilaksanakan sama sekali** apabila pengguna tidak berada dalam Mod Musafir (lalai: *Mod Mukim - Solat Tamam 4/3/2 rakaat*). Apabila perjalanan melepasi jarak dibenarkan (`>= 81 km` / 2 Marhalah), Mod Musafir ditawarkan sebagai **pilihan (*Option*)** satu ketikan (`Aktifkan Mod Musafir` vs `Tukar ke Solat Tamam`), lengkap dengan pilihan *Mod Outstation (<= 3 hari)* dan amaran apabila pulang ke *Rumah Mastautin (`HOME`)*.
+- **Ufuk Waktu Solat 3-Zon JAKIM + Sandaran Astronomi Luar Talian (`MalaysiaAstronomicalPrayerFallback`):** Menilai serentak waktu solat di **Zon Asal**, **Zon Hentian Tengah**, dan **Zon Destinasi** untuk perjalanan rentas negeri (cth. Lembah Klang ke Pantai Timur/Utara/Selatan), lengkap dengan kiraan solar MABIMS/JAKIM luar talian apabila tiada liputan internet.
+- **Direktori R&R Lebuhraya Sehala & Penapisan Masjid Jumaat (`MalaysiaExpresswayRnrRepository`):** Mengandungi 38+ R&R dan Hentian Sebelah utama Malaysia (PLUS, LPT1/LPT2, ELITE, MEX, GCE, Karak, FT4) dengan semakan arah kompas sehala supaya tidak memilih R&R arah bertentangan, menapis keluar surau kecil/R&R pada **Hari Jumaat** (hanya Masjid Jamek untuk Solat Jumaat), serta menyokong hentian **Iftar Ramadan/Puasa**.
+- **Amaran Banjir Kilat Berasaskan Cuaca Hujan Masa Nyata (`CorridorWeatherChecker`):** Mengaktifkan amaran suara bagi zon mudah banjir (`WHEN_RAINING`) secara pintar apabila hujan dikesan sepanjang koridor pemanduan.
+
 ## Sorotan Keluaran Utama `v2.0.0` (`versionCode = 200`)
 1. **Enjin Carian Hibrid Google + OpenStreetMap + Offline (`GoogleHybridSearchEngine`):** Mengaktifkan *Android Native Google Play Geocoder* secara lalai (tanpa kunci API), penghurai penuh pautan *Share* Google Maps (`maps.app.goo.gl`, `goo.gl/maps`, `maps.google.com`, `google.navigation:`), pilihan *BYOK Google Places API Key*, serta pangkalan data Offline OSM Malaysia.
 2. **4 Profil Pemilihan Laluan Praktikal Malaysia (`MalaysiaRouteProfile`):** Pilihan **Terpantas & Praktikal**, **Paling Jimat Minyak (~Liter)**, **Kurang Simpang**, dan **Terdekat / Bebas Tol**, lengkap dengan penalti belok kanan melintas arus trafik utama (*Left-Hand Traffic*).

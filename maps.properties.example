@@ -1,0 +1,2 @@
+# Copy this file to maps.properties (git-ignored) if you use a custom Google Places API key.
+MAPS_API_KEY=AIzaSy_YOUR_OPTIONAL_GOOGLE_PLACES_KEY

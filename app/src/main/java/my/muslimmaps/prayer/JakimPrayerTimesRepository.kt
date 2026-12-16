@@ -147,13 +147,18 @@ class JakimPrayerTimesRepository(context: Context) {
                         .apply()
                     Triple(response, fetchedAt, false)
                 }
-            } catch (networkError: Exception) {
-                Triple(cachedResponse ?: throw networkError, cachedAt, true)
+            } catch (_: Exception) {
+                if (cachedResponse != null) {
+                    Triple(cachedResponse, cachedAt, true)
+                } else {
+                    val astroDay = MalaysiaAstronomicalPrayerFallback.computeForZone(zone, date)
+                    return@withContext LoadedPrayerDay(zone, astroDay, System.currentTimeMillis(), isCached = true)
+                }
             }
 
-            val days = parseDays(result.first)
-            val day = days.firstOrNull { it.parsedDate == date }
-                ?: throw IllegalStateException("JAKIM did not return a timetable entry for $date")
+            val day = runCatching {
+                parseDays(result.first).firstOrNull { it.parsedDate == date }
+            }.getOrNull() ?: MalaysiaAstronomicalPrayerFallback.computeForZone(zone, date)
 
             LoadedPrayerDay(zone, day, result.second, result.third)
         }
@@ -166,7 +171,7 @@ class JakimPrayerTimesRepository(context: Context) {
         connection.connectTimeout = 12_000
         connection.readTimeout = 15_000
         connection.setRequestProperty("Accept", "application/json")
-        connection.setRequestProperty("User-Agent", "LaluMana/0.3.1 Android")
+        connection.setRequestProperty("User-Agent", "LaluMana/2.1.0 Android")
         return try {
             val status = connection.responseCode
             if (status !in 200..299) error("JAKIM e-Solat returned HTTP $status")

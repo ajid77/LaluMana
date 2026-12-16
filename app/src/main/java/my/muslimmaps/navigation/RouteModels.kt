@@ -258,7 +258,7 @@ data class GuidanceSnapshot(
     val audioMode: NavAudioMode = NavAudioMode.FULL,
     val voiceMuted: Boolean = false,
     val doaBannerActive: Boolean = false,
-    val musafirModeId: String = "JAMAK_TAKDIM",
+    val musafirModeId: String = "MUKIM_TAMAM",
     val mandatoryRerouteNotice: MandatoryRerouteNotice? = null,
     val approachingSafetyAlert: ApproachingSafetyAlertBanner? = null,
     val safetyVerificationPrompt: SafetyVerificationPrompt? = null,

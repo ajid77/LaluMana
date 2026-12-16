@@ -704,8 +704,11 @@ private fun LaluManaHome(
     var prayerAdviceLoading by remember { mutableStateOf(false) }
     var livePrayerOverlay by remember { mutableStateOf<LivePrayerOverlayModel?>(null) }
 
+    var musafirOptInEnabled by remember {
+        mutableStateOf(MusafirTravelPrefs.isMusafirEnabled(context))
+    }
     var musafirMode by remember {
-        mutableStateOf(MusafirPrayerMode.fromId(prefs.getString("musafir_prayer_mode", MusafirPrayerMode.JAMAK_TAKDIM.id)))
+        mutableStateOf(MusafirPrayerMode.fromId(prefs.getString("musafir_prayer_mode", MusafirPrayerMode.MUKIM_TAMAM.id)))
     }
     var musafirDistanceKm by remember {
         mutableIntStateOf(prefs.getInt("musafir_threshold_km", 81).coerceIn(40, 300))
@@ -768,7 +771,8 @@ private fun LaluManaHome(
         if (sourceUri != null) {
             SettingsBackupManager.restoreBackupFromUri(context, sourceUri)
                 .onSuccess { msg ->
-                    musafirMode = MusafirPrayerMode.fromId(prefs.getString("musafir_prayer_mode", MusafirPrayerMode.JAMAK_TAKDIM.id))
+                    musafirOptInEnabled = MusafirTravelPrefs.isMusafirEnabled(context)
+                    musafirMode = MusafirPrayerMode.fromId(prefs.getString("musafir_prayer_mode", MusafirPrayerMode.MUKIM_TAMAM.id))
                     musafirDistanceKm = prefs.getInt("musafir_threshold_km", 81).coerceIn(40, 300)
                     manualMusafirOverride = prefs.getBoolean("manual_musafir_override", false)
                     screenAlwaysOnEnabled = prefs.getBoolean("screen_always_on", true)
@@ -1022,6 +1026,7 @@ private fun LaluManaHome(
         navigating,
         activePlanForForecast,
         musafirMode,
+        musafirOptInEnabled,
         musafirDistanceKm,
         manualMusafirOverride,
         driverGridKey,
@@ -1043,6 +1048,7 @@ private fun LaluManaHome(
                 liveRemainingSeconds = guidanceSnapshot.remainingDurationSeconds,
                 selectedMode = musafirMode,
                 manualMusafirOverride = manualMusafirOverride,
+                musafirOptInForEligibleDistance = musafirOptInEnabled,
                 musafirThresholdKm = musafirDistanceKm,
                 now = now,
                 zones = zones,
@@ -1413,6 +1419,7 @@ private fun LaluManaHome(
         directOptions: List<RoutePlan>,
         chosenMode: MusafirPrayerMode,
         manualOverride: Boolean,
+        optInForEligible: Boolean = musafirOptInEnabled,
         thresholdKm: Int = musafirDistanceKm,
         animateBounds: Boolean,
     ) {
@@ -1425,6 +1432,7 @@ private fun LaluManaHome(
                 fastestRoute = directOptions.first(),
                 selectedMode = chosenMode,
                 manualMusafirOverride = manualOverride,
+                musafirOptInForEligibleDistance = optInForEligible,
                 musafirThresholdKm = thresholdKm,
                 now = ZonedDateTime.now(MALAYSIA_ZONE),
                 zones = zones,
@@ -1474,17 +1482,27 @@ private fun LaluManaHome(
         newMode: MusafirPrayerMode,
         newManualOverride: Boolean = manualMusafirOverride,
         newThresholdKm: Int = musafirDistanceKm,
+        newOptInForEligible: Boolean = musafirOptInEnabled,
     ) {
         val safeKm = newThresholdKm.coerceIn(40, 300)
-        musafirMode = newMode
+        val effectiveMode = if (!newOptInForEligible && !newManualOverride) {
+            MusafirPrayerMode.MUKIM_TAMAM
+        } else if (newMode == MusafirPrayerMode.MUKIM_TAMAM) {
+            MusafirPrayerMode.JAMAK_TAKDIM
+        } else {
+            newMode
+        }
+        musafirMode = effectiveMode
         manualMusafirOverride = newManualOverride
         musafirDistanceKm = safeKm
+        musafirOptInEnabled = newOptInForEligible
+        MusafirTravelPrefs.setMusafirEnabled(context, newOptInForEligible)
         prefs.edit()
-            .putString("musafir_prayer_mode", newMode.id)
+            .putString("musafir_prayer_mode", effectiveMode.id)
             .putBoolean("manual_musafir_override", newManualOverride)
             .putInt("musafir_threshold_km", safeKm)
             .apply()
-        GuidanceState.setMusafirMode(newMode.id)
+        GuidanceState.setMusafirMode(effectiveMode.id)
 
         val target = destination
         val fix = location
@@ -1494,8 +1512,9 @@ private fun LaluManaHome(
                     origin = RoutePoint(fix.latitude, fix.longitude),
                     target = target,
                     directOptions = baseDirectRoutes,
-                    chosenMode = newMode,
+                    chosenMode = effectiveMode,
                     manualOverride = newManualOverride,
+                    optInForEligible = newOptInForEligible,
                     thresholdKm = safeKm,
                     animateBounds = false,
                 )
@@ -2837,15 +2856,44 @@ private fun LaluManaHome(
                                                 )
                                             }
 
-                                            // Jika perjalanan < 81 km tetapi pemandu memang sedang dalam permusafiran
-                                            if (!advice.isTwoMarhalah) {
+                                            if (advice.isTwoMarhalah) {
+                                                // Jarak >= 2 Marhalah: Mod Musafir (Qasar/Jamak) ditawarkan sebagai PILIHAN!
+                                                FilledTonalButton(
+                                                    onClick = {
+                                                        val turnOn = !advice.isMusafirActive
+                                                        val targetMode = if (turnOn) MusafirPrayerMode.JAMAK_TAKDIM else MusafirPrayerMode.MUKIM_TAMAM
+                                                        updateMusafirPreference(
+                                                            newMode = targetMode,
+                                                            newManualOverride = if (!turnOn) false else manualMusafirOverride,
+                                                            newOptInForEligible = turnOn,
+                                                        )
+                                                    },
+                                                    contentPadding = PaddingValues(horizontal = 9.dp, vertical = 2.dp),
+                                                    modifier = Modifier.height(28.dp),
+                                                ) {
+                                                    Text(
+                                                        text = if (advice.isMusafirActive) "Tukar ke Solat Tamam" else "Aktifkan Mod Musafir",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                    )
+                                                }
+                                            } else {
+                                                // Jarak < 2 Marhalah: kekal Mukim Tamam melainkan pemandu sedang outstation musafir
                                                 TextButton(
-                                                    onClick = { updateMusafirPreference(musafirMode, !manualMusafirOverride) },
+                                                    onClick = {
+                                                        val turnOnOutstation = !manualMusafirOverride
+                                                        val targetMode = if (turnOnOutstation) MusafirPrayerMode.JAMAK_TAKDIM else MusafirPrayerMode.MUKIM_TAMAM
+                                                        updateMusafirPreference(
+                                                            newMode = targetMode,
+                                                            newManualOverride = turnOnOutstation,
+                                                            newOptInForEligible = musafirOptInEnabled,
+                                                        )
+                                                    },
                                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                                                     modifier = Modifier.height(26.dp),
                                                 ) {
                                                     Text(
-                                                        text = if (manualMusafirOverride) "Tukar ke Mukim" else "Saya Musafir",
+                                                        text = if (manualMusafirOverride) "Tukar ke Mukim" else "Mod Outstation",
                                                         style = MaterialTheme.typography.labelSmall,
                                                     )
                                                 }
@@ -2858,13 +2906,18 @@ private fun LaluManaHome(
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                             ) {
                                                 listOf(
-                                                    MusafirPrayerMode.JAMAK_TAKDIM to "Takdim",
-                                                    MusafirPrayerMode.JAMAK_TAKHIR to "Takhir",
-                                                    MusafirPrayerMode.SOLAT_BIASA to "Ikut Waktu",
+                                                    MusafirPrayerMode.JAMAK_TAKDIM to "Takdim + Qasar",
+                                                    MusafirPrayerMode.JAMAK_TAKHIR to "Takhir + Qasar",
+                                                    MusafirPrayerMode.SOLAT_BIASA to "Qasar Sahaja",
                                                 ).forEach { (modeItem, shortLabel) ->
-                                                    val isChosen = musafirMode == modeItem
+                                                    val isChosen = advice.activeMode == modeItem
                                                     Surface(
-                                                        onClick = { updateMusafirPreference(modeItem) },
+                                                        onClick = {
+                                                            updateMusafirPreference(
+                                                                newMode = modeItem,
+                                                                newOptInForEligible = true,
+                                                            )
+                                                        },
                                                         shape = RoundedCornerShape(10.dp),
                                                         color = if (isChosen) Color(0xFF065F46) else Color.White,
                                                         border = BorderStroke(
@@ -3109,7 +3162,7 @@ private fun LaluManaHome(
                                     softWrap = true,
                                 )
                                 Text(
-                                    text = "v2.0.0",
+                                    text = "v2.1.0",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = Color(0xFF059669),
                                     fontWeight = FontWeight.Bold,

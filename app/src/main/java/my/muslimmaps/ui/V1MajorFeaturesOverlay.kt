@@ -1110,6 +1110,7 @@ fun ApproachingSafetyAlertOverlayBanner(
     val bgCol = when (banner.alert.category) {
         SafetyAlertCategory.AWAS_AES -> Color(0xFF991B1B)
         SafetyAlertCategory.POTHOLE -> Color(0xFF7C2D12)
+        SafetyAlertCategory.FLOOD_PRONE_RAIN -> Color(0xFF0369A1)
         SafetyAlertCategory.POLICE_OPS_ZONE -> Color(0xFF1E3A8A)
         SafetyAlertCategory.ACCIDENT_BLACKSPOT -> Color(0xFF92400E)
     }

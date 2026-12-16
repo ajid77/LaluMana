@@ -49,6 +49,7 @@ import my.muslimmaps.prayer.JakimZoneCatalog
 import my.muslimmaps.prayer.JakimZoneResolver
 import my.muslimmaps.prayer.LivePrayerOverlayModel
 import my.muslimmaps.prayer.MusafirPrayerMode
+import my.muslimmaps.prayer.MusafirTravelPrefs
 import my.muslimmaps.prayer.PrayerJourneyPlanner
 import my.muslimmaps.prayer.PrayerScheduleHelper
 import my.muslimmaps.prayer.TimeFormat12h
@@ -954,6 +955,7 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
                         liveRemainingSeconds = state.remainingDurationSeconds,
                         selectedMode = mode,
                         manualMusafirOverride = manualOverride,
+                        musafirOptInForEligibleDistance = MusafirTravelPrefs.isMusafirEnabled(carContext),
                         musafirThresholdKm = thresholdKm,
                         now = nowZdt,
                         zones = zones,

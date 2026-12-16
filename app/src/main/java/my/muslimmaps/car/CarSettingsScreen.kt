@@ -14,6 +14,7 @@ import my.muslimmaps.navigation.DoaTriggerMode
 import my.muslimmaps.navigation.GuidanceState
 import my.muslimmaps.navigation.NavAudioMode
 import my.muslimmaps.prayer.MusafirPrayerMode
+import my.muslimmaps.prayer.MusafirTravelPrefs
 import my.muslimmaps.traffic.GoogleLiveTrafficRepository
 
 /**
@@ -83,19 +84,41 @@ internal class CarSettingsScreen(
                 }
                 .build(),
             Row.Builder()
-                .setTitle("Mod Musafir: ${musafirMode.shortTitle}")
-                .addText("2 Marhalah >= $musafirKm km | Ketik untuk tukar Takdim / Takhir / Biasa")
+                .setTitle(
+                    if (MusafirTravelPrefs.isMusafirEnabled(carContext)) {
+                        "Mod Musafir Aktif: ${musafirMode.shortTitle}"
+                    } else {
+                        "Mod Solat: Mukim / Tamam (Qasar OFF)"
+                    }
+                )
+                .addText("Pilihan Qasar/Jamak hanya apabila Mod Musafir diaktifkan (>= $musafirKm km)")
                 .setImage(CarIconFactory.mosqueIcon, Row.IMAGE_TYPE_ICON)
                 .setOnClickListener {
-                    val next = when (musafirMode) {
-                        MusafirPrayerMode.JAMAK_TAKDIM -> MusafirPrayerMode.JAMAK_TAKHIR
-                        MusafirPrayerMode.JAMAK_TAKHIR -> MusafirPrayerMode.SOLAT_BIASA
-                        MusafirPrayerMode.SOLAT_BIASA -> MusafirPrayerMode.JAMAK_TAKDIM
+                    val currentlyOn = MusafirTravelPrefs.isMusafirEnabled(carContext)
+                    if (!currentlyOn) {
+                        MusafirTravelPrefs.setMusafirEnabled(carContext, true)
+                        val startMode = MusafirPrayerMode.JAMAK_TAKDIM
+                        prefs.edit().putString("musafir_prayer_mode", startMode.id).apply()
+                        GuidanceState.setMusafirMode(startMode.id)
+                        CarToast.makeText(carContext, "Mod Musafir Diaktifkan: ${startMode.shortTitle}", CarToast.LENGTH_SHORT).show()
+                    } else {
+                        val next = when (musafirMode) {
+                            MusafirPrayerMode.JAMAK_TAKDIM -> MusafirPrayerMode.JAMAK_TAKHIR
+                            MusafirPrayerMode.JAMAK_TAKHIR -> MusafirPrayerMode.SOLAT_BIASA
+                            MusafirPrayerMode.SOLAT_BIASA, MusafirPrayerMode.MUKIM_TAMAM -> MusafirPrayerMode.MUKIM_TAMAM
+                        }
+                        if (next == MusafirPrayerMode.MUKIM_TAMAM) {
+                            MusafirTravelPrefs.setMusafirEnabled(carContext, false)
+                            prefs.edit().putString("musafir_prayer_mode", next.id).putBoolean("manual_musafir_override", false).apply()
+                            GuidanceState.setMusafirMode(next.id)
+                            CarToast.makeText(carContext, "Mod Musafir Dimatikan (Solat Tamam)", CarToast.LENGTH_SHORT).show()
+                        } else {
+                            prefs.edit().putString("musafir_prayer_mode", next.id).apply()
+                            GuidanceState.setMusafirMode(next.id)
+                            CarToast.makeText(carContext, "Mod Musafir: ${next.shortTitle}", CarToast.LENGTH_SHORT).show()
+                        }
                     }
-                    prefs.edit().putString("musafir_prayer_mode", next.id).apply()
-                    GuidanceState.setMusafirMode(next.id)
                     mapRenderer.renderSnapshot(GuidanceState.snapshot)
-                    CarToast.makeText(carContext, "Mod Musafir: ${next.shortTitle}", CarToast.LENGTH_SHORT).show()
                     invalidate()
                 }
                 .build(),

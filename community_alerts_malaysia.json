@@ -584,6 +584,51 @@
       "bidirectional": true,
       "yesVotes": 37,
       "noVotes": 1
+    },
+    {
+      "id": "fl_shah_alam_batu_tiga",
+      "category": "FLOOD_PRONE_RAIN",
+      "persistenceType": "PERSISTENT_RECURRING",
+      "conditionTag": "WHEN_RAINING",
+      "title": "Zon Mudah Banjir Kilat Bila Hujan Lebat: Batu Tiga / TTDI Jaya",
+      "highway": "FT2 Lebuhraya Persekutuan / Persiaran Kerjaya",
+      "lat": 3.0815,
+      "lon": 101.5592,
+      "speedLimitKmh": 80,
+      "bearingDeg": 250,
+      "bidirectional": true,
+      "yesVotes": 46,
+      "noVotes": 1
+    },
+    {
+      "id": "fl_kajang_pekan_underpass",
+      "category": "FLOOD_PRONE_RAIN",
+      "persistenceType": "PERSISTENT_RECURRING",
+      "conditionTag": "WHEN_RAINING",
+      "title": "Zon Mudah Banjir Kilat Bila Hujan: Terowong KTMB / Pekan Kajang",
+      "highway": "Jalan Reko - Pekan Kajang",
+      "lat": 2.9895,
+      "lon": 101.7878,
+      "speedLimitKmh": 60,
+      "bearingDeg": 0,
+      "bidirectional": true,
+      "yesVotes": 41,
+      "noVotes": 1
+    },
+    {
+      "id": "fl_lpt1_temerloh_lanchang",
+      "category": "FLOOD_PRONE_RAIN",
+      "persistenceType": "PERSISTENT_RECURRING",
+      "conditionTag": "WHEN_RAINING",
+      "title": "Zon Risiko Air Naik Monsun: Lanchang - Temerloh KM 113-126",
+      "highway": "E8 Lebuhraya Pantai Timur 1",
+      "lat": 3.489,
+      "lon": 102.241,
+      "speedLimitKmh": 110,
+      "bearingDeg": 80,
+      "bidirectional": true,
+      "yesVotes": 53,
+      "noVotes": 1
     }
   ],
   "speedLimitOverrides": []

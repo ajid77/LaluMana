@@ -36,6 +36,7 @@ import my.muslimmaps.prayer.JakimZoneCatalog
 import my.muslimmaps.prayer.JakimZoneResolver
 import my.muslimmaps.prayer.JourneyPrayerAdvice
 import my.muslimmaps.prayer.MusafirPrayerMode
+import my.muslimmaps.prayer.MusafirTravelPrefs
 import my.muslimmaps.prayer.PrayerJourneyPlanner
 import my.muslimmaps.prayer.PrayerScheduleHelper
 import java.time.ZonedDateTime
@@ -61,7 +62,7 @@ internal class RoutePreviewCarScreen(
     private var combinedRoutes: List<RoutePlan> = emptyList()
     private var advice: JourneyPrayerAdvice? = null
     private var musafirMode: MusafirPrayerMode = MusafirPrayerMode.fromId(
-        prefs.getString("musafir_prayer_mode", MusafirPrayerMode.JAMAK_TAKDIM.id)
+        prefs.getString("musafir_prayer_mode", MusafirPrayerMode.MUKIM_TAMAM.id)
     )
 
     init {
@@ -119,6 +120,7 @@ internal class RoutePreviewCarScreen(
     private suspend fun rebuildWithFiqh(origin: RoutePoint, direct: List<RoutePlan>) {
         val thresholdKm = prefs.getInt("musafir_threshold_km", 81).coerceIn(40, 300)
         val manualOverride = prefs.getBoolean("manual_musafir_override", false)
+        val optInMusafir = MusafirTravelPrefs.isMusafirEnabled(carContext)
         val evaluated = runCatching {
             PrayerJourneyPlanner.evaluateJourney(
                 origin = origin,
@@ -126,6 +128,7 @@ internal class RoutePreviewCarScreen(
                 fastestRoute = direct.first(),
                 selectedMode = musafirMode,
                 manualMusafirOverride = manualOverride,
+                musafirOptInForEligibleDistance = optInMusafir,
                 musafirThresholdKm = thresholdKm,
                 now = ZonedDateTime.now(PrayerScheduleHelper.MALAYSIA_ZONE),
                 zones = zones,
@@ -156,16 +159,38 @@ internal class RoutePreviewCarScreen(
     }
 
     private fun cycleFiqhMode() {
-        val nextMode = when (musafirMode) {
-            MusafirPrayerMode.JAMAK_TAKDIM -> MusafirPrayerMode.JAMAK_TAKHIR
-            MusafirPrayerMode.JAMAK_TAKHIR -> MusafirPrayerMode.SOLAT_BIASA
-            MusafirPrayerMode.SOLAT_BIASA -> MusafirPrayerMode.JAMAK_TAKDIM
+        val canUseMusafirOption = (advice?.isTwoMarhalah == true) || prefs.getBoolean("manual_musafir_override", false)
+        if (!canUseMusafirOption) {
+            runCatching {
+                CarToast.makeText(
+                    carContext,
+                    "Jarak belum cukup had Musafir - Solat Tamam (Qasar tidak diaktifkan).",
+                    CarToast.LENGTH_LONG,
+                ).show()
+            }
+            return
+        }
+        val currentlyOptIn = MusafirTravelPrefs.isMusafirEnabled(carContext)
+        val nextMode: MusafirPrayerMode
+        if (!currentlyOptIn) {
+            MusafirTravelPrefs.setMusafirEnabled(carContext, true)
+            nextMode = MusafirPrayerMode.JAMAK_TAKDIM
+        } else {
+            nextMode = when (musafirMode) {
+                MusafirPrayerMode.MUKIM_TAMAM -> MusafirPrayerMode.JAMAK_TAKDIM
+                MusafirPrayerMode.JAMAK_TAKDIM -> MusafirPrayerMode.JAMAK_TAKHIR
+                MusafirPrayerMode.JAMAK_TAKHIR -> MusafirPrayerMode.SOLAT_BIASA
+                MusafirPrayerMode.SOLAT_BIASA -> MusafirPrayerMode.MUKIM_TAMAM
+            }
+            if (nextMode == MusafirPrayerMode.MUKIM_TAMAM) {
+                MusafirTravelPrefs.setMusafirEnabled(carContext, false)
+            }
         }
         musafirMode = nextMode
         prefs.edit().putString("musafir_prayer_mode", nextMode.id).apply()
         GuidanceState.setMusafirMode(nextMode.id)
         runCatching {
-            CarToast.makeText(carContext, "Mod Fiqh: ${nextMode.shortTitle}", CarToast.LENGTH_SHORT).show()
+            CarToast.makeText(carContext, "Mod Solat: ${nextMode.shortTitle}", CarToast.LENGTH_SHORT).show()
         }
         val origin = mapRenderer.resolveLiveOrFallbackLocation()
         if (origin != null && baseDirectRoutes.isNotEmpty()) {
@@ -249,10 +274,16 @@ internal class RoutePreviewCarScreen(
                 )
             }
             if (routeSlots < maxRows) {
-                val fiqhNote = advice?.fiqhGuidanceText?.take(90) ?: musafirMode.subtitle
+                val activeAdvice = advice
+                val activeDisplayTitle = when {
+                    activeAdvice?.isMusafirActive == true -> "Mod Musafir: ${activeAdvice.activeMode.shortTitle} (Ketik tukar/OFF)"
+                    activeAdvice?.isTwoMarhalah == true -> "Solat Tamam (Ketik untuk aktifkan pilihan Musafir/Qasar)"
+                    else -> "Mod Mukim: Solat Tamam Penuh (Tiada Qasar)"
+                }
+                val fiqhNote = activeAdvice?.fiqhGuidanceText?.take(90) ?: musafirMode.subtitle
                 listBuilder.addItem(
                     Row.Builder()
-                        .setTitle("Mod Fiqh: ${musafirMode.shortTitle} (Ketik untuk tukar)")
+                        .setTitle(activeDisplayTitle)
                         .addText(fiqhNote)
                         .setImage(CarIconFactory.prayerClockIcon, Row.IMAGE_TYPE_ICON)
                         .setOnClickListener { cycleFiqhMode() }

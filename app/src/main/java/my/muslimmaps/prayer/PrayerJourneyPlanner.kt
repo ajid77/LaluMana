@@ -1,7 +1,10 @@
 package my.muslimmaps.prayer
 
+import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import my.muslimmaps.LaluManaAppHolder
+import my.muslimmaps.highway.MalaysiaExpresswayRnrRepository
 import my.muslimmaps.mosque.NearbyPrayerPlace
 import my.muslimmaps.mosque.NearbyPrayerPlacesRepository
 import my.muslimmaps.navigation.GeoMath
@@ -9,37 +12,97 @@ import my.muslimmaps.navigation.NavigationDestination
 import my.muslimmaps.navigation.OsrmRoutingRepository
 import my.muslimmaps.navigation.RoutePlan
 import my.muslimmaps.navigation.RoutePoint
+import my.muslimmaps.places.QuickTagRepository
+import my.muslimmaps.places.QuickTagSlot
+import java.time.DayOfWeek
 import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZonedDateTime
+import java.util.Locale
 
 enum class MusafirPrayerMode(val id: String, val shortTitle: String, val subtitle: String) {
+    MUKIM_TAMAM(
+        id = "MUKIM_TAMAM",
+        shortTitle = "Solat Tamam (4 Rakaat)",
+        subtitle = "Tiada Qasar/Jamak - solat penuh mengikut waktu masuk",
+    ),
     JAMAK_TAKDIM(
         id = "JAMAK_TAKDIM",
         shortTitle = "Jamak Takdim + Qasar",
-        subtitle = "Gabung di waktu pertama (tamat sblm waktu kedua masuk)",
+        subtitle = "Gabung di waktu pertama & Qasar (pilihan Musafir)",
     ),
     JAMAK_TAKHIR(
         id = "JAMAK_TAKHIR",
         shortTitle = "Jamak Takhir + Qasar",
-        subtitle = "Tangguh ke waktu kedua (tempoh penuh hingga tamat waktu kedua)",
+        subtitle = "Tangguh ke waktu kedua & Qasar (pilihan Musafir)",
     ),
     SOLAT_BIASA(
         id = "SOLAT_BIASA",
-        shortTitle = "Ikut Waktu / Qasar",
-        subtitle = "Berhenti mengikut setiap waktu solat yang masuk",
+        shortTitle = "Ikut Waktu + Qasar",
+        subtitle = "Berhenti ikut setiap waktu solat dengan Qasar 2 rakaat",
     );
+
+    val usesQasarOrJamak: Boolean
+        get() = this != MUKIM_TAMAM
 
     companion object {
         fun fromId(id: String?): MusafirPrayerMode =
-            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: JAMAK_TAKDIM
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: MUKIM_TAMAM
+    }
+}
+
+object MusafirTravelPrefs {
+    private const val PREFS_NAME = "user_settings"
+    const val KEY_MUSAFIR_ENABLED = "user_opted_in_musafir_mode"
+    const val KEY_FRIDAY_JUMAAT_STOP = "friday_jumaat_masjid_stop"
+    const val KEY_FASTING_IFTAR_MODE = "fasting_iftar_intercept_mode"
+
+    fun isMusafirEnabled(context: Context): Boolean =
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_MUSAFIR_ENABLED, false)
+
+    fun setMusafirEnabled(context: Context, enabled: Boolean) {
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_MUSAFIR_ENABLED, enabled).apply()
+    }
+
+    fun isFridayJumaatStopPreferred(context: Context): Boolean =
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_FRIDAY_JUMAAT_STOP, true)
+
+    fun setFridayJumaatStopPreferred(context: Context, preferred: Boolean) {
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_FRIDAY_JUMAAT_STOP, preferred).apply()
+    }
+
+    fun isFastingIftarEnabled(context: Context): Boolean =
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_FASTING_IFTAR_MODE, false)
+
+    fun setFastingIftarEnabled(context: Context, enabled: Boolean) {
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_FASTING_IFTAR_MODE, enabled).apply()
+    }
+
+    fun isDestinationMastautinHome(context: Context, destLat: Double, destLon: Double): Boolean {
+        val homeTag = QuickTagRepository.readAll(context)[QuickTagSlot.HOME] ?: return false
+        val hLat = homeTag.latitude ?: return false
+        val hLon = homeTag.longitude ?: return false
+        return homeTag.isConfigured &&
+            GeoMath.distanceMeters(RoutePoint(destLat, destLon), RoutePoint(hLat, hLon)) <= 220.0
     }
 }
 
 data class JourneyPrayerAdvice(
     val isTwoMarhalah: Boolean,
+    val isMusafirOptionEligible: Boolean,
     val isMusafirActive: Boolean,
+    val isFridayWindow: Boolean,
+    val isFridayJumaatStopActive: Boolean,
+    val isDestinationMastautinHome: Boolean,
+    val originZoneCode: String,
+    val destinationZoneCode: String,
     val distanceKm: Double,
     val activeMode: MusafirPrayerMode,
     val headlineBadge: String,
@@ -56,11 +119,24 @@ data class LivePrayerOverlayModel(
     val nearbyMosques: List<NearbyPrayerPlace>,
 )
 
+/**
+ * Perancang Perjalanan Solat & Fiqh Musafir Malaysia (LaluMana? v2.1):
+ * PRINSIP ASAS FIQH PENGGUNA:
+ * 1. Solat Qasar & Jamak TIDAK AKAN dilaksanakan sama sekali selagi pengguna TIDAK mengaktifkan Mod Musafir!
+ *    - Apabila Mod Musafir TIDAK aktif: semua kiraan & panduan adalah Solat Tamam (Penuh 4/3/2 rakaat) selaku Mukim.
+ *    - Apabila jarak perjalanan >= had dibenarkan (2 Marhalah / 81 km), Mod Musafir (Qasar / Jamak) ditawarkan sebagai PILIHAN
+ *      (Option) yang boleh dihidupkan atau dimatikan oleh pengguna pada bila-bila masa (kerana Qasar adalah rukhsah/pilihan, bukan paksaan).
+ *    - Jika pengguna sedang berada di luar kawasan (outstation <= 3 hari penuh), mereka juga boleh mengaktifkan Mod Musafir secara manual.
+ * 2. Penilaian 3 Zon JAKIM serentak (Zon Asal -> Zon Hentian Tengah -> Zon Destinasi) + Sandaran Astronomi Luar Talian.
+ * 3. Pemilihan Hentian R&R Lebuhraya Sehala (PLUS/LPT/ELITE/Karak) & Penapisan Masjid Jumaat pada Hari Jumaat.
+ * 4. Kesedaran Pulang ke Rumah Mastautin (`HOME`): mengingatkan bahawa Qasar/Jamak tamat sebaik tiba di kawasan kediaman tetap.
+ */
 object PrayerJourneyPlanner {
     const val TWO_MARHALAH_METERS = 81_000.0
 
     private data class DayScheduleWindows(
         val zone: JakimZone,
+        val hijriDate: String,
         val subuh: ZonedDateTime,
         val syuruk: ZonedDateTime,
         val zohor: ZonedDateTime,
@@ -77,6 +153,8 @@ object PrayerJourneyPlanner {
         val headlineBadge: String,
         val fiqhGuidance: String,
         val preferDirectFirst: Boolean,
+        val requireFridayJumaatMasjid: Boolean = false,
+        val preferFoodForIftar: Boolean = false,
     )
 
     private fun formatWindowSpan(seconds: Long): String {
@@ -102,23 +180,25 @@ object PrayerJourneyPlanner {
         } ?: zones.firstOrNull() ?: return null
 
         val todayDate = now.toLocalDate()
-        val today = runCatching { prayerRepo.today(zone, todayDate).day }.getOrNull() ?: return null
+        val today = runCatching { prayerRepo.today(zone, todayDate).day }.getOrNull()
+            ?: MalaysiaAstronomicalPrayerFallback.computeForZone(zone, todayDate)
         val tomorrow = runCatching { prayerRepo.today(zone, todayDate.plusDays(1)).day }.getOrNull()
+            ?: MalaysiaAstronomicalPrayerFallback.computeForZone(zone, todayDate.plusDays(1))
 
         fun at(date: LocalDate, clock: String): ZonedDateTime =
             date.atTime(LocalTime.parse(clock)).atZone(PrayerScheduleHelper.MALAYSIA_ZONE)
 
         return runCatching {
-            val nextSubuhClock = tomorrow?.subuh ?: today.subuh
             DayScheduleWindows(
                 zone = zone,
+                hijriDate = today.hijriDate,
                 subuh = at(todayDate, today.subuh),
                 syuruk = at(todayDate, today.syuruk),
                 zohor = at(todayDate, today.zohor),
                 asar = at(todayDate, today.asar),
                 maghrib = at(todayDate, today.maghrib),
                 isyak = at(todayDate, today.isyak),
-                nextSubuh = at(todayDate.plusDays(1), nextSubuhClock),
+                nextSubuh = at(todayDate.plusDays(1), tomorrow.subuh),
             )
         }.getOrNull()
     }
@@ -129,6 +209,7 @@ object PrayerJourneyPlanner {
         fastestRoute: RoutePlan,
         selectedMode: MusafirPrayerMode,
         manualMusafirOverride: Boolean,
+        musafirOptInForEligibleDistance: Boolean = false,
         musafirThresholdKm: Int = 81,
         now: ZonedDateTime,
         zones: List<JakimZone>,
@@ -137,64 +218,106 @@ object PrayerJourneyPlanner {
         mosqueRepo: NearbyPrayerPlacesRepository,
         routingRepo: OsrmRoutingRepository,
     ): JourneyPrayerAdvice {
+        val appCtx = LaluManaAppHolder.appContext
         val distKm = fastestRoute.distanceMeters / 1000.0
         val thresholdMeters = musafirThresholdKm.coerceIn(40, 300) * 1000.0
         val isTwoMarhalah = fastestRoute.distanceMeters >= thresholdMeters
-        val isMusafir = isTwoMarhalah || manualMusafirOverride
-        val effectiveMode = if (isMusafir) selectedMode else MusafirPrayerMode.SOLAT_BIASA
+
+        // PRINSIP TERAS: Solat Qasar TIDAK dilaksanakan melainkan pengguna berada dalam Mod Musafir!
+        // Jarak >= 2 Marhalah menjadikan Mod Musafir satu PILIHAN (musafirOptInForEligibleDistance), atau paksaan manual outstation.
+        val isMusafirActive = (isTwoMarhalah && musafirOptInForEligibleDistance) || manualMusafirOverride
+        val effectiveMode = when {
+            !isMusafirActive -> MusafirPrayerMode.MUKIM_TAMAM
+            selectedMode == MusafirPrayerMode.MUKIM_TAMAM -> MusafirPrayerMode.JAMAK_TAKDIM
+            else -> selectedMode
+        }
 
         val totalSec = fastestRoute.effectiveDurationSeconds.toLong().coerceAtLeast(60L)
         val arrival = now.plusSeconds(totalSec)
-        val midPt = interpolatePointOnPolyline(fastestRoute.geometry, 0.5) ?: RoutePoint(destination.latitude, destination.longitude)
+        val destPt = RoutePoint(destination.latitude, destination.longitude)
+        val midPt = interpolatePointOnPolyline(fastestRoute.geometry, 0.5) ?: destPt
 
-        val sched = loadScheduleAt(midPt, now, zones, zoneResolver, prayerRepo)
-            ?: loadScheduleAt(origin, now, zones, zoneResolver, prayerRepo)
+        // 3-Titik Penilaian Zon JAKIM (Asal, Koridor Tengah, Destinasi)
+        val originSched = loadScheduleAt(origin, now, zones, zoneResolver, prayerRepo)
+        val midSched = loadScheduleAt(midPt, now, zones, zoneResolver, prayerRepo) ?: originSched
+        val destSched = loadScheduleAt(destPt, now, zones, zoneResolver, prayerRepo) ?: midSched
 
-        if (sched == null) {
+        val isDestHome = MusafirTravelPrefs.isDestinationMastautinHome(appCtx, destination.latitude, destination.longitude)
+        val fridayJumaatPref = MusafirTravelPrefs.isFridayJumaatStopPreferred(appCtx)
+        val fastingPref = MusafirTravelPrefs.isFastingIftarEnabled(appCtx)
+
+        if (midSched == null || originSched == null || destSched == null) {
             return JourneyPrayerAdvice(
                 isTwoMarhalah = isTwoMarhalah,
-                isMusafirActive = isMusafir,
+                isMusafirOptionEligible = isTwoMarhalah,
+                isMusafirActive = isMusafirActive,
+                isFridayWindow = false,
+                isFridayJumaatStopActive = false,
+                isDestinationMastautinHome = isDestHome,
+                originZoneCode = "",
+                destinationZoneCode = "",
                 distanceKm = distKm,
                 activeMode = effectiveMode,
-                headlineBadge = if (isTwoMarhalah) "Musafir >= 2 Marhalah (%.0f km)".format(distKm) else "Perjalanan %.1f km".format(distKm),
-                fiqhGuidanceText = "Jadual waktu solat luar talian sedang dimuatkan.",
+                headlineBadge = if (isMusafirActive) "Mod Musafir Aktif (%.0f km)".format(distKm) else "Mod Mukim - Solat Tamam (%.1f km)".format(distKm),
+                fiqhGuidanceText = "Menyediakan jadual waktu solat Malaysia...",
                 recommendedPrayerRoute = null,
                 preferDirectRouteFirst = true,
             )
         }
+
+        val isRamadan = originSched.hijriDate.contains("-09-") || originSched.hijriDate.contains("Ramadan", ignoreCase = true)
+        val isFastingActive = isRamadan || fastingPref
+        val isFridayZohorCross = now.dayOfWeek == DayOfWeek.FRIDAY &&
+            now.isBefore(midSched.zohor.plusMinutes(55)) &&
+            arrival.isAfter(midSched.zohor.minusMinutes(15))
 
         val spec = determineStopSpec(
             now = now,
             arrival = arrival,
             totalSec = totalSec,
             distKm = distKm,
+            thresholdKm = musafirThresholdKm,
             isTwoMarhalah = isTwoMarhalah,
-            isMusafir = isMusafir,
+            isMusafir = isMusafirActive,
             mode = effectiveMode,
-            s = sched,
+            originSched = originSched,
+            midSched = midSched,
+            destSched = destSched,
+            isFridayWindow = isFridayZohorCross,
+            preferFridayJumaatStop = fridayJumaatPref,
+            isDestMastautinHome = isDestHome,
+            isFastingActive = isFastingActive,
         )
 
         var prayerPlan: RoutePlan? = null
         if (spec.secondsIntoDrive > 0L && totalSec >= 600L) {
             val fraction = (spec.secondsIntoDrive.toDouble() / totalSec.toDouble()).coerceIn(0.12, 0.88)
             val interceptPt = interpolatePointOnPolyline(fastestRoute.geometry, fraction) ?: midPt
-            val chosenMosque = pickBestCorridorMosque(
+            val isLateNight = now.hour >= 22 || now.hour < 5
+
+            val chosenPitstop = MalaysiaExpresswayRnrRepository.pickBestPracticalPitstop(
+                context = appCtx,
                 interceptPt = interceptPt,
                 routeGeometry = fastestRoute.geometry,
                 origin = origin,
-                destPt = RoutePoint(destination.latitude, destination.longitude),
+                destPt = destPt,
                 mosqueRepo = mosqueRepo,
+                requireFridayJumaatMasjid = spec.requireFridayJumaatMasjid,
+                preferFoodForIftar = spec.preferFoodForIftar,
+                isLateNightDrive = isLateNight,
             )
-            if (chosenMosque != null) {
+
+            if (chosenPitstop != null) {
+                val extraNote = "${spec.detailNote} di ${chosenPitstop.place.name} [${chosenPitstop.facilitySummary}]"
                 prayerPlan = withContext(Dispatchers.IO) {
                     routingRepo.routeViaPrayerStop(
                         start = origin,
-                        mosquePoint = RoutePoint(chosenMosque.latitude, chosenMosque.longitude),
-                        mosqueName = chosenMosque.name,
-                        end = RoutePoint(destination.latitude, destination.longitude),
+                        mosquePoint = RoutePoint(chosenPitstop.place.latitude, chosenPitstop.place.longitude),
+                        mosqueName = chosenPitstop.place.name,
+                        end = destPt,
                         destinationName = destination.name,
                         badgeLabel = spec.routeBadge,
-                        prayerDetailNote = "${spec.detailNote} di ${chosenMosque.name}",
+                        prayerDetailNote = extraNote,
                     )
                 }
             }
@@ -202,7 +325,13 @@ object PrayerJourneyPlanner {
 
         return JourneyPrayerAdvice(
             isTwoMarhalah = isTwoMarhalah,
-            isMusafirActive = isMusafir,
+            isMusafirOptionEligible = isTwoMarhalah,
+            isMusafirActive = isMusafirActive,
+            isFridayWindow = isFridayZohorCross,
+            isFridayJumaatStopActive = spec.requireFridayJumaatMasjid,
+            isDestinationMastautinHome = isDestHome,
+            originZoneCode = originSched.zone.code,
+            destinationZoneCode = destSched.zone.code,
             distanceKm = distKm,
             activeMode = effectiveMode,
             headlineBadge = spec.headlineBadge,
@@ -217,25 +346,52 @@ object PrayerJourneyPlanner {
         arrival: ZonedDateTime,
         totalSec: Long,
         distKm: Double,
+        thresholdKm: Int,
         isTwoMarhalah: Boolean,
         isMusafir: Boolean,
         mode: MusafirPrayerMode,
-        s: DayScheduleWindows,
+        originSched: DayScheduleWindows,
+        midSched: DayScheduleWindows,
+        destSched: DayScheduleWindows,
+        isFridayWindow: Boolean,
+        preferFridayJumaatStop: Boolean,
+        isDestMastautinHome: Boolean,
+        isFastingActive: Boolean,
     ): StopTargetSpec {
         fun secUntil(t: ZonedDateTime): Long = Duration.between(now, t).seconds
         fun t12(t: ZonedDateTime): String = TimeFormat12h.format(t)
-        val marhalahTag = if (isTwoMarhalah) "Musafir >= 2 Marhalah (%.0f km)".format(distKm) else "Musafir Aktif (%.0f km)".format(distKm)
 
-        // 1. Semakan khas SUBUH
-        val crossesTodaySubuh = now.isBefore(s.subuh) && arrival.isAfter(s.subuh.plusMinutes(10))
-        val crossesNextSubuh = now.isBefore(s.nextSubuh) && arrival.isAfter(s.nextSubuh.plusMinutes(10))
-        val inSubuhRiskingSyuruk = !now.isBefore(s.subuh) && now.isBefore(s.syuruk.minusMinutes(12)) &&
-            arrival.isAfter(s.syuruk.minusMinutes(10))
+        val zoneShiftNote = if (originSched.zone.code != destSched.zone.code) {
+            " [Rentas Zon ${originSched.zone.code} -> ${destSched.zone.code}]"
+        } else ""
+        val mastautinWarning = if (isMusafir && isDestMastautinHome) {
+            " Nota Mastautin: Destinasi ini ialah Rumah Tetap anda - rukhsah Qasar/Jamak hanya sah sepanjang di jalanan & tamat sebaik tiba di rumah."
+        } else ""
+
+        // 0. KHAS HARI JUMAAT (11:30 AM - 2:15 PM): Pilihan Singgah Masjid Jumaat (bukan surau R&R!)
+        if (isFridayWindow && (!isMusafir || preferFridayJumaatStop)) {
+            val stopSec = (secUntil(midSched.zohor) - 900L).coerceIn(300L, (totalSec - 300L).coerceAtLeast(300L))
+            return StopTargetSpec(
+                secondsIntoDrive = stopSec,
+                routeBadge = "Singgah Solat Jumaat",
+                detailNote = "Solat Jumaat (Masuk ${t12(midSched.zohor)})",
+                headlineBadge = "Hari Jumaat | Masjid Jamek$zoneShiftNote",
+                fiqhGuidance = "Hari Jumaat: Laluan Singgah Solat Jumaat memilih Masjid Jamek/Kariah (surau R&R ditapis keluar kerana tidak mendirikan Jumaat).${if (isMusafir) " Jika anda memulakan musafir sebelum Subuh tadi, anda boleh matikan 'Singgah Jumaat' untuk Jamak/Qasar Zohor." else ""}",
+                preferDirectFirst = false,
+                requireFridayJumaatMasjid = true,
+            )
+        }
+
+        // 1. Semakan khas SUBUH (Tiada Qasar/Jamak walau dalam Mod Musafir!)
+        val crossesTodaySubuh = now.isBefore(midSched.subuh) && arrival.isAfter(destSched.subuh.plusMinutes(10))
+        val crossesNextSubuh = now.isBefore(midSched.nextSubuh) && arrival.isAfter(destSched.nextSubuh.plusMinutes(10))
+        val inSubuhRiskingSyuruk = !now.isBefore(originSched.subuh) && now.isBefore(originSched.syuruk.minusMinutes(12)) &&
+            arrival.isAfter(destSched.syuruk.minusMinutes(10))
 
         if (crossesTodaySubuh || crossesNextSubuh || inSubuhRiskingSyuruk) {
-            val targetSubuh = if (crossesNextSubuh) s.nextSubuh else s.subuh
+            val targetSubuh = if (crossesNextSubuh) midSched.nextSubuh else midSched.subuh
             val stopSec = if (inSubuhRiskingSyuruk) {
-                (secUntil(s.syuruk) / 2L).coerceIn(300L, (totalSec * 0.7).toLong().coerceAtLeast(300L))
+                (secUntil(midSched.syuruk) / 2L).coerceIn(300L, (totalSec * 0.7).toLong().coerceAtLeast(300L))
             } else {
                 (secUntil(targetSubuh) + 360L).coerceIn(300L, (totalSec - 300L).coerceAtLeast(300L))
             }
@@ -243,76 +399,120 @@ object PrayerJourneyPlanner {
                 secondsIntoDrive = stopSec,
                 routeBadge = "Singgah Subuh",
                 detailNote = "Singgah Solat Subuh (${t12(targetSubuh)}, 2 rakaat)",
-                headlineBadge = if (isMusafir) "$marhalahTag | Subuh Wajib Tunai" else "Laluan Singgah Subuh",
-                fiqhGuidance = "Solat Subuh (${t12(targetSubuh)}) tidak boleh dijamak atau diqasar. Laluan Singgah Subuh disediakan sebelum Syuruk (${t12(s.syuruk)}).",
+                headlineBadge = "Subuh Wajib Tunai$zoneShiftNote",
+                fiqhGuidance = "Solat Subuh (${t12(targetSubuh)}) tidak boleh dijamak atau diqasar. Singgah sebelum Syuruk destinasi (${t12(destSched.syuruk)}).",
                 preferDirectFirst = false,
             )
         }
 
-        // 2. Mod JAMAK TAKDIM + QASAR
-        if (isMusafir && mode == MusafirPrayerMode.JAMAK_TAKDIM) {
-            val crossesZohor = now.isBefore(s.zohor) && arrival.isAfter(s.zohor.plusMinutes(10))
-            val inZohorWindow = !now.isBefore(s.zohor) && now.isBefore(s.asar.minusMinutes(10))
+        // 2. JIKA PENGGUNA TIDAK DALAM MOD MUSAFIR -> WAJIB SOLAT TAMAM (TIADA QASAR SAMA SEKALI!)
+        if (!isMusafir || mode == MusafirPrayerMode.MUKIM_TAMAM) {
+            val eligibleHint = if (isTwoMarhalah) {
+                " Jarak perjalanan (%.0f km) melepasi $thresholdKm km - anda boleh mengaktifkan pilihan 'Mod Musafir (Qasar/Jamak)' di atas jika mahu mengambil rukhsah.".format(distKm)
+            } else ""
+
+            val upcomingEntries = listOf(
+                Triple("Subuh", midSched.subuh, "2 rakaat penuh"),
+                Triple("Zohor", midSched.zohor, "4 rakaat penuh - tiada Qasar"),
+                Triple("Asar", midSched.asar, "4 rakaat penuh - tiada Qasar"),
+                Triple("Maghrib", midSched.maghrib, "3 rakaat penuh"),
+                Triple("Isyak", midSched.isyak, "4 rakaat penuh - tiada Qasar"),
+                Triple("Subuh", midSched.nextSubuh, "2 rakaat penuh"),
+            )
+            val nextEntering = upcomingEntries.firstOrNull { (_, time, _) -> time.isAfter(now) }
+
+            if (nextEntering != null && arrival.isAfter(nextEntering.second.plusMinutes(6))) {
+                val (pName, pTime, rakaatFull) = nextEntering
+                val isIftar = isFastingActive && pName == "Maghrib"
+                val stopSec = (secUntil(pTime) + if (isIftar) -300L else 360L)
+                    .coerceIn(300L, (totalSec - 240L).coerceAtLeast(300L))
+                return StopTargetSpec(
+                    secondsIntoDrive = stopSec,
+                    routeBadge = if (isIftar) "Singgah Iftar & Maghrib" else "Singgah Solat $pName",
+                    detailNote = "${if (isIftar) "Berbuka Puasa & " else ""}Solat $pName (${t12(pTime)}, $rakaatFull)",
+                    headlineBadge = "Mod Mukim (Solat Tamam) | Singgah $pName",
+                    fiqhGuidance = "Mod Musafir TIDAK aktif: Solat Qasar tidak digunakan. Waktu $pName (${t12(pTime)}) masuk semasa perjalanan (ETA ${t12(arrival)}) - solat secara Tamam ($rakaatFull).$eligibleHint",
+                    preferDirectFirst = false,
+                    preferFoodForIftar = isIftar,
+                )
+            }
+
+            val optionalMidSec = if (totalSec >= 900L) (totalSec * 0.48).toLong() else 0L
+            val nextLabel = nextEntering?.let { "${it.first} (${t12(it.second)})" } ?: "waktu seterusnya"
+            return StopTargetSpec(
+                secondsIntoDrive = optionalMidSec,
+                routeBadge = "Singgah Masjid / R&R",
+                detailNote = "Singgah solat Tamam (penuh) di pertengahan jalan",
+                headlineBadge = if (isTwoMarhalah) "Solat Tamam (Pilihan Musafir Tersedia)" else "Mod Mukim (%.1f km - Solat Tamam)".format(distKm),
+                fiqhGuidance = "Mod Musafir TIDAK aktif (Solat Tamam penuh, tiada Qasar). Dijangka tiba (${t12(arrival)}) sebelum masuk $nextLabel.$eligibleHint",
+                preferDirectFirst = true,
+            )
+        }
+
+        // 3. PENGGUNA MENGAKTIFKAN MOD MUSAFIR (QASAR / JAMAK)
+        val marhalahTag = if (isTwoMarhalah) "Musafir Aktif (%.0f km)$zoneShiftNote".format(distKm) else "Musafir Outstation (%.0f km)".format(distKm)
+
+        if (mode == MusafirPrayerMode.JAMAK_TAKDIM) {
+            val crossesZohor = now.isBefore(originSched.zohor) && arrival.isAfter(destSched.zohor.plusMinutes(10))
+            val inZohorWindow = !now.isBefore(originSched.zohor) && now.isBefore(originSched.asar.minusMinutes(10))
 
             if (crossesZohor) {
-                val stopSec = (secUntil(s.zohor) + 420L).coerceIn(360L, (totalSec - 300L).coerceAtLeast(360L))
+                val stopSec = (secUntil(midSched.zohor) + 420L).coerceIn(360L, (totalSec - 300L).coerceAtLeast(360L))
                 return StopTargetSpec(
                     secondsIntoDrive = stopSec,
                     routeBadge = "Singgah Jamak Takdim",
                     detailNote = "Jamak Takdim & Qasar Zohor + Asar (2+2 rakaat)",
                     headlineBadge = "$marhalahTag | Jamak Takdim",
-                    fiqhGuidance = "Singgah sebaik masuk Zohor (${t12(s.zohor)}) untuk Jamak Takdim & Qasar Zohor + Asar (2+2 rakaat) sebelum tamat waktu Zohor (${t12(s.asar)}). Anda tidak perlu berhenti lagi pada waktu Asar.",
+                    fiqhGuidance = "Singgah sebaik masuk Zohor (${t12(midSched.zohor)}) di R&R/Masjid sehala untuk Jamak Takdim & Qasar Zohor + Asar (2+2 rakaat) sebelum Asar (${t12(midSched.asar)}).$mastautinWarning",
                     preferDirectFirst = false,
                 )
             }
             if (inZohorWindow) {
-                val secToAsar = secUntil(s.asar).coerceAtLeast(60L)
+                val secToAsar = secUntil(destSched.asar).coerceAtLeast(60L)
                 val spanToAsar = formatWindowSpan(secToAsar)
-                val arrivesBeforeAsar = arrival.isBefore(s.asar.minusMinutes(15))
-                val stopSec = if (totalSec >= 1200L) {
+                val arrivesBeforeAsar = arrival.isBefore(destSched.asar.minusMinutes(15)) && !isDestMastautinHome
+                val stopSec = if (totalSec >= 1100L) {
                     minOf((totalSec * 0.42).toLong(), (secToAsar * 0.55).toLong()).coerceAtLeast(360L)
                 } else 0L
                 return StopTargetSpec(
                     secondsIntoDrive = stopSec,
                     routeBadge = "Singgah Jamak Takdim",
-                    detailNote = "Jamak Takdim & Qasar Zohor + Asar (2+2) sblm ${t12(s.asar)}",
+                    detailNote = "Jamak Takdim & Qasar Zohor + Asar (2+2) sblm ${t12(destSched.asar)}",
                     headlineBadge = "$marhalahTag | Jamak Takdim",
-                    fiqhGuidance = if (arrivesBeforeAsar) {
-                        "Sekarang waktu Zohor (baki $spanToAsar sebelum Asar ${t12(s.asar)}). Anda dijangka tiba pada ${t12(arrival)} dan sempat menunaikan Jamak Takdim (2+2) di destinasi atau singgah awal."
-                    } else {
-                        "Sekarang waktu Zohor (baki $spanToAsar sebelum tamat waktu Jamak Takdim pada Asar ${t12(s.asar)}). Singgah awal di masjid sepanjang jalan untuk selesai Zohor + Asar (2+2 rakaat)."
-                    },
+                    fiqhGuidance = "Waktu Zohor sedang berjalan (baki $spanToAsar sebelum Asar destinasi ${t12(destSched.asar)}). Selesaikan Jamak Takdim & Qasar (2+2 rakaat) sebelum waktu Zohor tamat.$mastautinWarning",
                     preferDirectFirst = arrivesBeforeAsar,
                 )
             }
 
-            val crossesMaghrib = now.isBefore(s.maghrib) && arrival.isAfter(s.maghrib.plusMinutes(8))
-            val inMaghribWindow = !now.isBefore(s.maghrib) && now.isBefore(s.isyak.minusMinutes(8))
+            val crossesMaghrib = now.isBefore(originSched.maghrib) && arrival.isAfter(destSched.maghrib.plusMinutes(8))
+            val inMaghribWindow = !now.isBefore(originSched.maghrib) && now.isBefore(originSched.isyak.minusMinutes(8))
 
             if (crossesMaghrib) {
-                val stopSec = (secUntil(s.maghrib) + 360L).coerceIn(360L, (totalSec - 300L).coerceAtLeast(360L))
+                val stopSec = (secUntil(midSched.maghrib) + if (isFastingActive) -240L else 360L)
+                    .coerceIn(360L, (totalSec - 300L).coerceAtLeast(360L))
                 return StopTargetSpec(
                     secondsIntoDrive = stopSec,
-                    routeBadge = "Singgah Jamak Takdim",
-                    detailNote = "Jamak Takdim Maghrib (3) + Isyak Qasar (2 rakaat)",
+                    routeBadge = if (isFastingActive) "Singgah Iftar & Jamak" else "Singgah Jamak Takdim",
+                    detailNote = "${if (isFastingActive) "Iftar & " else ""}Jamak Takdim Maghrib (3) + Isyak Qasar (2 rakaat)",
                     headlineBadge = "$marhalahTag | Jamak Takdim",
-                    fiqhGuidance = "Singgah sebaik masuk Maghrib (${t12(s.maghrib)}) sebelum Isyak (${t12(s.isyak)}) untuk Jamak Takdim Maghrib (3) + Isyak Qasar (2). Pemanduan malam selepas itu lancar tanpa henti.",
+                    fiqhGuidance = "Singgah sebaik masuk Maghrib (${t12(midSched.maghrib)}) sebelum Isyak (${t12(midSched.isyak)}) untuk${if (isFastingActive) " berbuka puasa &" else ""} Jamak Takdim Maghrib (3) + Isyak Qasar (2).$mastautinWarning",
                     preferDirectFirst = false,
+                    preferFoodForIftar = isFastingActive,
                 )
             }
             if (inMaghribWindow) {
-                val secToIsyak = secUntil(s.isyak).coerceAtLeast(60L)
+                val secToIsyak = secUntil(destSched.isyak).coerceAtLeast(60L)
                 val spanToIsyak = formatWindowSpan(secToIsyak)
-                val arrivesBeforeIsyak = arrival.isBefore(s.isyak.minusMinutes(12))
+                val arrivesBeforeIsyak = arrival.isBefore(destSched.isyak.minusMinutes(12)) && !isDestMastautinHome
                 val stopSec = if (totalSec >= 900L) {
                     minOf((totalSec * 0.38).toLong(), (secToIsyak * 0.55).toLong()).coerceAtLeast(300L)
                 } else 0L
                 return StopTargetSpec(
                     secondsIntoDrive = stopSec,
                     routeBadge = "Singgah Jamak Takdim",
-                    detailNote = "Jamak Takdim Maghrib (3) + Isyak Qasar (2) sblm ${t12(s.isyak)}",
+                    detailNote = "Jamak Takdim Maghrib (3) + Isyak Qasar (2) sblm ${t12(destSched.isyak)}",
                     headlineBadge = "$marhalahTag | Jamak Takdim",
-                    fiqhGuidance = "Sekarang waktu Maghrib (baki $spanToIsyak sebelum Isyak ${t12(s.isyak)}). Singgah sebelum ${t12(s.isyak)} untuk selesai Jamak Takdim Maghrib (3) + Isyak Qasar (2).",
+                    fiqhGuidance = "Sekarang waktu Maghrib (baki $spanToIsyak sebelum Isyak destinasi ${t12(destSched.isyak)}). Singgah untuk selesai Jamak Takdim Maghrib (3) + Isyak Qasar (2).$mastautinWarning",
                     preferDirectFirst = arrivesBeforeIsyak,
                 )
             }
@@ -320,138 +520,125 @@ object PrayerJourneyPlanner {
             val midStop = if (totalSec >= 1500L) (totalSec * 0.48).toLong() else 0L
             return StopTargetSpec(
                 secondsIntoDrive = midStop,
-                routeBadge = "Singgah Jamak / Qasar",
+                routeBadge = "Singgah R&R / Masjid (Qasar)",
                 detailNote = "Hentian pilihan Musafir (Jamak & Qasar)",
-                headlineBadge = "$marhalahTag | Layak Qasar",
-                fiqhGuidance = "Tiada waktu pertama baharu yang menghalang perjalanan ini (ETA ${t12(arrival)}). Laluan terus disyorkan, atau pilih Laluan Singgah Masjid jika belum solat.",
+                headlineBadge = "$marhalahTag | Pilihan Qasar Aktif",
+                fiqhGuidance = "Mod Musafir aktif (ETA ${t12(arrival)}). Laluan terus disyorkan, atau singgah di R&R/Masjid sehala jika belum solat.$mastautinWarning",
                 preferDirectFirst = true,
             )
         }
 
-        // 3. Mod JAMAK TAKHIR + QASAR (End-of-Time penuh sehingga tamat waktu kedua: Maghrib bagi Zohor+Asar, Subuh bagi Maghrib+Isyak)
-        if (isMusafir && mode == MusafirPrayerMode.JAMAK_TAKHIR) {
-            val inZohorOrAsarPair = (!now.isBefore(s.zohor) && now.isBefore(s.maghrib)) ||
-                (now.isBefore(s.zohor) && arrival.isAfter(s.zohor))
+        if (mode == MusafirPrayerMode.JAMAK_TAKHIR) {
+            val inZohorOrAsarPair = (!now.isBefore(originSched.zohor) && now.isBefore(destSched.maghrib)) ||
+                (now.isBefore(originSched.zohor) && arrival.isAfter(destSched.zohor))
 
             if (inZohorOrAsarPair) {
-                val totalRemainingToMaghribSec = secUntil(s.maghrib).coerceAtLeast(60L)
+                val totalRemainingToMaghribSec = secUntil(destSched.maghrib).coerceAtLeast(60L)
                 val fullWindowSpan = formatWindowSpan(totalRemainingToMaghribSec)
-                val inZohorNow = !now.isBefore(s.zohor) && now.isBefore(s.asar)
-                val niatReminder = if (inZohorNow || now.isBefore(s.zohor)) {
-                    "Pasang niat Jamak Takhir sebelum Zohor tamat (${t12(s.asar)})."
+                val inZohorNow = !now.isBefore(originSched.zohor) && now.isBefore(originSched.asar)
+                val niatReminder = if (inZohorNow || now.isBefore(originSched.zohor)) {
+                    "Pasang niat Jamak Takhir sebelum Zohor tamat (${t12(originSched.asar)})."
                 } else {
                     "Sekarang dalam waktu kedua (Asar)."
                 }
 
-                val arrivesBeforeMaghribSafe = arrival.isBefore(s.maghrib.minusMinutes(18))
+                val arrivesBeforeMaghribSafe = arrival.isBefore(destSched.maghrib.minusMinutes(18)) && !isDestMastautinHome
                 if (arrivesBeforeMaghribSafe) {
-                    val spareBeforeMaghrib = formatWindowSpan(Duration.between(arrival, s.maghrib).seconds.coerceAtLeast(60L))
-                    val optionalAsarStop = if (arrival.isAfter(s.asar.plusMinutes(30))) {
-                        val asarStartDriveSec = secUntil(s.asar).coerceAtLeast(300L)
-                        ((asarStartDriveSec + totalSec) / 2L).coerceIn(360L, (totalSec - 300L).coerceAtLeast(360L))
+                    val spare = formatWindowSpan(Duration.between(arrival, destSched.maghrib).seconds.coerceAtLeast(60L))
+                    val optionalStop = if (arrival.isAfter(destSched.asar.plusMinutes(30))) {
+                        val asarSec = secUntil(midSched.asar).coerceAtLeast(300L)
+                        ((asarSec + totalSec) / 2L).coerceIn(360L, (totalSec - 300L).coerceAtLeast(360L))
                     } else 0L
 
                     return StopTargetSpec(
-                        secondsIntoDrive = optionalAsarStop,
+                        secondsIntoDrive = optionalStop,
                         routeBadge = "Singgah Jamak Takhir (Pilihan)",
-                        detailNote = "Pilihan singgah waktu Asar sblm Maghrib (${t12(s.maghrib)})",
+                        detailNote = "Pilihan singgah waktu Asar sblm Maghrib (${t12(destSched.maghrib)})",
                         headlineBadge = "$marhalahTag | Jamak Takhir ($fullWindowSpan)",
-                        fiqhGuidance = "Mod Jamak Takhir: Anda mempunyai tempoh keseluruhan $fullWindowSpan sehingga masuk Maghrib (${t12(s.maghrib)}). $niatReminder Dijangka tiba pada ${t12(arrival)} (masih berbaki $spareBeforeMaghrib untuk solat Zohor+Asar 2+2 di destinasi tanpa perlu berhenti di jalan).",
+                        fiqhGuidance = "Mod Jamak Takhir: Tempoh sehingga Maghrib destinasi (${t12(destSched.maghrib)}). $niatReminder Tiba pada ${t12(arrival)} (baki $spare untuk Zohor+Asar Qasar 2+2 di destinasi).",
                         preferDirectFirst = true,
                     )
                 } else {
-                    val asarEntrySec = secUntil(s.asar).coerceAtLeast(300L)
-                    val maghribSafeSec = (secUntil(s.maghrib) - 1500L).coerceAtLeast(asarEntrySec + 300L)
+                    val asarEntrySec = secUntil(midSched.asar).coerceAtLeast(300L)
+                    val maghribSafeSec = (secUntil(destSched.maghrib) - 1500L).coerceAtLeast(asarEntrySec + 300L)
                     val stopSec = ((asarEntrySec + minOf(totalSec, maghribSafeSec)) / 2L)
                         .coerceIn(360L, (totalSec - 300L).coerceAtLeast(360L))
                     return StopTargetSpec(
                         secondsIntoDrive = stopSec,
                         routeBadge = "Singgah Jamak Takhir (Asar)",
-                        detailNote = "Jamak Takhir Zohor + Asar (2+2) sblm Maghrib ${t12(s.maghrib)}",
-                        headlineBadge = "$marhalahTag | Tamat Waktu ${t12(s.maghrib)}",
-                        fiqhGuidance = "Tempoh Jamak Takhir Zohor+Asar berbaki $fullWindowSpan sehingga Maghrib (${t12(s.maghrib)}), tetapi ETA (${t12(arrival)}) melepasi Maghrib. $niatReminder Singgah dalam waktu Asar (${t12(s.asar)} - ${t12(s.maghrib)}) sebelum waktu tamat.",
+                        detailNote = "Jamak Takhir Zohor + Asar (2+2) sblm Maghrib ${t12(destSched.maghrib)}",
+                        headlineBadge = "$marhalahTag | Tamat ${t12(destSched.maghrib)}",
+                        fiqhGuidance = "$niatReminder Singgah di R&R/Masjid dalam waktu Asar sebelum Maghrib destinasi (${t12(destSched.maghrib)}).$mastautinWarning",
                         preferDirectFirst = false,
                     )
                 }
             }
 
-            val inMaghribOrIsyakPair = (!now.isBefore(s.maghrib) && now.isBefore(s.nextSubuh)) ||
-                (now.isBefore(s.maghrib) && arrival.isAfter(s.maghrib))
+            val inMaghribOrIsyakPair = (!now.isBefore(originSched.maghrib) && now.isBefore(destSched.nextSubuh)) ||
+                (now.isBefore(originSched.maghrib) && arrival.isAfter(destSched.maghrib))
 
             if (inMaghribOrIsyakPair) {
-                val totalRemainingToSubuhSec = secUntil(s.nextSubuh).coerceAtLeast(60L)
+                val totalRemainingToSubuhSec = secUntil(destSched.nextSubuh).coerceAtLeast(60L)
                 val fullNightSpan = formatWindowSpan(totalRemainingToSubuhSec)
-                val inMaghribNow = !now.isBefore(s.maghrib) && now.isBefore(s.isyak)
-                val niatReminder = if (inMaghribNow || now.isBefore(s.maghrib)) {
-                    "Pasang niat Jamak Takhir sebelum Maghrib tamat (${t12(s.isyak)})."
+                val inMaghribNow = !now.isBefore(originSched.maghrib) && now.isBefore(originSched.isyak)
+                val niatReminder = if (inMaghribNow || now.isBefore(originSched.maghrib)) {
+                    "Pasang niat Jamak Takhir sebelum Maghrib tamat (${t12(originSched.isyak)})."
                 } else {
                     "Sekarang dalam waktu kedua (Isyak)."
                 }
-                val arrivesBeforeSubuhSafe = arrival.isBefore(s.nextSubuh.minusMinutes(25))
-                val optionalIsyakStop = if (arrival.isAfter(s.isyak.plusMinutes(35))) {
-                    val isyakStartSec = secUntil(s.isyak).coerceAtLeast(300L)
+                val arrivesBeforeSubuhSafe = arrival.isBefore(destSched.nextSubuh.minusMinutes(25)) && !isDestMastautinHome
+                val optionalIsyakStop = if (arrival.isAfter(midSched.isyak.plusMinutes(35)) || isDestMastautinHome) {
+                    val isyakStartSec = secUntil(midSched.isyak).coerceAtLeast(300L)
                     ((isyakStartSec + totalSec) / 2L).coerceIn(360L, (totalSec - 300L).coerceAtLeast(360L))
                 } else 0L
 
                 return StopTargetSpec(
                     secondsIntoDrive = optionalIsyakStop,
                     routeBadge = if (arrivesBeforeSubuhSafe) "Singgah Jamak Takhir (Pilihan)" else "Singgah Jamak Takhir (Isyak)",
-                    detailNote = "Jamak Takhir Maghrib (3) + Isyak Qasar (2) sblm Subuh ${t12(s.nextSubuh)}",
+                    detailNote = "Jamak Takhir Maghrib (3) + Isyak Qasar (2) sblm Subuh ${t12(destSched.nextSubuh)}",
                     headlineBadge = "$marhalahTag | Jamak Takhir ($fullNightSpan)",
                     fiqhGuidance = if (arrivesBeforeSubuhSafe) {
-                        "Mod Jamak Takhir: Anda mempunyai tempoh keseluruhan $fullNightSpan sehingga Subuh (${t12(s.nextSubuh)}). $niatReminder Dijangka tiba pada ${t12(arrival)} dan sempat solat Maghrib (3) + Isyak Qasar (2) di destinasi."
+                        "Mod Jamak Takhir: Tempoh $fullNightSpan sehingga Subuh destinasi (${t12(destSched.nextSubuh)}). $niatReminder Tiba ${t12(arrival)} untuk Maghrib (3) + Isyak Qasar (2) di destinasi."
                     } else {
-                        "Tempoh Jamak Takhir Maghrib+Isyak berbaki $fullNightSpan sehingga Subuh (${t12(s.nextSubuh)}), tetapi ETA (${t12(arrival)}) melepasi Subuh. $niatReminder Singgah dalam waktu Isyak sebelum Subuh masuk."
+                        "$niatReminder Singgah di R&R/Masjid sebelum tiba atau sebelum Subuh destinasi (${t12(destSched.nextSubuh)}).$mastautinWarning"
                     },
                     preferDirectFirst = arrivesBeforeSubuhSafe,
                 )
             }
-
-            val midStop = if (totalSec >= 1800L) (totalSec * 0.5).toLong() else 0L
-            return StopTargetSpec(
-                secondsIntoDrive = midStop,
-                routeBadge = "Singgah Jamak / Qasar",
-                detailNote = "Hentian pilihan Musafir (Qasar)",
-                headlineBadge = "$marhalahTag | Jamak Takhir",
-                fiqhGuidance = "Laluan terus disyorkan tanpa perlu berhenti awal (ETA ${t12(arrival)}). Boleh Qasar (2 rakaat bagi Zohor/Asar/Isyak).",
-                preferDirectFirst = true,
-            )
         }
 
-        // 4. Mod SOLAT BIASA / MUKIM
+        // 4. Mod Musafir Aktif tetapi pengguna memilih IKUT WAKTU + QASAR (tanpa Jamak)
         val upcomingEntries = listOf(
-            "Subuh" to s.subuh,
-            "Zohor" to s.zohor,
-            "Asar" to s.asar,
-            "Maghrib" to s.maghrib,
-            "Isyak" to s.isyak,
-            "Subuh" to s.nextSubuh,
+            "Subuh" to midSched.subuh,
+            "Zohor" to midSched.zohor,
+            "Asar" to midSched.asar,
+            "Maghrib" to midSched.maghrib,
+            "Isyak" to midSched.isyak,
+            "Subuh" to midSched.nextSubuh,
         )
         val nextEntering = upcomingEntries.firstOrNull { (_, time) -> time.isAfter(now) }
-
         if (nextEntering != null && arrival.isAfter(nextEntering.second.plusMinutes(6))) {
             val pName = nextEntering.first
             val pTime = nextEntering.second
-            val qasarNote = if (isMusafir && pName in listOf("Zohor", "Asar", "Isyak")) " (Qasar 2 rakaat)" else ""
+            val qasarNote = if (pName in listOf("Zohor", "Asar", "Isyak")) " (Qasar 2 rakaat)" else ""
             val stopSec = (secUntil(pTime) + 360L).coerceIn(300L, (totalSec - 240L).coerceAtLeast(300L))
             return StopTargetSpec(
                 secondsIntoDrive = stopSec,
-                routeBadge = "Singgah Solat $pName",
+                routeBadge = "Singgah $pName (Qasar)",
                 detailNote = "Singgah Solat $pName (${t12(pTime)})$qasarNote",
-                headlineBadge = if (isMusafir) "$marhalahTag | Qasar" else "Mukim (< 2 Marhalah) | Singgah $pName",
-                fiqhGuidance = "Waktu $pName (${t12(pTime)}) dijangka masuk semasa memandu (ETA ${t12(arrival)}). Pilih Laluan Singgah Solat untuk berhenti di masjid sepanjang jalan$qasarNote.",
+                headlineBadge = "$marhalahTag | Qasar Ikut Waktu",
+                fiqhGuidance = "Mod Musafir aktif: Waktu $pName (${t12(pTime)}) masuk semasa memandu. Singgah di R&R/Masjid sehala$qasarNote.$mastautinWarning",
                 preferDirectFirst = false,
             )
         }
 
-        val optionalMidSec = if (totalSec >= 720L) (totalSec * 0.48).toLong() else 0L
-        val nextLabel = nextEntering?.let { "${it.first} (${t12(it.second)})" } ?: "waktu seterusnya"
+        val midStop = if (totalSec >= 1200L) (totalSec * 0.48).toLong() else 0L
         return StopTargetSpec(
-            secondsIntoDrive = optionalMidSec,
-            routeBadge = "Singgah Masjid",
-            detailNote = "Singgah solat semasa di pertengahan laluan",
-            headlineBadge = if (isMusafir) "$marhalahTag | Tiba Sblm Waktu" else "Perjalanan %.1f km (< 2 Marhalah)".format(distKm),
-            fiqhGuidance = "Dijangka tiba (${t12(arrival)}) sebelum masuk $nextLabel. Laluan Singgah Masjid turut disediakan jika anda belum menunaikan solat waktu semasa.",
+            secondsIntoDrive = midStop,
+            routeBadge = "Singgah R&R / Masjid",
+            detailNote = "Hentian pilihan Musafir (Qasar)",
+            headlineBadge = "$marhalahTag | Qasar Aktif",
+            fiqhGuidance = "Mod Musafir aktif (ETA ${t12(arrival)}). Boleh Qasar 2 rakaat bagi Zohor/Asar/Isyak sepanjang permusafiran.$mastautinWarning",
             preferDirectFirst = true,
         )
     }
@@ -462,6 +649,7 @@ object PrayerJourneyPlanner {
         liveRemainingSeconds: Long,
         selectedMode: MusafirPrayerMode,
         manualMusafirOverride: Boolean,
+        musafirOptInForEligibleDistance: Boolean = false,
         musafirThresholdKm: Int = 81,
         now: ZonedDateTime,
         zones: List<JakimZone>,
@@ -470,20 +658,27 @@ object PrayerJourneyPlanner {
         mosqueRepo: NearbyPrayerPlacesRepository,
     ): LivePrayerOverlayModel? {
         val thresholdMeters = musafirThresholdKm.coerceIn(40, 300) * 1000.0
-        val isMusafir = plan.distanceMeters >= thresholdMeters || manualMusafirOverride
-        val mode = if (isMusafir) selectedMode else MusafirPrayerMode.SOLAT_BIASA
+        val isTwoMarhalah = plan.distanceMeters >= thresholdMeters
+        // PRINSIP TERAS: Tiada Qasar sama sekali jika pengguna tidak mengaktifkan Mod Musafir!
+        val isMusafir = (isTwoMarhalah && musafirOptInForEligibleDistance) || manualMusafirOverride
+        val mode = when {
+            !isMusafir -> MusafirPrayerMode.MUKIM_TAMAM
+            selectedMode == MusafirPrayerMode.MUKIM_TAMAM -> MusafirPrayerMode.JAMAK_TAKDIM
+            else -> selectedMode
+        }
         val remSec = if (liveRemainingSeconds > 0L) liveRemainingSeconds else plan.effectiveDurationSeconds.toLong().coerceAtLeast(1L)
 
-        val sched = loadScheduleAt(driverPt, now, zones, zoneResolver, prayerRepo) ?: return null
+        val driverSched = loadScheduleAt(driverPt, now, zones, zoneResolver, prayerRepo) ?: return null
+        val destSched = loadScheduleAt(plan.destination, now, zones, zoneResolver, prayerRepo) ?: driverSched
         fun t12(t: ZonedDateTime): String = TimeFormat12h.format(t)
 
         val upcomingList = listOf(
-            "Subuh" to sched.subuh,
-            "Zohor" to sched.zohor,
-            "Asar" to sched.asar,
-            "Maghrib" to sched.maghrib,
-            "Isyak" to sched.isyak,
-            "Subuh" to sched.nextSubuh,
+            "Subuh" to driverSched.subuh,
+            "Zohor" to driverSched.zohor,
+            "Asar" to driverSched.asar,
+            "Maghrib" to driverSched.maghrib,
+            "Isyak" to driverSched.isyak,
+            "Subuh" to driverSched.nextSubuh,
         )
         val rawNext = upcomingList.firstOrNull { (_, t) -> t.isAfter(now) } ?: return null
 
@@ -491,39 +686,43 @@ object PrayerJourneyPlanner {
         val targetTime: ZonedDateTime
         val modeBadge: String?
 
-        val inZohorNow = !now.isBefore(sched.zohor) && now.isBefore(sched.asar)
-        val inAsarNow = !now.isBefore(sched.asar) && now.isBefore(sched.maghrib)
-        val inMaghribNow = !now.isBefore(sched.maghrib) && now.isBefore(sched.isyak)
-        val inIsyakNow = !now.isBefore(sched.isyak) && now.isBefore(sched.nextSubuh)
+        val inZohorNow = !now.isBefore(driverSched.zohor) && now.isBefore(driverSched.asar)
+        val inAsarNow = !now.isBefore(driverSched.asar) && now.isBefore(driverSched.maghrib)
+        val inMaghribNow = !now.isBefore(driverSched.maghrib) && now.isBefore(driverSched.isyak)
+        val inIsyakNow = !now.isBefore(driverSched.isyak) && now.isBefore(driverSched.nextSubuh)
 
-        if (isMusafir && mode == MusafirPrayerMode.JAMAK_TAKHIR && (inZohorNow || inAsarNow)) {
+        if (!isMusafir) {
+            targetName = rawNext.first
+            targetTime = rawNext.second
+            modeBadge = "Mukim (${driverSched.zone.code})"
+        } else if (mode == MusafirPrayerMode.JAMAK_TAKHIR && (inZohorNow || inAsarNow)) {
             targetName = "Tamat Jamak Takhir (Maghrib)"
-            targetTime = sched.maghrib
-            modeBadge = if (inZohorNow) "Niat sblm ${t12(sched.asar)}" else "Zohor+Asar 2+2"
-        } else if (isMusafir && mode == MusafirPrayerMode.JAMAK_TAKHIR && (inMaghribNow || inIsyakNow)) {
+            targetTime = destSched.maghrib
+            modeBadge = if (inZohorNow) "Niat sblm ${t12(driverSched.asar)}" else "Zohor+Asar Qasar 2+2"
+        } else if (mode == MusafirPrayerMode.JAMAK_TAKHIR && (inMaghribNow || inIsyakNow)) {
             targetName = "Tamat Jamak Takhir (Subuh)"
-            targetTime = sched.nextSubuh
-            modeBadge = if (inMaghribNow) "Niat sblm ${t12(sched.isyak)}" else "Maghrib+Isyak 3+2"
-        } else if (isMusafir && mode == MusafirPrayerMode.JAMAK_TAKDIM && inZohorNow) {
+            targetTime = destSched.nextSubuh
+            modeBadge = if (inMaghribNow) "Niat sblm ${t12(driverSched.isyak)}" else "Maghrib+Isyak 3+2"
+        } else if (mode == MusafirPrayerMode.JAMAK_TAKDIM && inZohorNow) {
             targetName = "Tamat Jamak Takdim (Asar)"
-            targetTime = sched.asar
-            modeBadge = "Zohor+Asar 2+2"
-        } else if (isMusafir && mode == MusafirPrayerMode.JAMAK_TAKDIM && inMaghribNow) {
+            targetTime = destSched.asar
+            modeBadge = "Zohor+Asar Qasar 2+2"
+        } else if (mode == MusafirPrayerMode.JAMAK_TAKDIM && inMaghribNow) {
             targetName = "Tamat Jamak Takdim (Isyak)"
-            targetTime = sched.isyak
+            targetTime = destSched.isyak
             modeBadge = "Maghrib+Isyak 3+2"
-        } else if (isMusafir && mode == MusafirPrayerMode.JAMAK_TAKDIM && rawNext.first == "Zohor") {
+        } else if (mode == MusafirPrayerMode.JAMAK_TAKDIM && rawNext.first == "Zohor") {
             targetName = "Masuk Jamak Takdim (Zohor)"
-            targetTime = sched.zohor
-            modeBadge = "Qasar 2+2"
-        } else if (isMusafir && mode == MusafirPrayerMode.JAMAK_TAKDIM && rawNext.first == "Maghrib") {
+            targetTime = driverSched.zohor
+            modeBadge = "Musafir Qasar 2+2"
+        } else if (mode == MusafirPrayerMode.JAMAK_TAKDIM && rawNext.first == "Maghrib") {
             targetName = "Masuk Jamak Takdim (Maghrib)"
-            targetTime = sched.maghrib
-            modeBadge = "3 + 2 Qasar"
+            targetTime = driverSched.maghrib
+            modeBadge = "Musafir 3+2 Qasar"
         } else {
             targetName = rawNext.first
             targetTime = rawNext.second
-            modeBadge = if (isMusafir && rawNext.first in listOf("Zohor", "Asar", "Isyak")) "Qasar 2 rakaat" else null
+            modeBadge = if (rawNext.first in listOf("Zohor", "Asar", "Isyak")) "Qasar 2 rakaat" else "Musafir"
         }
 
         if (plan.isPrayerStopRoute && !plan.prayerStopMosqueName.isNullOrBlank()) {
@@ -555,67 +754,27 @@ object PrayerJourneyPlanner {
         val frac = (secUntilTarget.toDouble() / remSec.toDouble()).coerceIn(0.05, 0.95)
         val interceptPt = interpolatePointOnPolyline(remSlice, frac) ?: plan.destination
 
-        var mosques = mosqueRepo.findAroundPoint(interceptPt.latitude, interceptPt.longitude, radiusMeters = 8_500, limit = 5)
-        if (mosques.isEmpty()) {
-            mosques = mosqueRepo.findAroundPoint(interceptPt.latitude, interceptPt.longitude, radiusMeters = 16_000, limit = 5)
-        }
-        val bestMosque = mosques.minByOrNull { m ->
-            minDistanceToPolyline(RoutePoint(m.latitude, m.longitude), remSlice)
-        }
+        val appCtx = LaluManaAppHolder.appContext
+        val rnrOrMosque = MalaysiaExpresswayRnrRepository.pickBestPracticalPitstop(
+            context = appCtx,
+            interceptPt = interceptPt,
+            routeGeometry = remSlice,
+            origin = driverPt,
+            destPt = plan.destination,
+            mosqueRepo = mosqueRepo,
+            requireFridayJumaatMasjid = now.dayOfWeek == DayOfWeek.FRIDAY && rawNext.first == "Zohor" && (!isMusafir || MusafirTravelPrefs.isFridayJumaatStopPreferred(appCtx)),
+            preferFoodForIftar = MusafirTravelPrefs.isFastingIftarEnabled(appCtx) && rawNext.first == "Maghrib",
+            isLateNightDrive = now.hour >= 22 || now.hour < 5,
+        )
 
-        val mosqueText = bestMosque?.name ?: "Kawasan ${sched.zone.name}"
+        val mosqueText = rnrOrMosque?.place?.name ?: "Kawasan ${driverSched.zone.name}"
         return LivePrayerOverlayModel(
             titleLine = "$targetName ${t12(targetTime)}",
             targetDateTime = targetTime,
             mosqueLine = mosqueText,
             modeBadge = modeBadge,
-            nearbyMosques = mosques.take(3),
+            nearbyMosques = listOfNotNull(rnrOrMosque?.place),
         )
-    }
-
-    private suspend fun pickBestCorridorMosque(
-        interceptPt: RoutePoint,
-        routeGeometry: List<RoutePoint>,
-        origin: RoutePoint,
-        destPt: RoutePoint,
-        mosqueRepo: NearbyPrayerPlacesRepository,
-    ): NearbyPrayerPlace? {
-        var candidates = mosqueRepo.findAroundPoint(
-            latitude = interceptPt.latitude,
-            longitude = interceptPt.longitude,
-            radiusMeters = 9_000,
-            limit = 10,
-        )
-        if (candidates.isEmpty()) {
-            candidates = mosqueRepo.findAroundPoint(
-                latitude = interceptPt.latitude,
-                longitude = interceptPt.longitude,
-                radiusMeters = 16_500,
-                limit = 10,
-            )
-        }
-        val filtered = candidates.filter { m ->
-            val pt = RoutePoint(m.latitude, m.longitude)
-            GeoMath.distanceMeters(pt, origin) > 600.0 && GeoMath.distanceMeters(pt, destPt) > 600.0
-        }.ifEmpty { candidates }
-
-        return filtered.minByOrNull { m ->
-            val pt = RoutePoint(m.latitude, m.longitude)
-            val distToCorridor = minDistanceToPolyline(pt, routeGeometry)
-            val distToIntercept = GeoMath.distanceMeters(pt, interceptPt)
-            distToCorridor * 1.85 + distToIntercept * 0.35
-        }
-    }
-
-    private fun minDistanceToPolyline(pt: RoutePoint, geometry: List<RoutePoint>): Double {
-        if (geometry.isEmpty()) return 0.0
-        val step = (geometry.size / 80).coerceAtLeast(1)
-        var best = Double.MAX_VALUE
-        for (i in geometry.indices step step) {
-            val d = GeoMath.distanceMeters(pt, geometry[i])
-            if (d < best) best = d
-        }
-        return best
     }
 
     private fun interpolatePointOnPolyline(geometry: List<RoutePoint>, fraction: Double): RoutePoint? {

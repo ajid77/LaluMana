@@ -51,6 +51,7 @@ import my.muslimmaps.navigation.FamousMaleQari
 import my.muslimmaps.navigation.MapVisualTheme
 import my.muslimmaps.navigation.NavAudioMode
 import my.muslimmaps.prayer.MusafirPrayerMode
+import my.muslimmaps.prayer.MusafirTravelPrefs
 
 /**
  * Petikan ikonik LaluMana? di bahagian bawah skrin dalam fon kecil & italic:
@@ -145,7 +146,8 @@ fun SystematicMiniMenuDrawer(
     musafirMode: MusafirPrayerMode,
     musafirDistanceKm: Int,
     manualMusafirOverride: Boolean,
-    onUpdateMusafirConfig: (MusafirPrayerMode, Int, Boolean) -> Unit,
+    musafirOptInEnabled: Boolean = false,
+    onUpdateMusafirConfig: (MusafirPrayerMode, Int, Boolean, Boolean) -> Unit,
     doaSettings: DoaSettings,
     onUpdateDoaSettings: (DoaSettings) -> Unit,
     audioMode: NavAudioMode,
@@ -290,7 +292,7 @@ fun SystematicMiniMenuDrawer(
                                 softWrap = true,
                             )
                             Text(
-                                text = "v2.0.0 | Carian Hibrid Google, AWAS & Laluan Kebiasaan",
+                                text = "v2.1.0 | 3-Zon Solat, R&R Sehala & Pilihan Musafir",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color(0xFFA7F3D0),
                                 softWrap = true,
@@ -846,21 +848,58 @@ fun SystematicMiniMenuDrawer(
                         expanded = expandPerjalanan,
                         onToggleExpand = { expandPerjalanan = !expandPerjalanan },
                     ) {
-                        // Sub-menu 2.1: Tetapan Mod Musafir - Definisi Jarak, Jamak Takdim, Jamak Takhir, Ikut Waktu
+                        // Sub-menu 2.1: Tetapan Mod Musafir (Prinsip: Tiada Qasar jika bukan Mod Musafir; Pilihan apabila >= 2 Marhalah)
+                        var fridayJumaatOn by remember { mutableStateOf(MusafirTravelPrefs.isFridayJumaatStopPreferred(context)) }
+                        var fastingIftarOn by remember { mutableStateOf(MusafirTravelPrefs.isFastingIftarEnabled(context)) }
+                        val summaryLabel = if (musafirOptInEnabled || manualMusafirOverride) {
+                            "Musafir ON: ${musafirMode.shortTitle} (>= $musafirDistanceKm km)"
+                        } else {
+                            "Mukim: Solat Tamam Penuh (Qasar OFF)"
+                        }
+
                         SubMenuAccordionItem(
-                            title = "Tetapan Mod Musafir",
-                            valueSummary = "${musafirMode.shortTitle} (>= ${musafirDistanceKm} km)",
+                            title = "Tetapan Solat & Pilihan Mod Musafir",
+                            valueSummary = summaryLabel,
                             expanded = openMusafirSub,
                             onToggle = { openMusafirSub = !openMusafirSub },
                         ) {
                             Text(
-                                text = "Definisi Jarak Musafir (2 Marhalah): Perjalanan sehala melebihi jarak minima (>= $musafirDistanceKm km) melayakkan rukhsah solat Jamak & Qasar.",
+                                text = "Prinsip Asas: Solat Qasar TIDAK dilaksanakan selagi Mod Musafir dimatikan (lalai: Solat Tamam 4/3/2 rakaat). Apabila perjalanan >= $musafirDistanceKm km (2 Marhalah), pilihan Mod Musafir boleh diaktifkan.",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color(0xFF065F46),
                                 softWrap = true,
                             )
 
                             val parsedMusafirKm = distanceDraft.filter { it.isDigit() }.toIntOrNull()?.coerceIn(40, 300) ?: 81
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "Aktifkan Pilihan Mod Musafir (Qasar/Jamak) apabila >= $parsedMusafirKm km",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF064E3B),
+                                    modifier = Modifier.weight(1f),
+                                    softWrap = true,
+                                )
+                                Switch(
+                                    checked = musafirOptInEnabled,
+                                    onCheckedChange = { nextOptIn ->
+                                        val targetMode = if (!nextOptIn && !manualMusafirOverride) {
+                                            MusafirPrayerMode.MUKIM_TAMAM
+                                        } else if (musafirMode == MusafirPrayerMode.MUKIM_TAMAM) {
+                                            MusafirPrayerMode.JAMAK_TAKDIM
+                                        } else {
+                                            musafirMode
+                                        }
+                                        onUpdateMusafirConfig(targetMode, parsedMusafirKm, manualMusafirOverride, nextOptIn)
+                                    },
+                                )
+                            }
+
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -870,7 +909,7 @@ fun SystematicMiniMenuDrawer(
                                     onClick = {
                                         val next = (parsedMusafirKm - 1).coerceAtLeast(40)
                                         distanceDraft = next.toString()
-                                        onUpdateMusafirConfig(musafirMode, next, manualMusafirOverride)
+                                        onUpdateMusafirConfig(musafirMode, next, manualMusafirOverride, musafirOptInEnabled)
                                     },
                                     contentPadding = PaddingValues(0.dp),
                                     modifier = Modifier.size(34.dp),
@@ -883,12 +922,12 @@ fun SystematicMiniMenuDrawer(
                                         distanceDraft = clean
                                         clean.toIntOrNull()?.let { v ->
                                             if (v in 40..300) {
-                                                onUpdateMusafirConfig(musafirMode, v, manualMusafirOverride)
+                                                onUpdateMusafirConfig(musafirMode, v, manualMusafirOverride, musafirOptInEnabled)
                                             }
                                         }
                                     },
                                     singleLine = true,
-                                    label = { Text("Jarak 2 Marhalah", style = MaterialTheme.typography.labelSmall) },
+                                    label = { Text("Had Jarak 2 Marhalah", style = MaterialTheme.typography.labelSmall) },
                                     suffix = { Text("km") },
                                     modifier = Modifier.weight(1f),
                                 )
@@ -897,7 +936,7 @@ fun SystematicMiniMenuDrawer(
                                     onClick = {
                                         val next = (parsedMusafirKm + 1).coerceAtMost(300)
                                         distanceDraft = next.toString()
-                                        onUpdateMusafirConfig(musafirMode, next, manualMusafirOverride)
+                                        onUpdateMusafirConfig(musafirMode, next, manualMusafirOverride, musafirOptInEnabled)
                                     },
                                     contentPadding = PaddingValues(0.dp),
                                     modifier = Modifier.size(34.dp),
@@ -912,7 +951,7 @@ fun SystematicMiniMenuDrawer(
                                     Surface(
                                         onClick = {
                                             distanceDraft = preset.toString()
-                                            onUpdateMusafirConfig(musafirMode, preset, manualMusafirOverride)
+                                            onUpdateMusafirConfig(musafirMode, preset, manualMusafirOverride, musafirOptInEnabled)
                                         },
                                         shape = RoundedCornerShape(8.dp),
                                         color = if (parsedMusafirKm == preset) Color(0xFF065F46) else MaterialTheme.colorScheme.surfaceVariant,
@@ -929,33 +968,24 @@ fun SystematicMiniMenuDrawer(
                                 }
                             }
 
-                            listOf(
-                                Triple(MusafirPrayerMode.JAMAK_TAKDIM, "Jamak Takdim", "Gabung di waktu pertama & Qasar (2+2 / 3+2)"),
-                                Triple(MusafirPrayerMode.JAMAK_TAKHIR, "Jamak Takhir", "Tangguh ke waktu kedua & Qasar (tiada henti awal)"),
-                                Triple(MusafirPrayerMode.SOLAT_BIASA, "Ikut Waktu", "Singgah mengikut setiap waktu solat masuk"),
-                            ).forEach { (mItem, mTitle, mDesc) ->
-                                val picked = musafirMode == mItem
-                                Surface(
-                                    onClick = { onUpdateMusafirConfig(mItem, parsedMusafirKm, manualMusafirOverride) },
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = if (picked) Color(0xFFD1FAE5) else Color.White,
-                                    border = BorderStroke(1.2.dp, if (picked) Color(0xFF059669) else MaterialTheme.colorScheme.outlineVariant),
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
-                                        Text(
-                                            text = mTitle,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = Color(0xFF064E3B),
-                                            softWrap = true,
-                                        )
-                                        Text(
-                                            text = mDesc,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = Color(0xFF374151),
-                                            softWrap = true,
-                                        )
+                            if (musafirOptInEnabled || manualMusafirOverride) {
+                                listOf(
+                                    Triple(MusafirPrayerMode.JAMAK_TAKDIM, "Jamak Takdim + Qasar", "Gabung di waktu pertama & Qasar (2+2 / 3+2)"),
+                                    Triple(MusafirPrayerMode.JAMAK_TAKHIR, "Jamak Takhir + Qasar", "Tangguh ke waktu kedua & Qasar (tiada henti awal)"),
+                                    Triple(MusafirPrayerMode.SOLAT_BIASA, "Ikut Waktu + Qasar", "Singgah setiap waktu masuk dengan Qasar 2 rakaat"),
+                                ).forEach { (mItem, mTitle, mDesc) ->
+                                    val picked = musafirMode == mItem
+                                    Surface(
+                                        onClick = { onUpdateMusafirConfig(mItem, parsedMusafirKm, manualMusafirOverride, true) },
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (picked) Color(0xFFD1FAE5) else Color.White,
+                                        border = BorderStroke(1.2.dp, if (picked) Color(0xFF059669) else MaterialTheme.colorScheme.outlineVariant),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+                                            Text(mTitle, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, color = Color(0xFF064E3B), softWrap = true)
+                                            Text(mDesc, style = MaterialTheme.typography.labelSmall, color = Color(0xFF374151), softWrap = true)
+                                        }
                                     }
                                 }
                             }
@@ -966,7 +996,7 @@ fun SystematicMiniMenuDrawer(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 Text(
-                                    text = "Saya sedang Musafir (paksa aktif < $parsedMusafirKm km)",
+                                    text = "Mod Outstation (<= 3 hari): Kekal Musafir walaupun jarak lokal < $parsedMusafirKm km",
                                     style = MaterialTheme.typography.labelSmall,
                                     modifier = Modifier.weight(1f),
                                     softWrap = true,
@@ -974,7 +1004,52 @@ fun SystematicMiniMenuDrawer(
                                 Switch(
                                     checked = manualMusafirOverride,
                                     onCheckedChange = { nextManual ->
-                                        onUpdateMusafirConfig(musafirMode, parsedMusafirKm, nextManual)
+                                        val nextMode = if (nextManual && musafirMode == MusafirPrayerMode.MUKIM_TAMAM) {
+                                            MusafirPrayerMode.JAMAK_TAKDIM
+                                        } else if (!nextManual && !musafirOptInEnabled) {
+                                            MusafirPrayerMode.MUKIM_TAMAM
+                                        } else musafirMode
+                                        onUpdateMusafirConfig(nextMode, parsedMusafirKm, nextManual, musafirOptInEnabled || nextManual)
+                                    },
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "Hari Jumaat: Utamakan Masjid Jamek Solat Jumaat (tapis surau R&R)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.weight(1f),
+                                    softWrap = true,
+                                )
+                                Switch(
+                                    checked = fridayJumaatOn,
+                                    onCheckedChange = { nextFri ->
+                                        fridayJumaatOn = nextFri
+                                        MusafirTravelPrefs.setFridayJumaatStopPreferred(context, nextFri)
+                                    },
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "Mod Puasa / Ramadan: Cadang Hentian Iftar (Makan + Surau) sebelum Maghrib",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.weight(1f),
+                                    softWrap = true,
+                                )
+                                Switch(
+                                    checked = fastingIftarOn,
+                                    onCheckedChange = { nextFast ->
+                                        fastingIftarOn = nextFast
+                                        MusafirTravelPrefs.setFastingIftarEnabled(context, nextFast)
                                     },
                                 )
                             }
@@ -1366,7 +1441,7 @@ fun SystematicMiniMenuDrawer(
                                     softWrap = true,
                                 )
                                 Text(
-                                    text = "Versi: LaluMana? v2.0.0 | Lesen GNU GPLv3",
+                                    text = "Versi: LaluMana? v2.1.0 | Lesen GNU GPLv3",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = Color(0xFF047857),
                                     fontWeight = FontWeight.SemiBold,
@@ -1406,7 +1481,7 @@ fun SystematicMiniMenuDrawer(
                                                         releaseCheckStatus = "Versi baharu ditemui: ${info.tagName}!"
                                                         onFoundGitHubRelease(info)
                                                     } else {
-                                                        releaseCheckStatus = "Anda sudah menggunakan versi terkini (v2.0.0 / GitHub: ${info.tagName})."
+                                                        releaseCheckStatus = "Anda sudah menggunakan versi terkini (v2.1.0 / GitHub: ${info.tagName})."
                                                     }
                                                 }
                                                 .onFailure { err ->
