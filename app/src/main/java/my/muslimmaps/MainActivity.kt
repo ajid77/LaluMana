@@ -95,14 +95,14 @@ import my.muslimmaps.places.FavouritePlaceEntry
 import my.muslimmaps.places.FavouritePlacesRepository
 import my.muslimmaps.places.GoogleHybridSearchEngine
 import my.muslimmaps.places.MalaysiaOfflineGazetteer
+import my.muslimmaps.places.QuickTagRepository
+import my.muslimmaps.places.SearchHistoryRepository
 import my.muslimmaps.safety.MalaysiaSafetyAlertRepository
 import my.muslimmaps.ui.ApproachingSafetyAlertOverlayBanner
 import my.muslimmaps.ui.FavouritePlacesManagerDialog
+import my.muslimmaps.ui.GitHubUpdatePromptDialog
 import my.muslimmaps.ui.SafetyAlertVerificationOverlayCard
 import my.muslimmaps.ui.SpeedLimitCorrectionDialog
-import my.muslimmaps.places.QuickTagRepository
-import my.muslimmaps.places.SearchHistoryRepository
-import my.muslimmaps.ui.GitHubUpdatePromptDialog
 import my.muslimmaps.update.GitHubReleaseInfo
 import my.muslimmaps.update.GitHubReleaseUpdater
 import my.muslimmaps.places.QuickTagSlot
@@ -1539,12 +1539,13 @@ private fun LaluManaHome(
                 val effectiveQuery = if (mosqueOnlyFilter && trimmed.isEmpty()) "masjid berdekatan" else trimmed
                 val results = withContext(Dispatchers.IO) { fetchAutocompleteSuggestions(effectiveQuery, location) }
                 val combined = mergeSuggestions(hist, mergeSuggestions(offlineMosques, results))
-                val listToUse = if (mosqueOnlyFilter) combined.filter { it.isMosque }.ifEmpty { combined } else combined
+                val rawList = if (mosqueOnlyFilter) combined.filter { it.isMosque }.ifEmpty { combined } else combined
+                val listToUse = rankSuggestionsByNearestGeolocation(rawList, originPt, effectiveQuery)
                 if (listToUse.isEmpty()) error("Tiada lokasi ditemui untuk '$effectiveQuery'")
                 suggestions = listToUse
                 lastSearchResults = listToUse
-                // Apabila pengguna selesai menaip penuh & menekan Cari:
-                // Paparkan senarai pilihan jalan/destinasi dahulu supaya pengguna boleh pilih dengan tepat!
+                // Apabila pengguna selesai menaip penuh atau menekan cip kategori:
+                // Paparkan senarai pilihan yang telah disusun mengikut jarak terdekat dahulu supaya pengguna boleh pilih!
                 if (listToUse.size == 1) {
                     selectSuggestionForPreview(listToUse.first())
                 } else {
@@ -4863,12 +4864,49 @@ private suspend fun fetchAutocompleteSuggestions(
     val nominatimDeferred = async { runCatching { queryNominatimSuggestions(query, origin) }.getOrDefault(emptyList()) }
     val photonDeferred = async { runCatching { queryPhotonSuggestions(query, origin) }.getOrDefault(emptyList()) }
     val online = mergeSuggestions(googleDeferred.await(), mergeSuggestions(nominatimDeferred.await(), photonDeferred.await()))
-    mergeSuggestions(favMatches, mergeSuggestions(offlineMosqueHits, mergeSuggestions(online, offlineFallback)))
+    val mergedAll = mergeSuggestions(favMatches, mergeSuggestions(offlineMosqueHits, mergeSuggestions(online, offlineFallback)))
+    rankSuggestionsByNearestGeolocation(mergedAll, originPt, query)
+}
+
+private fun rankSuggestionsByNearestGeolocation(
+    items: List<PlaceSuggestion>,
+    origin: RoutePoint?,
+    queryText: String,
+): List<PlaceSuggestion> {
+    if (items.isEmpty()) return items
+    val qTokens = queryText.trim().lowercase(Locale.US).split(" ").filter { it.length >= 2 }
+    val withComputedDist = items.map { item ->
+        val distM = item.distanceMeters ?: origin?.let {
+            haversineMeters(it, RoutePoint(item.latitude, item.longitude)).toDouble()
+        }
+        val titleLow = item.title.lowercase(Locale.US)
+        val subLow = item.subtitle.lowercase(Locale.US)
+        val matchesKeyword = qTokens.isEmpty() || qTokens.any { tok -> titleLow.contains(tok) || subLow.contains(tok) }
+        val isGenericCountryOnly = titleLow == "malaysia" && subLow.startsWith("malaysia")
+        Triple(item.copy(distanceMeters = distM), matchesKeyword, isGenericCountryOnly)
+    }
+    if (origin == null) {
+        return withComputedDist.map { it.first }
+    }
+    return withComputedDist
+        .sortedWith(
+            compareBy<Triple<PlaceSuggestion, Boolean, Boolean>> { !it.second }
+                .thenBy { it.third }
+                .thenBy { it.first.distanceMeters ?: Double.MAX_VALUE }
+        )
+        .map { it.first }
 }
 
 private fun queryNominatimSuggestions(query: String, origin: Location?): List<PlaceSuggestion> {
     val encoded = URLEncoder.encode(query, "UTF-8")
-    val url = "https://nominatim.openstreetmap.org/search?q=$encoded&format=json&addressdetails=1&extratags=1&limit=8&countrycodes=my"
+    val bboxParam = if (origin != null) {
+        val minLon = (origin.longitude - 0.55).coerceAtLeast(99.5)
+        val maxLon = (origin.longitude + 0.55).coerceAtMost(119.5)
+        val minLat = (origin.latitude - 0.55).coerceAtLeast(0.8)
+        val maxLat = (origin.latitude + 0.55).coerceAtMost(7.5)
+        String.format(Locale.US, "&viewbox=%.4f,%.4f,%.4f,%.4f", minLon, maxLat, maxLon, minLat)
+    } else ""
+    val url = "https://nominatim.openstreetmap.org/search?q=$encoded&format=json&addressdetails=1&extratags=1&limit=12&countrycodes=my$bboxParam"
     val connection = URL(url).openConnection() as HttpURLConnection
     connection.connectTimeout = 7000
     connection.readTimeout = 7000
