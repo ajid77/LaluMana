@@ -3723,11 +3723,13 @@ private fun LaluManaHome(
                 musafirMode = musafirMode,
                 musafirDistanceKm = musafirDistanceKm,
                 manualMusafirOverride = manualMusafirOverride,
-                onUpdateMusafirConfig = { updatedMode, updatedKm, updatedManual ->
+                musafirOptInEnabled = musafirOptInEnabled,
+                onUpdateMusafirConfig = { updatedMode, updatedKm, updatedManual, updatedOptIn ->
                     updateMusafirPreference(
                         newMode = updatedMode,
                         newManualOverride = updatedManual,
                         newThresholdKm = updatedKm,
+                        newOptInForEligible = updatedOptIn,
                     )
                 },
                 doaSettings = doaSettings,
