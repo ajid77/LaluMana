@@ -29,6 +29,7 @@ import my.muslimmaps.places.GoogleHybridSearchEngine
 import my.muslimmaps.places.MalaysiaOfflineGazetteer
 import my.muslimmaps.places.QuickTagRepository
 import my.muslimmaps.places.SearchHistoryRepository
+import my.muslimmaps.places.SearchPrecisionRanker
 import org.json.JSONArray
 import java.net.HttpURLConnection
 import java.net.URL
@@ -140,29 +141,31 @@ internal class SearchDestinationCarScreen(
         val origin = mapRenderer.resolveLiveOrFallbackLocation()
 
         if (currentQuery.isBlank()) {
-            val quickTags = QuickTagRepository.readAll(carContext)
+            val quickTags = QuickTagRepository.readAll(carContext).values
+                .filter { it.isConfigured && it.latitude != null && it.longitude != null }
+                .sortedBy { tag ->
+                    origin?.let { GeoMath.distanceMeters(it, RoutePoint(tag.latitude!!, tag.longitude!!)) } ?: Double.MAX_VALUE
+                }
             var count = 0
 
-            for (tag in quickTags.values) {
+            for (tag in quickTags) {
                 if (count >= maxItems) break
-                if (tag.isConfigured && tag.latitude != null && tag.longitude != null) {
-                    val dest = NavigationDestination(tag.customLabel, tag.latitude, tag.longitude)
-                    val distLabel = origin?.let {
-                        val m = GeoMath.distanceMeters(it, RoutePoint(dest.latitude, dest.longitude))
-                        if (m >= 1000.0) String.format(Locale.US, "%.1f km", m / 1000.0) else "${m.toInt()} m"
-                    }
-                    val sub = listOfNotNull(tag.slot.defaultTitle, distLabel, tag.addressLine.takeIf { it.isNotBlank() }).joinToString(" | ")
-                    itemList.addItem(
-                        Row.Builder()
-                            .setTitle(tag.customLabel)
-                            .addText(sub)
-                            .setImage(CarIconFactory.quickTagIcon(tag.slot), Row.IMAGE_TYPE_ICON)
-                            .setBrowsable(true)
-                            .setOnClickListener { screenManager.push(RoutePreviewCarScreen(carContext, mapRenderer, dest)) }
-                            .build()
-                    )
-                    count++
+                val dest = NavigationDestination(tag.customLabel, tag.latitude!!, tag.longitude!!)
+                val distLabel = origin?.let {
+                    val m = GeoMath.distanceMeters(it, RoutePoint(dest.latitude, dest.longitude))
+                    if (m >= 1000.0) String.format(Locale.US, "%.1f km", m / 1000.0) else "${m.toInt()} m"
                 }
+                val sub = listOfNotNull(distLabel, tag.slot.defaultTitle, tag.addressLine.takeIf { it.isNotBlank() }).joinToString(" | ")
+                itemList.addItem(
+                    Row.Builder()
+                        .setTitle(tag.customLabel)
+                        .addText(sub)
+                        .setImage(CarIconFactory.quickTagIcon(tag.slot), Row.IMAGE_TYPE_ICON)
+                        .setBrowsable(true)
+                        .setOnClickListener { screenManager.push(RoutePreviewCarScreen(carContext, mapRenderer, dest)) }
+                        .build()
+                )
+                count++
             }
 
             val savedFavourites = FavouritePlacesRepository.searchFavourites(carContext, "", origin, limit = 4)
@@ -354,11 +357,43 @@ internal class SearchDestinationCarScreen(
                     isMosque = g.isMosque,
                 )
             }
-            val remote = withContext(Dispatchers.IO) {
-                runCatching { queryNominatimMalaysia(query, origin) }.getOrDefault(emptyList())
+            val nearbyOverpass = withContext(Dispatchers.IO) {
+                runCatching { SearchPrecisionRanker.fetchNearbyOverpassPoisIfApplicable(query, origin, limit = 10) }
+                    .getOrDefault(emptyList())
+                    .map { hit ->
+                        val dStr = if (hit.distanceMeters >= 1000.0) String.format(Locale.US, "%.1f km", hit.distanceMeters / 1000.0) else "${hit.distanceMeters.toInt()} m"
+                        CarSearchCandidate(
+                            title = hit.title,
+                            subtitle = "$dStr | ${hit.subtitle}",
+                            destination = NavigationDestination(hit.title, hit.latitude, hit.longitude),
+                            isMosque = hit.isMosque,
+                        )
+                    }
             }
-            searchResults = (favHits + historySuggestions + offlineMosques + googleHybrid + remote + offlineTowns)
-                .distinctBy { it.title.lowercase(Locale.US) }
+            val remote = withContext(Dispatchers.IO) {
+                val fullHits = runCatching { queryNominatimMalaysia(query, origin) }.getOrDefault(emptyList())
+                val tokens = SearchPrecisionRanker.tokenizeQuery(query)
+                if (fullHits.size >= 3 || tokens.size < 2) {
+                    fullHits
+                } else {
+                    val partialHits = ArrayList<CarSearchCandidate>()
+                    for (tok in tokens.filter { it.length >= 3 }.take(3)) {
+                        partialHits.addAll(runCatching { queryNominatimMalaysia(tok, origin) }.getOrDefault(emptyList()))
+                    }
+                    fullHits + partialHits
+                }
+            }
+            val combinedAll = (nearbyOverpass + favHits + historySuggestions + offlineMosques + googleHybrid + remote + offlineTowns)
+                .distinctBy { "${it.title.lowercase(Locale.US)}|${(it.destination.latitude * 1000).toInt()}|${(it.destination.longitude * 1000).toInt()}" }
+
+            searchResults = SearchPrecisionRanker.rankByKeywordAndNearestCoordinate(
+                items = combinedAll,
+                origin = origin,
+                rawQuery = query,
+                extractTitle = { it.title },
+                extractSubtitle = { it.subtitle },
+                extractPoint = { RoutePoint(it.destination.latitude, it.destination.longitude) },
+            )
             isSearching = false
             invalidate()
         }
@@ -367,13 +402,13 @@ internal class SearchDestinationCarScreen(
     private fun queryNominatimMalaysia(query: String, origin: RoutePoint?): List<CarSearchCandidate> {
         val encoded = URLEncoder.encode(query, "UTF-8")
         val viewBoxParam = if (origin != null) {
-            val minLon = origin.longitude - 0.65
-            val maxLon = origin.longitude + 0.65
-            val minLat = origin.latitude - 0.65
-            val maxLat = origin.latitude + 0.65
+            val minLon = (origin.longitude - 0.35).coerceAtLeast(99.5)
+            val maxLon = (origin.longitude + 0.35).coerceAtMost(119.5)
+            val minLat = (origin.latitude - 0.35).coerceAtLeast(0.8)
+            val maxLat = (origin.latitude + 0.35).coerceAtMost(7.5)
             String.format(Locale.US, "&viewbox=%.4f,%.4f,%.4f,%.4f", minLon, maxLat, maxLon, minLat)
         } else ""
-        val url = "https://nominatim.openstreetmap.org/search?q=$encoded&format=json&addressdetails=1&limit=6&countrycodes=my$viewBoxParam"
+        val url = "https://nominatim.openstreetmap.org/search?q=$encoded&format=json&addressdetails=1&limit=14&countrycodes=my$viewBoxParam"
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 7_000
             readTimeout = 7_000

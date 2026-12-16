@@ -22,6 +22,7 @@ enum class SafetyAlertCategory(
     val shortBadge: String,
     val badgeColorHex: String,
     val voicePromptEn: String,
+    val isPersistent: Boolean = true,
 ) {
     AWAS_AES(
         id = "AWAS_AES",
@@ -29,6 +30,15 @@ enum class SafetyAlertCategory(
         shortBadge = "AWAS / AES",
         badgeColorHex = "#B91C1C",
         voicePromptEn = "Caution. AWAS speed camera ahead.",
+        isPersistent = true,
+    ),
+    POTHOLE(
+        id = "POTHOLE",
+        titleMs = "Jalan Berlobang",
+        shortBadge = "Jalan Berlobang",
+        badgeColorHex = "#7C2D12",
+        voicePromptEn = "Caution. Pothole reported ahead. Watch the road.",
+        isPersistent = true,
     ),
     POLICE_OPS_ZONE(
         id = "POLICE_OPS_ZONE",
@@ -36,6 +46,7 @@ enum class SafetyAlertCategory(
         shortBadge = "Zon Operasi",
         badgeColorHex = "#1D4ED8",
         voicePromptEn = "Caution. Common police speed check zone ahead.",
+        isPersistent = true,
     ),
     ACCIDENT_BLACKSPOT(
         id = "ACCIDENT_BLACKSPOT",
@@ -43,6 +54,7 @@ enum class SafetyAlertCategory(
         shortBadge = "Zon Kemalangan",
         badgeColorHex = "#D97706",
         voicePromptEn = "Caution. High accident blackspot zone ahead. Drive carefully.",
+        isPersistent = true,
     );
 
     companion object {
@@ -146,7 +158,7 @@ object MalaysiaSafetyAlertRepository {
                 val voteDelta = localVotes[item.id]
                 val adjYes = item.yesVotes + (if (voteDelta == true) 1 else 0)
                 val adjNo = item.noVotes + (if (voteDelta == false) 1 else 0)
-                if (item.category != SafetyAlertCategory.AWAS_AES && adjNo >= adjYes + 3) null
+                if (item.category != SafetyAlertCategory.AWAS_AES && item.category != SafetyAlertCategory.POTHOLE && adjNo >= adjYes + 4) null
                 else item.copy(yesVotes = adjYes, noVotes = adjNo)
             }
             cachedCombinedAlerts = merged

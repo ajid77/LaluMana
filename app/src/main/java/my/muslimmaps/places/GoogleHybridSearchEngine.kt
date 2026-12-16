@@ -74,23 +74,42 @@ object GoogleHybridSearchEngine {
         context: Context,
         query: String,
         origin: RoutePoint?,
-        limit: Int = 8,
+        limit: Int = 10,
     ): List<HybridPlaceCandidate> = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
         if (trimmed.length < 2) return@withContext emptyList()
         val collected = ArrayList<HybridPlaceCandidate>()
+        val tokens = SearchPrecisionRanker.tokenizeQuery(trimmed)
 
         val apiKey = readGoogleApiKey(context)
         if (apiKey.length >= 20) {
             collected.addAll(runCatching { queryGooglePlacesApi(trimmed, origin, apiKey, limit) }.getOrDefault(emptyList()))
         }
         if (isNativeGoogleGeocoderEnabled(context) && Geocoder.isPresent()) {
-            collected.addAll(runCatching { queryNativeAndroidGeocoder(context, trimmed, origin, limit) }.getOrDefault(emptyList()))
+            val primaryNative = runCatching { queryNativeAndroidGeocoder(context, trimmed, origin, limit) }.getOrDefault(emptyList())
+            collected.addAll(primaryNative)
+            // Jika carian >= 2 patah perkataan tiada hasil penuh dalam Geocoder, fokus cari kata kunci sebahagian secara setempat sekitar GPS!
+            if (primaryNative.isEmpty() && tokens.size >= 2) {
+                for (partTok in tokens.filter { it.length >= 3 }.take(3)) {
+                    val partHits = runCatching { queryNativeAndroidGeocoder(context, partTok, origin, 5) }.getOrDefault(emptyList())
+                    collected.addAll(partHits)
+                }
+            }
         }
 
-        collected
+        val deduped = collected
+            .filterNot { it.title.trim().equals("Malaysia", ignoreCase = true) }
             .distinctBy { "${it.title.lowercase(Locale.US)}|${(it.latitude * 1000).toInt()}|${(it.longitude * 1000).toInt()}" }
-            .take(limit)
+
+        SearchPrecisionRanker.rankByKeywordAndNearestCoordinate(
+            items = deduped,
+            origin = origin,
+            rawQuery = trimmed,
+            extractTitle = { it.title },
+            extractSubtitle = { it.subtitle },
+            extractAddress = { it.fullAddress },
+            extractPoint = { RoutePoint(it.latitude, it.longitude) },
+        ).take(limit)
     }
 
     @Suppress("DEPRECATION")
@@ -103,18 +122,31 @@ object GoogleHybridSearchEngine {
         val geocoder = Geocoder(context.applicationContext, Locale("ms", "MY"))
         val queryWithCountry = if (rawQuery.contains("malaysia", ignoreCase = true)) rawQuery else "$rawQuery, Malaysia"
 
-        val localAddresses: List<Address> = if (origin != null) {
+        val tightNearAddresses: List<Address> = if (origin != null) {
             runCatching {
                 geocoder.getFromLocationName(
-                    queryWithCountry,
+                    rawQuery,
                     limit,
-                    (origin.latitude - 0.55).coerceAtLeast(MY_MIN_LAT),
-                    (origin.longitude - 0.55).coerceAtLeast(MY_MIN_LON),
-                    (origin.latitude + 0.55).coerceAtMost(MY_MAX_LAT),
-                    (origin.longitude + 0.55).coerceAtMost(MY_MAX_LON),
+                    (origin.latitude - 0.16).coerceAtLeast(MY_MIN_LAT),
+                    (origin.longitude - 0.16).coerceAtLeast(MY_MIN_LON),
+                    (origin.latitude + 0.16).coerceAtMost(MY_MAX_LAT),
+                    (origin.longitude + 0.16).coerceAtMost(MY_MAX_LON),
                 ).orEmpty()
             }.getOrDefault(emptyList())
         } else emptyList()
+
+        val localAddresses: List<Address> = if (origin != null && tightNearAddresses.size < 4) {
+            tightNearAddresses + runCatching {
+                geocoder.getFromLocationName(
+                    queryWithCountry,
+                    limit,
+                    (origin.latitude - 0.48).coerceAtLeast(MY_MIN_LAT),
+                    (origin.longitude - 0.48).coerceAtLeast(MY_MIN_LON),
+                    (origin.latitude + 0.48).coerceAtMost(MY_MAX_LAT),
+                    (origin.longitude + 0.48).coerceAtMost(MY_MAX_LON),
+                ).orEmpty()
+            }.getOrDefault(emptyList())
+        } else tightNearAddresses
 
         val nationwideAddresses: List<Address> = if (localAddresses.size < 3) {
             runCatching {
@@ -141,6 +173,7 @@ object GoogleHybridSearchEngine {
                 fullLine.isNotBlank() -> fullLine.substringBefore(",").trim()
                 else -> rawQuery
             }
+            if (primaryTitle.equals("Malaysia", ignoreCase = true)) return@mapNotNull null
             val sub = locality.ifBlank { fullLine.substringAfter(",", "").trim() }.ifBlank { "Malaysia" }
             val dist = origin?.let { GeoMath.distanceMeters(it, RoutePoint(lat, lon)) }
             val isMosque = isMuslimWorshipName(primaryTitle) || isMuslimWorshipName(fullLine)

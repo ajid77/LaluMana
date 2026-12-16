@@ -123,35 +123,29 @@ object MalaysiaOfflineGazetteer {
         OfflineMalaysiaPlace("Tawau", "Sabah", 4.2446, 117.8912, keywords = "semporna lahad datu"),
     )
 
-    fun search(query: String, origin: RoutePoint?, limit: Int = 6): List<Pair<OfflineMalaysiaPlace, Double?>> {
+    fun search(query: String, origin: RoutePoint?, limit: Int = 8): List<Pair<OfflineMalaysiaPlace, Double?>> {
         val q = query.trim().lowercase(Locale.US)
         if (q.length < 2) return emptyList()
+        val tokens = SearchPrecisionRanker.tokenizeQuery(q)
 
-        return places
-            .mapNotNull { place ->
-                val nameLow = place.name.lowercase(Locale.US)
-                val stateLow = place.stateArea.lowercase(Locale.US)
-                val kwLow = place.keywords.lowercase(Locale.US)
-                val score = when {
-                    nameLow == q -> 100
-                    nameLow.startsWith(q) -> 85
-                    nameLow.contains(q) -> 72
-                    kwLow.split(" ").any { it.startsWith(q) } -> 62
-                    stateLow.contains(q) || kwLow.contains(q) -> 45
-                    else -> 0
-                }
-                if (score == 0) null else {
-                    val dist = origin?.let {
-                        GeoMath.distanceMeters(it, RoutePoint(place.latitude, place.longitude))
-                    }
-                    Triple(place, dist, score)
-                }
-            }
-            .sortedWith(
-                compareByDescending<Triple<OfflineMalaysiaPlace, Double?, Int>> { it.third }
-                    .thenBy { it.second ?: Double.MAX_VALUE }
-            )
-            .take(limit)
-            .map { it.first to it.second }
+        val matched = places.filter { place ->
+            val combined = "${place.name} ${place.stateArea} ${place.keywords}".lowercase(Locale.US)
+            combined.contains(q) || (tokens.isNotEmpty() && tokens.any { tok -> combined.contains(tok) })
+        }
+
+        val ranked = SearchPrecisionRanker.rankByKeywordAndNearestCoordinate(
+            items = matched,
+            origin = origin,
+            rawQuery = q,
+            extractTitle = { it.name },
+            extractSubtitle = { it.stateArea },
+            extractAddress = { it.keywords },
+            extractPoint = { RoutePoint(it.latitude, it.longitude) },
+        ).take(limit)
+
+        return ranked.map { p ->
+            val dist = origin?.let { GeoMath.distanceMeters(it, RoutePoint(p.latitude, p.longitude)) }
+            p to dist
+        }
     }
 }

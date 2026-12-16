@@ -150,23 +150,41 @@ object FavouritePlacesRepository {
         return filtered
     }
 
+    fun readAllSortedByNearest(context: Context, origin: RoutePoint?): List<Pair<FavouritePlaceEntry, Double?>> {
+        val all = readAll(context)
+        if (origin == null) return all.map { it to null }
+        return all.map { fav ->
+            fav to GeoMath.distanceMeters(origin, RoutePoint(fav.latitude, fav.longitude))
+        }.sortedBy { it.second ?: Double.MAX_VALUE }
+    }
+
     fun searchFavourites(
         context: Context,
         query: String,
         origin: RoutePoint?,
-        limit: Int = 6,
+        limit: Int = 8,
     ): List<Pair<FavouritePlaceEntry, Double?>> {
         val q = query.trim().lowercase(Locale.US)
         val all = readAll(context)
         if (all.isEmpty()) return emptyList()
-        val matched = if (q.isEmpty()) all.take(limit) else {
-            all.filter {
-                it.title.lowercase(Locale.US).contains(q) ||
-                    it.addressLine.lowercase(Locale.US).contains(q) ||
-                    it.category.labelMs.lowercase(Locale.US).contains(q)
-            }.take(limit)
+        if (q.isEmpty()) {
+            return readAllSortedByNearest(context, origin).take(limit)
         }
-        return matched.map { fav ->
+        val tokens = SearchPrecisionRanker.tokenizeQuery(q)
+        val filtered = all.filter { fav ->
+            val combined = "${fav.title} ${fav.addressLine} ${fav.category.labelMs}".lowercase(Locale.US)
+            combined.contains(q) || (tokens.isNotEmpty() && tokens.any { tok -> combined.contains(tok) })
+        }
+        val ranked = SearchPrecisionRanker.rankByKeywordAndNearestCoordinate(
+            items = filtered,
+            origin = origin,
+            rawQuery = q,
+            extractTitle = { it.title },
+            extractSubtitle = { it.category.labelMs },
+            extractAddress = { it.addressLine },
+            extractPoint = { RoutePoint(it.latitude, it.longitude) },
+        ).take(limit)
+        return ranked.map { fav ->
             val d = origin?.let { GeoMath.distanceMeters(it, RoutePoint(fav.latitude, fav.longitude)) }
             fav to d
         }

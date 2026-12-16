@@ -9,6 +9,7 @@ import my.muslimmaps.mosque.NearbyPrayerPlace
 import my.muslimmaps.navigation.GeoMath
 import my.muslimmaps.navigation.MapVisualTheme
 import my.muslimmaps.navigation.RoutePoint
+import my.muslimmaps.places.SearchPrecisionRanker
 import org.json.JSONArray
 import org.json.JSONObject
 import org.maplibre.android.MapLibre
@@ -429,23 +430,32 @@ object MalaysiaOfflineMapManager {
     ): List<NearbyPrayerPlace> {
         val q = query.trim().lowercase(Locale.US)
         if (q.length < 2) return emptyList()
-        return loadOfflineMosques(context).mapNotNull { place ->
-            val nLow = place.name.lowercase(Locale.US)
-            val score = when {
-                nLow == q -> 100
-                nLow.startsWith(q) -> 88
-                nLow.contains(q) -> 74
-                q.split(" ").filter { it.length >= 2 }.all { tok -> nLow.contains(tok) } -> 65
-                else -> 0
-            }
-            if (score == 0) null else {
-                val dist = origin?.let { GeoMath.distanceMeters(it, RoutePoint(place.latitude, place.longitude)).toInt() } ?: 0
-                place.copy(distanceMeters = dist) to score
+        val nonGenericTokens = SearchPrecisionRanker.tokenizeQuery(q)
+            .filterNot { it in setOf("masjid", "surau", "musolla", "mosque", "berdekatan") }
+
+        val allMosques = loadOfflineMosques(context).map { place ->
+            val dist = origin?.let { GeoMath.distanceMeters(it, RoutePoint(place.latitude, place.longitude)).toInt() } ?: 0
+            place.copy(distanceMeters = dist)
+        }
+
+        val candidates = if (nonGenericTokens.isEmpty()) {
+            if (q.contains("masjid") || q.contains("surau") || q.contains("musolla")) allMosques else emptyList()
+        } else {
+            // Fokus padanan semua ATAU sebahagian kata kunci (cth. 2 patah perkataan), disusun mengikut jarak terdekat dahulu!
+            allMosques.filter { place ->
+                val nLow = place.name.lowercase(Locale.US)
+                nLow.contains(q) || nonGenericTokens.any { tok -> nLow.contains(tok) }
             }
         }
-            .sortedWith(compareByDescending<Pair<NearbyPrayerPlace, Int>> { it.second }.thenBy { if (origin != null) it.first.distanceMeters else 0 })
-            .take(limit)
-            .map { it.first }
+
+        return SearchPrecisionRanker.rankByKeywordAndNearestCoordinate(
+            items = candidates,
+            origin = origin,
+            rawQuery = if (nonGenericTokens.isEmpty()) "" else nonGenericTokens.joinToString(" "),
+            extractTitle = { it.name },
+            extractSubtitle = { "Masjid / Surau" },
+            extractPoint = { RoutePoint(it.latitude, it.longitude) },
+        ).take(limit)
     }
 
     fun findNearbyOfflineMosques(

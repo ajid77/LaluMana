@@ -36,7 +36,10 @@ import my.muslimmaps.navigation.TripSynopsisReport
 import my.muslimmaps.update.GitHubReleaseInfo
 import my.muslimmaps.places.FavouriteCategory
 import my.muslimmaps.places.FavouritePlaceEntry
+import my.muslimmaps.navigation.GeoMath
+import my.muslimmaps.navigation.RoutePoint
 import my.muslimmaps.places.FavouritePlacesRepository
+import my.muslimmaps.places.SearchPrecisionRanker
 import my.muslimmaps.places.QuickTagSlot
 import my.muslimmaps.places.SavedQuickTag
 import my.muslimmaps.safety.ApproachingSafetyAlertBanner
@@ -1106,6 +1109,7 @@ fun ApproachingSafetyAlertOverlayBanner(
 ) {
     val bgCol = when (banner.alert.category) {
         SafetyAlertCategory.AWAS_AES -> Color(0xFF991B1B)
+        SafetyAlertCategory.POTHOLE -> Color(0xFF7C2D12)
         SafetyAlertCategory.POLICE_OPS_ZONE -> Color(0xFF1E3A8A)
         SafetyAlertCategory.ACCIDENT_BLACKSPOT -> Color(0xFF92400E)
     }
@@ -1278,6 +1282,7 @@ fun SpeedLimitCorrectionDialog(
 @Composable
 fun FavouritePlacesManagerDialog(
     favourites: List<FavouritePlaceEntry>,
+    originPoint: RoutePoint? = null,
     canSaveCurrentPinOrGps: Boolean,
     currentCandidateTitle: String,
     onSelectFavourite: (FavouritePlaceEntry) -> Unit,
@@ -1286,8 +1291,32 @@ fun FavouritePlacesManagerDialog(
     onDismiss: () -> Unit,
 ) {
     var addingNew by remember { mutableStateOf(false) }
+    var filterQuery by remember { mutableStateOf("") }
     var titleDraft by remember(currentCandidateTitle) { mutableStateOf(currentCandidateTitle) }
     var chosenCat by remember { mutableStateOf(FavouritePlacesRepository.inferCategory(currentCandidateTitle)) }
+
+    val sortedFavourites = remember(favourites, originPoint, filterQuery) {
+        val q = filterQuery.trim()
+        if (q.isEmpty()) {
+            if (originPoint == null) favourites
+            else favourites.sortedBy { GeoMath.distanceMeters(originPoint, RoutePoint(it.latitude, it.longitude)) }
+        } else {
+            val tokens = SearchPrecisionRanker.tokenizeQuery(q)
+            val matching = favourites.filter { fav ->
+                val low = "${fav.title} ${fav.addressLine} ${fav.category.labelMs}".lowercase(Locale.US)
+                low.contains(q.lowercase(Locale.US)) || (tokens.isNotEmpty() && tokens.any { low.contains(it) })
+            }
+            SearchPrecisionRanker.rankByKeywordAndNearestCoordinate(
+                items = matching,
+                origin = originPoint,
+                rawQuery = q,
+                extractTitle = { it.title },
+                extractSubtitle = { it.category.labelMs },
+                extractAddress = { it.addressLine },
+                extractPoint = { RoutePoint(it.latitude, it.longitude) },
+            )
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1383,6 +1412,16 @@ fun FavouritePlacesManagerDialog(
                     }
                 }
 
+                if (favourites.isNotEmpty()) {
+                    OutlinedTextField(
+                        value = filterQuery,
+                        onValueChange = { filterQuery = it },
+                        singleLine = true,
+                        label = { Text("Cari dalam Kesukaan (terdekat dahulu)", style = MaterialTheme.typography.labelSmall) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
                 if (favourites.isEmpty()) {
                     Text(
                         text = "Tiada lokasi Kesukaan disimpan lagi. Cari mana-mana destinasi atau tekan lama pada peta, kemudian klik 'Simpan ke Kesukaan' untuk menjadikannya lokasi rutin anda.",
@@ -1390,8 +1429,15 @@ fun FavouritePlacesManagerDialog(
                         color = Color(0xFF4B5563),
                         softWrap = true,
                     )
+                } else if (sortedFavourites.isEmpty()) {
+                    Text(
+                        text = "Tiada lokasi Kesukaan sepadan dengan '$filterQuery'.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFF4B5563),
+                        softWrap = true,
+                    )
                 } else {
-                    favourites.forEach { fav ->
+                    sortedFavourites.forEach { fav ->
                         Surface(
                             onClick = { onSelectFavourite(fav) },
                             shape = RoundedCornerShape(12.dp),
@@ -1412,7 +1458,12 @@ fun FavouritePlacesManagerDialog(
                                         color = Color(0xFF0F172A),
                                         softWrap = true,
                                     )
+                                    val distTxt = originPoint?.let { orig ->
+                                        val m = GeoMath.distanceMeters(orig, RoutePoint(fav.latitude, fav.longitude))
+                                        if (m >= 1000.0) String.format(Locale.US, "%.1f km", m / 1000.0) else "${m.toInt()} m"
+                                    }
                                     val sub = listOfNotNull(
+                                        distTxt,
                                         "Dilawati ${fav.visitCount}x",
                                         fav.addressLine.takeIf { it.isNotBlank() },
                                     ).joinToString(" | ")

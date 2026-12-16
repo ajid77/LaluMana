@@ -106,36 +106,36 @@ object SearchHistoryRepository {
         context: Context,
         typedQuery: String,
         origin: RoutePoint?,
-        limit: Int = 6,
+        limit: Int = 8,
     ): List<Pair<SearchHistoryEntry, Double?>> {
         val q = typedQuery.trim().lowercase(Locale.US)
         val all = readAll(context)
         if (all.isEmpty()) return emptyList()
-        val matched = if (q.isEmpty()) {
-            all.take(limit)
+        val tokens = SearchPrecisionRanker.tokenizeQuery(q)
+
+        val candidates = if (q.isEmpty()) {
+            all
         } else {
-            all.mapNotNull { item ->
+            all.filter { item ->
                 val tLow = item.title.lowercase(Locale.US)
                 val sLow = item.subtitle.lowercase(Locale.US)
                 val wordStarts = tLow.split(" ", ",", "-", "/").any { it.startsWith(q) }
-                val score = when {
-                    tLow.startsWith(q) -> 100
-                    wordStarts -> 85
-                    tLow.contains(q) -> 65
-                    q.length >= 2 && sLow.contains(q) -> 45
-                    else -> 0
-                }
-                if (score == 0) null else item to score
+                val directHit = tLow.startsWith(q) || wordStarts || tLow.contains(q) || (q.length >= 2 && sLow.contains(q))
+                val partialTokenHit = tokens.isNotEmpty() && tokens.any { tok -> tLow.contains(tok) || sLow.contains(tok) }
+                directHit || partialTokenHit
             }
-                .sortedWith(
-                    compareByDescending<Pair<SearchHistoryEntry, Int>> { it.second }
-                        .thenByDescending { it.first.useCount }
-                        .thenByDescending { it.first.lastUsedEpochMs }
-                )
-                .take(limit)
-                .map { it.first }
         }
-        return matched.map { entry ->
+
+        val ranked = SearchPrecisionRanker.rankByKeywordAndNearestCoordinate(
+            items = candidates,
+            origin = origin,
+            rawQuery = q,
+            extractTitle = { it.title },
+            extractSubtitle = { it.subtitle },
+            extractPoint = { RoutePoint(it.latitude, it.longitude) },
+        ).take(limit)
+
+        return ranked.map { entry ->
             val dist = origin?.let { GeoMath.distanceMeters(it, RoutePoint(entry.latitude, entry.longitude)) }
             entry to dist
         }
