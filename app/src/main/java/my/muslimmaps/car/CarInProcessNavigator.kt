@@ -133,15 +133,6 @@ internal object CarInProcessNavigator {
         }
         lastPt = rawHere
         HabitualRouteManager.onDriveBreadcrumbFix(rawHere)
-        runCatching {
-            UnplottedRoadLearner.recordDrivingSample(
-                context = LaluManaAppHolder.appContext,
-                here = rawHere,
-                speedKmh = speedKmh,
-                accuracyMeters = if (fix.hasAccuracy()) fix.accuracy else 15f,
-                crossTrackFromKnownRouteMeters = snap?.crossTrackMeters ?: 50.0,
-            )
-        }
 
         val speedMps = if (fix.hasSpeed()) fix.speed.coerceAtLeast(0f) else 0f
         val speedKmh = speedMps * 3.6f
@@ -166,6 +157,24 @@ internal object CarInProcessNavigator {
         val nearestGeom = snap?.segmentIndex ?: 0
         lastSegIdx = nearestGeom
         val crossTrack = snap?.crossTrackMeters ?: 0.0
+        runCatching {
+            UnplottedRoadLearner.recordDrivingSample(
+                context = LaluManaAppHolder.appContext,
+                here = rawHere,
+                speedKmh = speedKmh,
+                accuracyMeters = if (fix.hasAccuracy()) fix.accuracy else 15f,
+                crossTrackFromKnownRouteMeters = snap?.crossTrackMeters ?: 50.0,
+            )
+        }
+        runCatching {
+            UnplottedRoadLearner.recordDrivingSample(
+                context = LaluManaAppHolder.appContext,
+                here = rawHere,
+                speedKmh = speedKmh,
+                accuracyMeters = if (fix.hasAccuracy()) fix.accuracy else 15f,
+                crossTrackFromKnownRouteMeters = snap?.crossTrackMeters ?: 50.0,
+            )
+        }
 
         val accuracyOk = !fix.hasAccuracy() || fix.accuracy <= 45f
         val headingDiv = if (snap != null && fix.hasBearing() && speedKmh >= 8.0f) {
