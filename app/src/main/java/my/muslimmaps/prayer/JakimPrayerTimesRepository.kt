@@ -42,12 +42,35 @@ data class LoadedPrayerDay(
     val isCached: Boolean,
 )
 
+/**
+ * Maklumat Lengkap Tempoh Solat Wajib (Mula & Tamat Waktu + Info Imsak bagi Subuh - LaluMana? v3.0):
+ * - Subuh: Bermula Subuh -> Tamat sejurus masuk Syuruk (disertakan maklumat waktu Imsak).
+ * - Zohor: Bermula Zohor -> Tamat sejurus masuk Asar.
+ * - Asar: Bermula Asar -> Tamat sejurus masuk Maghrib.
+ * - Maghrib: Bermula Maghrib -> Tamat sejurus masuk Isyak.
+ * - Isyak: Bermula Isyak -> Tamat sejurus masuk Subuh keesokan hari.
+ */
+data class FarduPrayerWindow(
+    val name: String,
+    val startTime: ZonedDateTime,
+    val endTime: ZonedDateTime,
+    val endBoundaryName: String,
+    val imsakTime: ZonedDateTime? = null,
+)
+
 data class PrayerStatusSummary(
     val zone: JakimZone,
     val today: PrayerDay,
+    val tomorrow: PrayerDay?,
+    val activeWindow: FarduPrayerWindow?,
+    val minutesUntilActiveEnd: Long?,
     val upcomingName: String?,
     val upcomingTime: ZonedDateTime?,
+    val upcomingEndTime: ZonedDateTime?,
+    val upcomingEndBoundaryName: String?,
+    val upcomingImsakTime: ZonedDateTime?,
     val minutesUntilUpcoming: Long?,
+    val allTodayWindows: List<FarduPrayerWindow>,
 )
 
 object JakimZoneCatalog {
@@ -77,28 +100,123 @@ object JakimZoneCatalog {
 object PrayerScheduleHelper {
     val MALAYSIA_ZONE: ZoneId = ZoneId.of("Asia/Kuala_Lumpur")
 
+    fun buildDailyFarduWindows(
+        today: PrayerDay,
+        tomorrow: PrayerDay?,
+        date: LocalDate = LocalDate.now(MALAYSIA_ZONE),
+    ): List<FarduPrayerWindow> {
+        fun at(d: LocalDate, clock: String): ZonedDateTime =
+            d.atTime(LocalTime.parse(clock)).atZone(MALAYSIA_ZONE)
+
+        val nextSubuhClock = tomorrow?.subuh ?: today.subuh
+        val imsakZdt = runCatching { at(date, today.imsak) }.getOrNull()
+        val subuhZdt = at(date, today.subuh)
+        val syurukZdt = at(date, today.syuruk)
+        val zohorZdt = at(date, today.zohor)
+        val asarZdt = at(date, today.asar)
+        val maghribZdt = at(date, today.maghrib)
+        val isyakZdt = at(date, today.isyak)
+        val nextSubuhZdt = at(date.plusDays(1), nextSubuhClock)
+
+        return listOf(
+            FarduPrayerWindow(
+                name = "Subuh",
+                startTime = subuhZdt,
+                endTime = syurukZdt,
+                endBoundaryName = "Syuruk",
+                imsakTime = imsakZdt,
+            ),
+            FarduPrayerWindow(
+                name = "Zohor",
+                startTime = zohorZdt,
+                endTime = asarZdt,
+                endBoundaryName = "Asar",
+            ),
+            FarduPrayerWindow(
+                name = "Asar",
+                startTime = asarZdt,
+                endTime = maghribZdt,
+                endBoundaryName = "Maghrib",
+            ),
+            FarduPrayerWindow(
+                name = "Maghrib",
+                startTime = maghribZdt,
+                endTime = isyakZdt,
+                endBoundaryName = "Isyak",
+            ),
+            FarduPrayerWindow(
+                name = "Isyak",
+                startTime = isyakZdt,
+                endTime = nextSubuhZdt,
+                endBoundaryName = "Subuh",
+            ),
+        )
+    }
+
+    /**
+     * Mengesan waktu solat wajib yang SEDANG AKTIF sekarang (termasuk lewat malam selepas tengah malam sebelum Subuh,
+     * serta memastikan selepas Syuruk hingga Zohor TIADA solat wajib aktif kerana Subuh telah tamat sejurus masuk Syuruk!).
+     */
+    fun findActiveFarduWindow(
+        yesterday: PrayerDay?,
+        today: PrayerDay,
+        tomorrow: PrayerDay?,
+        date: LocalDate = LocalDate.now(MALAYSIA_ZONE),
+        now: ZonedDateTime = ZonedDateTime.now(MALAYSIA_ZONE),
+    ): FarduPrayerWindow? {
+        fun at(d: LocalDate, clock: String): ZonedDateTime =
+            d.atTime(LocalTime.parse(clock)).atZone(MALAYSIA_ZONE)
+
+        val todaySubuh = runCatching { at(date, today.subuh) }.getOrNull()
+        // Selepas tengah malam tetapi masih sebelum Subuh hari ini -> masih dalam tempoh waktu Isyak semalam (tamat apabila masuk Subuh)
+        if (todaySubuh != null && now.isBefore(todaySubuh)) {
+            val prevIsyakClock = yesterday?.isyak ?: today.isyak
+            val prevIsyakStart = runCatching { at(date.minusDays(1), prevIsyakClock) }.getOrNull()
+            if (prevIsyakStart != null) {
+                return FarduPrayerWindow(
+                    name = "Isyak",
+                    startTime = prevIsyakStart,
+                    endTime = todaySubuh,
+                    endBoundaryName = "Subuh",
+                )
+            }
+        }
+
+        val windows = runCatching { buildDailyFarduWindows(today, tomorrow, date) }.getOrDefault(emptyList())
+        // Nota: Di antara Syuruk dan Zohor, tiada window yang aktif (Subuh tamat tepat pada Syuruk!)
+        return windows.firstOrNull { w -> !now.isBefore(w.startTime) && now.isBefore(w.endTime) }
+    }
+
+    fun nextPrayerWindow(
+        today: PrayerDay,
+        tomorrow: PrayerDay?,
+        date: LocalDate = LocalDate.now(MALAYSIA_ZONE),
+        now: ZonedDateTime = ZonedDateTime.now(MALAYSIA_ZONE),
+    ): FarduPrayerWindow? {
+        val windows = runCatching { buildDailyFarduWindows(today, tomorrow, date) }.getOrDefault(emptyList())
+        windows.firstOrNull { it.startTime.isAfter(now) }?.let { return it }
+
+        val tmr = tomorrow ?: return null
+        return runCatching {
+            val dNext = date.plusDays(1)
+            FarduPrayerWindow(
+                name = "Subuh",
+                startTime = dNext.atTime(LocalTime.parse(tmr.subuh)).atZone(MALAYSIA_ZONE),
+                endTime = dNext.atTime(LocalTime.parse(tmr.syuruk)).atZone(MALAYSIA_ZONE),
+                endBoundaryName = "Syuruk",
+                imsakTime = dNext.atTime(LocalTime.parse(tmr.imsak)).atZone(MALAYSIA_ZONE),
+            )
+        }.getOrNull()
+    }
+
     fun nextPrayerTime(
         today: PrayerDay,
         tomorrow: PrayerDay?,
         date: LocalDate = LocalDate.now(MALAYSIA_ZONE),
         now: ZonedDateTime = ZonedDateTime.now(MALAYSIA_ZONE),
     ): Pair<String, ZonedDateTime>? {
-        val entries = listOf(
-            "Subuh" to today.subuh,
-            "Zohor" to today.zohor,
-            "Asar" to today.asar,
-            "Maghrib" to today.maghrib,
-            "Isyak" to today.isyak,
-        )
-        entries.firstOrNull { (_, clock) ->
-            runCatching { now.toLocalTime().isBefore(LocalTime.parse(clock)) }.getOrDefault(false)
-        }?.let { (name, clock) ->
-            return name to date.atTime(LocalTime.parse(clock)).atZone(MALAYSIA_ZONE)
-        }
-        val fajr = tomorrow?.subuh ?: return null
-        return runCatching {
-            "Subuh" to date.plusDays(1).atTime(LocalTime.parse(fajr)).atZone(MALAYSIA_ZONE)
-        }.getOrNull()
+        val w = nextPrayerWindow(today, tomorrow, date, now) ?: return null
+        return w.name to w.startTime
     }
 
     suspend fun resolveForCoordinate(
@@ -113,14 +231,27 @@ object PrayerScheduleHelper {
         val date = now.toLocalDate()
         val todayLoaded = runCatching { repo.today(zone, date) }.getOrNull() ?: return@withContext null
         val tomorrowLoaded = runCatching { repo.today(zone, date.plusDays(1)) }.getOrNull()
-        val upcoming = nextPrayerTime(todayLoaded.day, tomorrowLoaded?.day, date, now)
-        val mins = upcoming?.second?.let { Duration.between(now, it).toMinutes().coerceAtLeast(0L) }
+        val yesterdayLoaded = runCatching { repo.today(zone, date.minusDays(1)) }.getOrNull()
+
+        val allWindows = runCatching { buildDailyFarduWindows(todayLoaded.day, tomorrowLoaded?.day, date) }.getOrDefault(emptyList())
+        val activeWin = findActiveFarduWindow(yesterdayLoaded?.day, todayLoaded.day, tomorrowLoaded?.day, date, now)
+        val minsToActiveEnd = activeWin?.let { Duration.between(now, it.endTime).toMinutes().coerceAtLeast(0L) }
+        val nextWin = nextPrayerWindow(todayLoaded.day, tomorrowLoaded?.day, date, now)
+        val minsToNext = nextWin?.startTime?.let { Duration.between(now, it).toMinutes().coerceAtLeast(0L) }
+
         PrayerStatusSummary(
             zone = zone,
             today = todayLoaded.day,
-            upcomingName = upcoming?.first,
-            upcomingTime = upcoming?.second,
-            minutesUntilUpcoming = mins,
+            tomorrow = tomorrowLoaded?.day,
+            activeWindow = activeWin,
+            minutesUntilActiveEnd = minsToActiveEnd,
+            upcomingName = nextWin?.name,
+            upcomingTime = nextWin?.startTime,
+            upcomingEndTime = nextWin?.endTime,
+            upcomingEndBoundaryName = nextWin?.endBoundaryName,
+            upcomingImsakTime = nextWin?.imsakTime,
+            minutesUntilUpcoming = minsToNext,
+            allTodayWindows = allWindows,
         )
     }
 }
@@ -171,7 +302,7 @@ class JakimPrayerTimesRepository(context: Context) {
         connection.connectTimeout = 12_000
         connection.readTimeout = 15_000
         connection.setRequestProperty("Accept", "application/json")
-        connection.setRequestProperty("User-Agent", "LaluMana/2.1.0 Android")
+        connection.setRequestProperty("User-Agent", "LaluMana/3.0.0 Android")
         return try {
             val status = connection.responseCode
             if (status !in 200..299) error("JAKIM e-Solat returned HTTP $status")

@@ -166,15 +166,6 @@ internal object CarInProcessNavigator {
                 crossTrackFromKnownRouteMeters = snap?.crossTrackMeters ?: 50.0,
             )
         }
-        runCatching {
-            UnplottedRoadLearner.recordDrivingSample(
-                context = LaluManaAppHolder.appContext,
-                here = rawHere,
-                speedKmh = speedKmh,
-                accuracyMeters = if (fix.hasAccuracy()) fix.accuracy else 15f,
-                crossTrackFromKnownRouteMeters = snap?.crossTrackMeters ?: 50.0,
-            )
-        }
 
         val accuracyOk = !fix.hasAccuracy() || fix.accuracy <= 45f
         val headingDiv = if (snap != null && fix.hasBearing() && speedKmh >= 8.0f) {

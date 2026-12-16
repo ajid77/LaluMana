@@ -208,7 +208,7 @@ object GoogleHybridSearchEngine {
             connectTimeout = 6_500
             readTimeout = 7_500
             setRequestProperty("Accept", "application/json")
-            setRequestProperty("User-Agent", "LaluMana/2.0.0 Android")
+            setRequestProperty("User-Agent", "LaluMana/3.0.0 Android")
         }
         return try {
             if (conn.responseCode !in 200..299) return emptyList()
@@ -296,25 +296,66 @@ object GoogleHybridSearchEngine {
         ResolvedSharedMapLink(null, fallback)
     }
 
+    fun looksLikeSharedMapLink(text: String): Boolean {
+        val low = text.trim().lowercase(Locale.US)
+        return low.contains("maps.app.goo.gl") ||
+            low.contains("goo.gl/maps") ||
+            low.contains("google.com/maps") ||
+            low.contains("google.com.my/maps") ||
+            low.startsWith("geo:") ||
+            low.startsWith("google.navigation:")
+    }
+
     private fun expandShortRedirectUrl(shortUrl: String): String {
         var current = shortUrl
-        repeat(5) {
-            val next = runCatching {
+        repeat(6) {
+            val stepResult = runCatching {
                 val conn = (URL(current).openConnection() as HttpURLConnection).apply {
                     instanceFollowRedirects = false
                     requestMethod = "GET"
                     connectTimeout = 5_500
-                    readTimeout = 5_500
-                    setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) LaluMana/2.0.0")
+                    readTimeout = 6_000
+                    setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/124.0 Mobile Safari/537.36")
+                    setRequestProperty("Accept-Language", "ms-MY,ms;q=0.9,en;q=0.8")
                 }
                 try {
-                    if (conn.responseCode in 300..399) conn.getHeaderField("Location") else null
+                    val code = conn.responseCode
+                    if (code in 300..399) {
+                        conn.getHeaderField("Location") to null
+                    } else if (code in 200..299) {
+                        val htmlSnippet = conn.inputStream.bufferedReader(Charsets.UTF_8).use { r ->
+                            val buf = CharArray(24_000)
+                            val n = r.read(buf)
+                            if (n > 0) String(buf, 0, n) else ""
+                        }
+                        null to htmlSnippet
+                    } else null to null
                 } finally {
                     conn.disconnect()
                 }
             }.getOrNull()
-            if (next.isNullOrBlank() || next == current) return current
-            current = if (next.startsWith("http")) next else URL(URL(current), next).toString()
+
+            val redirectLoc = stepResult?.first
+            val bodyHtml = stepResult?.second
+            if (!redirectLoc.isNullOrBlank() && redirectLoc != current) {
+                current = if (redirectLoc.startsWith("http")) redirectLoc else URL(URL(current), redirectLoc).toString()
+            } else {
+                if (!bodyHtml.isNullOrBlank()) {
+                    // Ekstrak URL penuh Google Maps atau koordinat terbenam dari meta refresh / og:image / canonical / staticmap center
+                    Regex("""https?://(?:www\.)?google\.[a-z.]+/maps/[^"'\s<>]+""", RegexOption.IGNORE_CASE)
+                        .find(bodyHtml)?.value?.let { foundFull ->
+                            return foundFull.replace("&amp;", "&")
+                        }
+                    Regex("""center=(-?\d+\.\d+)%2C(-?\d+\.\d+)""", RegexOption.IGNORE_CASE)
+                        .find(bodyHtml)?.let { cm ->
+                            return "$current?q=${cm.groupValues[1]},${cm.groupValues[2]}"
+                        }
+                    Regex("""!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)""").find(bodyHtml)?.let { dm ->
+                        return "$current!3d${dm.groupValues[1]}!4d${dm.groupValues[2]}"
+                    }
+                }
+                return current
+            }
         }
         return current
     }

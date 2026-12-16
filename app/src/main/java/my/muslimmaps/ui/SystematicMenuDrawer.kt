@@ -146,6 +146,7 @@ fun SystematicMiniMenuDrawer(
     routeProfile: MalaysiaRouteProfile = MalaysiaRouteProfile.PRACTICAL_FAST,
     onSelectRouteProfile: (MalaysiaRouteProfile) -> Unit = {},
     onOpenFavouritesDialog: () -> Unit = {},
+    onOpenPrayerScheduleDialog: () -> Unit = {},
     onOpenAndroidAutoSetup: () -> Unit,
     musafirMode: MusafirPrayerMode,
     musafirDistanceKm: Int,
@@ -300,7 +301,7 @@ fun SystematicMiniMenuDrawer(
                                 softWrap = true,
                             )
                             Text(
-                                text = "v2.5.0 | Mod Gelap, Had Laju Sah, Pin Manual & Jalan Baru",
+                                text = "v3.0.0 | Jadual Tamat Solat & Imsak, Carian Tag Penuh & Mod Malam",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color(0xFFA7F3D0),
                                 softWrap = true,
@@ -976,6 +977,21 @@ fun SystematicMiniMenuDrawer(
                             "Mukim: Solat Tamam Penuh (Qasar OFF)"
                         }
 
+                        FilledTonalButton(
+                            onClick = {
+                                onDismiss()
+                                onOpenPrayerScheduleDialog()
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = "Lihat Jadual Waktu Solat, Imsak & Waktu Tamat (Zon Semasa)",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                softWrap = true,
+                            )
+                        }
+
                         SubMenuAccordionItem(
                             title = "Tetapan Solat & Pilihan Mod Musafir",
                             valueSummary = summaryLabel,
@@ -1560,7 +1576,7 @@ fun SystematicMiniMenuDrawer(
                                     softWrap = true,
                                 )
                                 Text(
-                                    text = "Versi: LaluMana? v2.5.0 | Lesen GNU GPLv3",
+                                    text = "Versi: LaluMana? v3.0.0 | Lesen GNU GPLv3",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = Color(0xFF047857),
                                     fontWeight = FontWeight.SemiBold,
@@ -1600,7 +1616,7 @@ fun SystematicMiniMenuDrawer(
                                                         releaseCheckStatus = "Versi baharu ditemui: ${info.tagName}!"
                                                         onFoundGitHubRelease(info)
                                                     } else {
-                                                        releaseCheckStatus = "Anda sudah menggunakan versi terkini (v2.5.0 / GitHub: ${info.tagName})."
+                                                        releaseCheckStatus = "Anda sudah menggunakan versi terkini (v3.0.0 / GitHub: ${info.tagName})."
                                                     }
                                                 }
                                                 .onFailure { err ->

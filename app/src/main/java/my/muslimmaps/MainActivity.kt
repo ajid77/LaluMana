@@ -108,7 +108,9 @@ import my.muslimmaps.ui.FavouritePlacesManagerDialog
 import my.muslimmaps.ui.GitHubUpdatePromptDialog
 import my.muslimmaps.ui.SafetyAlertVerificationOverlayCard
 import my.muslimmaps.ui.ActiveSlowZoneOverlayPill
+import my.muslimmaps.ui.JakimFullPrayerScheduleDialog
 import my.muslimmaps.ui.LaluManaTheme
+import my.muslimmaps.ui.MainScreenPrayerStatusPill
 import my.muslimmaps.ui.NightVisibilityHelper
 import my.muslimmaps.ui.SavePinDestinationTargetDialog
 import my.muslimmaps.ui.SpeedLimitCorrectionDialog
@@ -727,6 +729,8 @@ private fun LaluManaHome(
     var journeyAdvice by remember { mutableStateOf<JourneyPrayerAdvice?>(null) }
     var prayerAdviceLoading by remember { mutableStateOf(false) }
     var livePrayerOverlay by remember { mutableStateOf<LivePrayerOverlayModel?>(null) }
+    var currentPrayerSummary by remember { mutableStateOf<PrayerStatusSummary?>(null) }
+    var showPrayerScheduleDialog by remember { mutableStateOf(false) }
 
     var musafirOptInEnabled by remember {
         mutableStateOf(MusafirTravelPrefs.isMusafirEnabled(context))
@@ -1049,6 +1053,11 @@ private fun LaluManaHome(
             selectedZone = resolvedZone
             prefs.edit().putBoolean("auto_jakim_zone", true).putString("jakim_zone", resolvedZone.code).apply()
         }
+        runCatching {
+            PrayerScheduleHelper.resolveForCoordinate(context, lat, lon)
+        }.onSuccess { summary ->
+            if (summary != null) currentPrayerSummary = summary
+        }
         val fixForMosques = Location("active").apply {
             latitude = lat
             longitude = lon
@@ -1059,6 +1068,12 @@ private fun LaluManaHome(
     // Kira waktu solat seterusnya & masjid berdekatan sepanjang laluan apabila navigasi dimulai (peka Jamak Takdim / Takhir / Qasar)
     val activePlanForForecast: RoutePlan? = if (navigating) route else null
     val minuteTick = now.toEpochSecond() / 60L
+    LaunchedEffect(activeLat, activeLon, minuteTick) {
+        val lat = activeLat ?: return@LaunchedEffect
+        val lon = activeLon ?: return@LaunchedEffect
+        runCatching { PrayerScheduleHelper.resolveForCoordinate(context, lat, lon) }
+            .getOrNull()?.let { currentPrayerSummary = it }
+    }
     val driverGridKey = remember(activeLat, activeLon) {
         if (activeLat != null && activeLon != null) {
             String.format(Locale.US, "%.2f,%.2f", activeLat, activeLon)
@@ -1628,6 +1643,22 @@ private fun LaluManaHome(
             routeError = null
             message = null
             try {
+                // Jika pengguna menampal (paste) terus pautan kongsi Google Maps (cth. https://maps.app.goo.gl/...) ke dalam kotak carian:
+                if (GoogleHybridSearchEngine.looksLikeSharedMapLink(trimmed)) {
+                    message = "Menghuraikan pautan lokasi Google Maps..."
+                    val resolved = GoogleHybridSearchEngine.resolveSharedGoogleMapsInput(trimmed)
+                    if (resolved.destination != null) {
+                        previewDestinationOnMap(
+                            title = resolved.destination.name,
+                            lat = resolved.destination.latitude,
+                            lon = resolved.destination.longitude,
+                            initialCategory = "Pautan Kongsi Google Maps",
+                        )
+                        return@launch
+                    } else if (!resolved.fallbackSearchQuery.isNullOrBlank() && !GoogleHybridSearchEngine.looksLikeSharedMapLink(resolved.fallbackSearchQuery)) {
+                        query = resolved.fallbackSearchQuery
+                    }
+                }
                 val originPt = location?.let { RoutePoint(it.latitude, it.longitude) }
                 val effectiveMaxRadius = maxRadiusMeters ?: if (mosqueOnlyFilter) 30_000.0 else null
                 val hist = SearchHistoryRepository.matchForTyping(context, trimmed, originPt, limit = 4).map { (entry, distM) ->
@@ -1855,6 +1886,10 @@ private fun LaluManaHome(
                             },
                         )
                         QiblaCompassOverlay(location = activeCompassLocation)
+                        MainScreenPrayerStatusPill(
+                            summary = currentPrayerSummary,
+                            onClick = { showPrayerScheduleDialog = true },
+                        )
                     }
                     QuickDestinationIconBoxOverlay(
                         tags = quickTags,
@@ -2114,7 +2149,7 @@ private fun LaluManaHome(
 
                     listOf(
                         Triple("Makan", "restoran", Color(0xFFD97706)),
-                        Triple("Stesen Minyak", "petronas shell", Color(0xFF2563EB)),
+                        Triple("Stesen Minyak", "stesen minyak", Color(0xFF2563EB)),
                         Triple("R&R / Parkir", "hentian parkir", Color(0xFF475569)),
                         Triple("Klinik / Hospital", "klinik hospital", Color(0xFFDC2626)),
                         Triple("Bank / ATM", "bank atm", Color(0xFF0D9488)),
@@ -2466,6 +2501,8 @@ private fun LaluManaHome(
                     PrayerInterceptTextOverlay(
                         overlay = livePrayerOverlay,
                         now = now,
+                        isDarkMap = guidanceSnapshot.mapTheme.isDark || isDarkUiActive,
+                        onClick = { showPrayerScheduleDialog = true },
                     )
                 }
 
@@ -3262,7 +3299,7 @@ private fun LaluManaHome(
                                     softWrap = true,
                                 )
                                 Text(
-                                    text = "v2.5.0",
+                                    text = "v3.0.0",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = Color(0xFF059669),
                                     fontWeight = FontWeight.Bold,
@@ -3745,6 +3782,13 @@ private fun LaluManaHome(
             )
         }
 
+        if (showPrayerScheduleDialog) {
+            JakimFullPrayerScheduleDialog(
+                summary = currentPrayerSummary,
+                onDismiss = { showPrayerScheduleDialog = false },
+            )
+        }
+
         if (showTempatKebiasaanDialog) {
             TempatKebiasaanMultiListDialog(
                 items = tempatKebiasaanList,
@@ -3912,6 +3956,9 @@ private fun LaluManaHome(
                 onOpenFavouritesDialog = {
                     favouritePlaces = FavouritePlacesRepository.readAll(context)
                     showFavouritesDialog = true
+                },
+                onOpenPrayerScheduleDialog = {
+                    showPrayerScheduleDialog = true
                 },
                 onOpenAndroidAutoSetup = {
                     showAndroidAutoDialog = true
@@ -4447,8 +4494,14 @@ private fun QuickTagAddressEditorDialog(
 private fun PrayerInterceptTextOverlay(
     overlay: LivePrayerOverlayModel?,
     now: ZonedDateTime,
+    isDarkMap: Boolean = false,
+    onClick: (() -> Unit)? = null,
 ) {
-    val halo = Shadow(color = Color.White, offset = Offset.Zero, blurRadius = 11f)
+    val halo = Shadow(
+        color = if (isDarkMap) Color(0xFF020617) else Color.White,
+        offset = Offset.Zero,
+        blurRadius = 11f,
+    )
 
     if (overlay == null) {
         Row(
@@ -4485,13 +4538,16 @@ private fun PrayerInterceptTextOverlay(
     val etaHms = String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
 
     val statusColor = when {
-        remainingSeconds <= 900L -> Color(0xFFB71C1C)  // <= 15 minit
-        remainingSeconds <= 2100L -> Color(0xFFB45309) // <= 35 minit
-        else -> Color(0xFF065F46)
+        remainingSeconds <= 900L -> if (isDarkMap) Color(0xFFFCA5A5) else Color(0xFFB71C1C)
+        remainingSeconds <= 2100L -> if (isDarkMap) Color(0xFFFDE68A) else Color(0xFFB45309)
+        else -> if (isDarkMap) Color(0xFF6EE7B7) else Color(0xFF065F46)
     }
+    val mosqueLineColor = if (isDarkMap) Color(0xFF93C5FD) else Color(0xFF1E3A8A)
 
     Column(
-        modifier = Modifier.padding(top = 2.dp),
+        modifier = Modifier
+            .padding(top = 2.dp)
+            .let { base -> if (onClick != null) base.clickable { onClick() } else base },
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         // Baris 1: Icon Bulan Bintang : Waktu solat sasaran (mengikut Jamak Takdim / Takhir / Biasa)
@@ -4551,14 +4607,14 @@ private fun PrayerInterceptTextOverlay(
             Icon(
                 imageVector = AppVectorIcons.mosque,
                 contentDescription = "Masjid sepanjang perjalanan",
-                tint = Color(0xFF1E3A8A),
+                tint = mosqueLineColor,
                 modifier = Modifier
                     .padding(top = 1.dp)
                     .size(15.dp),
             )
             Text(
                 text = ": ${overlay.mosqueLine}",
-                color = Color(0xFF1E3A8A),
+                color = mosqueLineColor,
                 fontSize = 12.sp,
                 lineHeight = 15.sp,
                 style = MaterialTheme.typography.labelSmall.copy(
@@ -4910,7 +4966,7 @@ private fun fetchOverpassElementTags(
     conn.doOutput = true
     conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=utf-8")
     conn.setRequestProperty("Accept", "application/json")
-    conn.setRequestProperty("User-Agent", "LaluMana/2.5.0 Android")
+    conn.setRequestProperty("User-Agent", "LaluMana/3.0.0 Android")
     return try {
         val body = "data=" + URLEncoder.encode(query, Charsets.UTF_8.name())
         conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
@@ -4986,7 +5042,7 @@ private fun requestNominatimJson(url: String): String? {
     conn.readTimeout = 7000
     conn.setRequestProperty("Accept", "application/json")
     conn.setRequestProperty("Accept-Language", "ms,en")
-    conn.setRequestProperty("User-Agent", "LaluMana/2.5.0 Android")
+    conn.setRequestProperty("User-Agent", "LaluMana/3.0.0 Android")
     return try {
         if (conn.responseCode !in 200..299) null
         else conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
@@ -5273,7 +5329,7 @@ private fun queryNominatimUrl(query: String, origin: Location?, boundedLocal: Bo
     connection.readTimeout = 7000
     connection.setRequestProperty("Accept", "application/json")
     connection.setRequestProperty("Accept-Language", "ms,en")
-    connection.setRequestProperty("User-Agent", "LaluMana/2.5.0 Android")
+    connection.setRequestProperty("User-Agent", "LaluMana/3.0.0 Android")
     return try {
         if (connection.responseCode !in 200..299) return emptyList()
         val arr = JSONArray(connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })
@@ -5349,7 +5405,7 @@ private fun queryPhotonSuggestions(query: String, origin: Location?): List<Place
     connection.connectTimeout = 6000
     connection.readTimeout = 6000
     connection.setRequestProperty("Accept", "application/json")
-    connection.setRequestProperty("User-Agent", "LaluMana/2.5.0 Android")
+    connection.setRequestProperty("User-Agent", "LaluMana/3.0.0 Android")
     return try {
         if (connection.responseCode !in 200..299) return emptyList()
         val root = JSONObject(connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })

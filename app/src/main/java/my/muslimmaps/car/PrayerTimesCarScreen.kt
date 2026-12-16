@@ -20,8 +20,11 @@ import my.muslimmaps.prayer.PrayerStatusSummary
 import my.muslimmaps.prayer.TimeFormat12h
 
 /**
- * Memaparkan jadual 5 waktu solat JAKIM mengikut zon GPS semasa pemandu di skrin Android Auto.
- * Hanya 5 baris dipaparkan (patuh had maksimum 6 baris Android Auto semasa memandu).
+ * Memaparkan jadual 5 waktu solat wajib JAKIM pada Android Auto / HUR (LaluMana? v3.0):
+ * - Setiap solat wajib memaparkan Waktu Mula & Waktu Tamat:
+ *   * Subuh: Tamat sejurus masuk Syuruk (disertakan maklumat waktu Imsak!)
+ *   * Zohor -> Tamat masuk Asar | Asar -> Tamat masuk Maghrib | Maghrib -> Tamat masuk Isyak | Isyak -> Tamat masuk Subuh
+ * - Mengekalkan tepat 5 baris (patuh had maksimum 6 baris Android Auto semasa memandu).
  */
 internal class PrayerTimesCarScreen(
     carContext: CarContext,
@@ -72,7 +75,7 @@ internal class PrayerTimesCarScreen(
 
     override fun onGetTemplate(): Template = SafeCarTemplates.safeScreenTemplate(this, "Waktu Solat JAKIM") {
         val currentSummary = summary
-        val title = currentSummary?.let { "Waktu Solat | ${it.zone.code}" } ?: "Waktu Solat JAKIM"
+        val title = currentSummary?.let { "Waktu Solat | ${it.zone.code} (${it.zone.name})" } ?: "Waktu Solat JAKIM"
 
         val actionStrip = ActionStrip.Builder()
             .addAction(
@@ -98,32 +101,39 @@ internal class PrayerTimesCarScreen(
         if (currentSummary == null) {
             itemList.setNoItemsMessage(errorText ?: "Data waktu solat tidak tersedia.")
         } else {
-            val day = currentSummary.today
-            val prayers = listOf(
-                "Subuh" to "${TimeFormat12h.formatRaw24hClock(day.subuh)} (Syuruk ${TimeFormat12h.formatRaw24hClock(day.syuruk)})",
-                "Zohor" to TimeFormat12h.formatRaw24hClock(day.zohor),
-                "Asar" to TimeFormat12h.formatRaw24hClock(day.asar),
-                "Maghrib" to TimeFormat12h.formatRaw24hClock(day.maghrib),
-                "Isyak" to TimeFormat12h.formatRaw24hClock(day.isyak),
-            )
-            for ((name, timeLabel) in prayers) {
-                val isNext = name == currentSummary.upcomingName
-                val countdown = if (isNext && currentSummary.minutesUntilUpcoming != null) {
-                    val m = currentSummary.minutesUntilUpcoming
-                    val dur = if (m >= 60) "${m / 60}j ${m % 60}m" else "${m} min"
-                    "  - Seterusnya (dalam $dur)"
-                } else ""
+            val activeName = currentSummary.activeWindow?.name
+            for (win in currentSummary.allTodayWindows) {
+                val startClock = TimeFormat12h.format(win.startTime)
+                val endClock = TimeFormat12h.format(win.endTime)
+                val isCurrentActive = win.name == activeName
+                val isNext = win.name == currentSummary.upcomingName
 
-                val zoneSubtitle = if (isNext) {
-                    "${currentSummary.zone.name} | Hijri ${day.hijriDate}"
+                val statusSuffix = when {
+                    isCurrentActive -> {
+                        val rem = currentSummary.minutesUntilActiveEnd ?: 0L
+                        val d = if (rem >= 60) "${rem / 60}j ${rem % 60}m" else "${rem}m"
+                        " [Aktif • Baki $d]"
+                    }
+                    isNext -> {
+                        val m = currentSummary.minutesUntilUpcoming ?: 0L
+                        val d = if (m >= 60) "${m / 60}j ${m % 60}m" else "${m}m"
+                        " [Seterusnya dlm $d]"
+                    }
+                    else -> ""
+                }
+
+                val subLine = if (win.name == "Subuh") {
+                    val imsakStr = win.imsakTime?.let { "Imsak ${TimeFormat12h.format(it)} | " }
+                        ?: "Imsak ${TimeFormat12h.formatRaw24hClock(currentSummary.today.imsak)} | "
+                    "${imsakStr}Tamat masuk Syuruk: $endClock"
                 } else {
-                    currentSummary.zone.name
+                    "Tamat masuk ${win.endBoundaryName}: $endClock"
                 }
 
                 itemList.addItem(
                     Row.Builder()
-                        .setTitle("$name - $timeLabel$countdown")
-                        .addText(zoneSubtitle)
+                        .setTitle("${win.name}: $startClock$statusSuffix")
+                        .addText(subLine)
                         .build()
                 )
             }

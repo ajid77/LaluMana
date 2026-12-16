@@ -33,6 +33,8 @@ import my.muslimmaps.navigation.LiveTrafficGrade
 import my.muslimmaps.navigation.MapVisualTheme
 import my.muslimmaps.navigation.SuddenDecelerationAlert
 import my.muslimmaps.places.TempatKebiasaanEntry
+import my.muslimmaps.prayer.PrayerStatusSummary
+import my.muslimmaps.prayer.TimeFormat12h
 import my.muslimmaps.analytics.TripAnalyticsJournal
 import my.muslimmaps.navigation.TripSynopsisReport
 import my.muslimmaps.update.GitHubReleaseInfo
@@ -1741,6 +1743,282 @@ fun SavePinDestinationTargetDialog(
         },
         confirmButton = {
             TextButton(onClick = onDismiss) { Text("Batal") }
+        },
+    )
+}
+
+
+/**
+ * [19] Pil Ringkas Waktu Solat Semasa / Seterusnya di Skrin Utama Telefon (sebelah Kompas Kiblat - v3.0):
+ * - Memaparkan waktu solat aktif beserta waktu tamatnya (Subuh tamat Syuruk + info Imsak; solat wajib lain tamat masuk solat seterusnya).
+ * - Ketik sekali untuk membuka Jadual Penuh Waktu Solat JAKIM v3.0.
+ */
+@Composable
+fun MainScreenPrayerStatusPill(
+    summary: PrayerStatusSummary?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        onClick = onClick,
+        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+        border = BorderStroke(1.2.dp, Color(0xFF059669)),
+        tonalElevation = 4.dp,
+        shadowElevation = 6.dp,
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            if (summary == null) {
+                Text(
+                    text = "Waktu Solat",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    text = "Zon JAKIM",
+                    fontSize = 9.5.sp,
+                    lineHeight = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                val activeW = summary.activeWindow
+                if (activeW != null) {
+                    val endStr = TimeFormat12h.format(activeW.endTime)
+                    Text(
+                        text = "${activeW.name} • ${summary.zone.code}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    val secondLine = if (activeW.name == "Subuh") {
+                        val ims = activeW.imsakTime?.let { TimeFormat12h.format(it) }
+                            ?: TimeFormat12h.formatRaw24hClock(summary.today.imsak)
+                        "Imsak $ims | Tamat $endStr"
+                    } else {
+                        "Tamat ${activeW.endBoundaryName} $endStr"
+                    }
+                    Text(
+                        text = secondLine,
+                        fontSize = 9.5.sp,
+                        lineHeight = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    val upN = summary.upcomingName ?: "Zohor"
+                    val upT = summary.upcomingTime?.let { TimeFormat12h.format(it) }.orEmpty()
+                    Text(
+                        text = "$upN $upT",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    val subNote = if (upN == "Subuh") {
+                        val ims = summary.upcomingImsakTime?.let { TimeFormat12h.format(it) }
+                            ?: TimeFormat12h.formatRaw24hClock(summary.today.imsak)
+                        "Imsak $ims • ${summary.zone.code}"
+                    } else {
+                        "Zon ${summary.zone.code} (Ketik jadual)"
+                    }
+                    Text(
+                        text = subNote,
+                        fontSize = 9.5.sp,
+                        lineHeight = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * [20] Dialog Jadual Penuh Waktu Solat Wajib JAKIM (LaluMana? v3.0):
+ * - Memaparkan Waktu Mula & Waktu Tamat bagi kesemua 5 Solat Wajib:
+ *   1. Subuh: Disertakan info Waktu Imsak, bermula masuk Subuh & TAMAT sejurus masuk waktu Syuruk.
+ *   2. Zohor: Bermula masuk Zohor & TAMAT sejurus masuk waktu Asar.
+ *   3. Asar: Bermula masuk Asar & TAMAT sejurus masuk waktu Maghrib.
+ *   4. Maghrib: Bermula masuk Maghrib & TAMAT sejurus masuk waktu Isyak.
+ *   5. Isyak: Bermula masuk Isyak & TAMAT sejurus masuk waktu Subuh keesokan hari.
+ */
+@Composable
+fun JakimFullPrayerScheduleDialog(
+    summary: PrayerStatusSummary?,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = summary?.let { "Jadual Waktu Solat (${it.zone.code})" } ?: "Jadual Waktu Solat JAKIM",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.ExtraBold,
+                )
+                if (summary != null) {
+                    val hijriPart = summary.today.hijriDate.takeIf { it.isNotBlank() }?.let { " • Hijri $it" }.orEmpty()
+                    Text(
+                        text = "${summary.zone.name}$hijriPart",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        softWrap = true,
+                    )
+                }
+            }
+        },
+        text = {
+            if (summary == null) {
+                Text(
+                    text = "Sedang mengesan lokasi GPS untuk memuatkan jadual waktu solat JAKIM...",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            } else {
+                val activeName = summary.activeWindow?.name
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "Kaedah Waktu Tamat: Semua solat wajib tamat sejurus masuk waktu solat wajib seterusnya, KECUALI Solat Subuh yang tamat sejurus masuk waktu Syuruk.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(9.dp),
+                            softWrap = true,
+                        )
+                    }
+
+                    summary.allTodayWindows.forEach { win ->
+                        val isCurrent = win.name == activeName
+                        val isUpcoming = !isCurrent && win.name == summary.upcomingName
+                        val startStr = TimeFormat12h.format(win.startTime)
+                        val endStr = TimeFormat12h.format(win.endTime)
+
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = when {
+                                isCurrent -> Color(0xFF065F46).copy(alpha = 0.16f)
+                                isUpcoming -> Color(0xFFD97706).copy(alpha = 0.12f)
+                                else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                            },
+                            border = BorderStroke(
+                                width = if (isCurrent) 1.8.dp else 1.dp,
+                                color = when {
+                                    isCurrent -> Color(0xFF10B981)
+                                    isUpcoming -> Color(0xFFF59E0B)
+                                    else -> MaterialTheme.colorScheme.outlineVariant
+                                },
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            text = win.name,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                        )
+                                        if (isCurrent) {
+                                            val remM = summary.minutesUntilActiveEnd ?: 0L
+                                            val remTxt = if (remM >= 60) "${remM / 60}j ${remM % 60}m" else "${remM} min"
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = Color(0xFF059669),
+                                            ) {
+                                                Text(
+                                                    text = "AKTIF • Baki $remTxt",
+                                                    fontSize = 9.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color.White,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                        } else if (isUpcoming) {
+                                            val upM = summary.minutesUntilUpcoming ?: 0L
+                                            val upTxt = if (upM >= 60) "${upM / 60}j ${upM % 60}m" else "${upM} min"
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = Color(0xFFD97706),
+                                            ) {
+                                                Text(
+                                                    text = "Seterusnya ($upTxt)",
+                                                    fontSize = 9.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color.White,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    Text(
+                                        text = startStr,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+
+                                // Khas Paparan Waktu Subuh: sertakan maklumat Waktu Imsak & Tamat sejurus masuk Syuruk!
+                                if (win.name == "Subuh") {
+                                    val imsakClock = win.imsakTime?.let { TimeFormat12h.format(it) }
+                                        ?: TimeFormat12h.formatRaw24hClock(summary.today.imsak)
+                                    Text(
+                                        text = "Waktu Imsak: $imsakClock  |  Mula Subuh: $startStr",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFFD97706),
+                                        softWrap = true,
+                                    )
+                                    Text(
+                                        text = "Waktu Tamat Subuh: $endStr (Sejurus masuk waktu Syuruk)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        softWrap = true,
+                                    )
+                                } else {
+                                    Text(
+                                        text = "Mula: $startStr  •  Waktu Tamat: $endStr (Sejurus masuk ${win.endBoundaryName})",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        softWrap = true,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Tutup", fontWeight = FontWeight.Bold)
+            }
         },
     )
 }

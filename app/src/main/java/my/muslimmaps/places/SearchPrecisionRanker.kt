@@ -235,35 +235,239 @@ object SearchPrecisionRanker {
         return emptyList()
     }
 
+    private val GENERIC_CATEGORY_WORDS = setOf(
+        // Makanan & Minuman
+        "makan", "makanan", "minum", "minuman", "restoran", "restaurant", "kedai", "warung",
+        "hawker", "stall", "gerai", "medan", "selera", "sarapan", "breakfast", "brunch",
+        "tengah", "hari", "lunch", "malam", "dinner", "supper", "moreh", "iftar", "sahur",
+        "lepak", "cafe", "kafe", "coffee", "kopi", "kopitiam", "mamak", "bistro", "dapur",
+        "food", "court", "halal", "bakery", "bakeri", "kek", "roti", "pastry", "dessert",
+        "aiskrim", "cendol", "abc", "pasar",
+        // Stesen Minyak, Bahan Api & Pengecas EV
+        "stesen", "station", "minyak", "petrol", "fuel", "gas", "pam", "pump", "isi",
+        "service", "servis", "ron95", "ron97", "ron100", "diesel", "euro5", "biodiesel",
+        "ngv", "lpg", "ev", "charger", "charging", "pengecas", "elektrik", "supercharger",
+        "fast", "dc", "ac",
+        // R&R, Parkir & Tandas
+        "hentian", "sebelah", "rehat", "rawat", "rnr", "layby", "parkir", "parking",
+        "carpark", "letak", "kereta", "tandas", "toilet", "surau",
+        // Kesihatan & Farmasi
+        "klinik", "clinic", "hospital", "kesihatan", "perubatan", "medical", "centre",
+        "center", "doktor", "doctor", "pergigian", "gigi", "dental", "dentist", "optometris",
+        "mata", "farmasi", "pharmacy", "ubat", "kecemasan", "emergency", "dialisis",
+        // Perbankan & Kewangan
+        "bank", "atm", "cdm", "cawangan", "branch", "kewangan", "pengurup", "wang",
+        "money", "changer", "rahnu", "pajak", "gadai",
+        // Bengkel, Tayar & Cuci Kereta
+        "bengkel", "workshop", "mekanik", "mechanic", "auto", "servis", "tayar", "tyre",
+        "tire", "bateri", "battery", "alignment", "aircond", "towing", "tunda", "carwash",
+        "cuci", "basuh",
+        // Pasaraya, Serbaneka & Beli-Belah
+        "pasaraya", "supermarket", "hypermarket", "grocer", "grocery", "runcit", "mart",
+        "minimarket", "convenience", "serbaneka", "mall", "shopping", "kompleks", "plaza",
+        "hardware", "perkakas", "dobi", "laundry", "layan", "diri",
+        // Penginapan & Pelancongan
+        "hotel", "homestay", "inap", "desa", "resort", "chalet", "motel", "hostel",
+        "lodging", "penginapan", "guest", "house",
+        // Pengangkutan & Perkhidmatan Awam
+        "terminal", "bas", "bus", "lrt", "mrt", "ktm", "komuter", "erl", "monorel",
+        "train", "keretapi", "jeti", "jetty", "feri", "ferry", "airport", "lapangan",
+        "terbang", "pos", "post", "kurier", "courier", "parcel", "balai", "polis",
+        "police", "bomba", "jpj", "utc", "pejabat"
+    )
+
     private fun buildOverpassSelectorForQuery(qLow: String): String? {
         val tokens = tokenizeQuery(qLow)
+
+        // 1. STESEN MINYAK, BAHAN API (RON95/97/DIESEL/NGV) & PENGECAS EV (EV CHARGER)
+        val fuelBrandsAndTerms = setOf(
+            "petronas", "shell", "petron", "caltex", "bhp", "bhpetrol", "five", "esso",
+            "mobil", "mesra", "setel", "minyak", "petrol", "fuel", "pam", "pump",
+            "ron95", "ron97", "ron100", "diesel", "euro5", "ngv", "lpg",
+            "ev", "charger", "charging", "pengecas", "supercharger", "gentari",
+            "chargev", "jomcharge", "handal", "electron", "tesla", "plug"
+        )
+        val isEvSpecific = qLow.contains("ev ") || qLow.endsWith(" ev") || qLow == "ev" ||
+            qLow.contains("pengecas") || qLow.contains("charging") || qLow.contains("charger") ||
+            tokens.any { it in setOf("ev", "charger", "charging", "pengecas", "supercharger", "gentari", "chargev", "jomcharge", "handal", "tesla") }
+
+        val isFuelOrEvQuery = isEvSpecific ||
+            qLow.contains("stesen minyak") || qLow.contains("pam minyak") ||
+            qLow.contains("isi minyak") || qLow.contains("gas station") ||
+            qLow.contains("petrol station") || qLow.contains("service station") ||
+            qLow.contains("kedai mesra") || qLow.contains("dc handal") ||
+            qLow.contains("tnb electron") || qLow.contains("shell recharge") ||
+            tokens.any { it in fuelBrandsAndTerms }
+
+        // 2. MAKANAN, MINUMAN, GERAI, HAWKER, SARAPAN, TENGAH HARI, DINNER, SUPPER & BAKERI
+        val foodMealKeywords = setOf(
+            "makan", "makanan", "minum", "minuman", "restoran", "restaurant", "warung",
+            "hawker", "stall", "gerai", "medan", "selera", "sarapan", "breakfast", "brunch",
+            "lunch", "dinner", "supper", "moreh", "iftar", "sahur", "lepak", "cafe", "kafe",
+            "coffee", "kopi", "kopitiam", "mamak", "bistro", "dapur", "food", "nasi", "kandar",
+            "lemak", "ayam", "ikan", "daging", "kambing", "roti", "canai", "mee", "mi", "bihun",
+            "kuey", "teow", "laksa", "bakso", "sate", "satay", "bakar", "goreng", "sup", "tomyam",
+            "tom", "yam", "western", "seafood", "burger", "pizza", "sushi", "ramen", "thai",
+            "arab", "mandi", "briyani", "beriani", "char", "cendol", "abc", "aiskrim", "dessert",
+            "bakery", "bakeri", "kek", "cake", "pastry", "steamboat", "grill", "bbq"
+        )
+        val isFoodOrMealQuery =
+            qLow.contains("makanan tengah hari") || qLow.contains("makan tengah hari") ||
+                qLow.contains("makan malam") || qLow.contains("kedai makan") ||
+                qLow.contains("gerai makan") || qLow.contains("medan selera") ||
+                qLow.contains("food court") || qLow.contains("pasar malam") ||
+                qLow.contains("hawker") || qLow.contains("stall") ||
+                qLow in foodMealKeywords || tokens.any { it in foodMealKeywords }
+
+        // 3. R&R, HENTIAN SEBELAH, PARKIR & TANDAS AWAM
+        val isRestOrParkingQuery =
+            qLow.contains("r&r") || qLow.contains("r & r") || qLow.contains("hentian sebelah") ||
+                qLow.contains("rehat dan rawat") || qLow.contains("letak kereta") ||
+                qLow.contains("tandas awam") ||
+                tokens.any { it in setOf("hentian", "parkir", "parking", "carpark", "rnr", "rehat", "layby", "tandas", "toilet") }
+
+        // 4. KLINIK, HOSPITAL, PERGIGIAN, OPTOMETRIS & FARMASI
+        val isHealthQuery =
+            qLow.contains("klinik kesihatan") || qLow.contains("klinik pergigian") ||
+                qLow.contains("pusat perubatan") || qLow.contains("medical centre") ||
+                tokens.any {
+                    it in setOf(
+                        "klinik", "clinic", "hospital", "farmasi", "pharmacy", "doktor", "doctor",
+                        "pergigian", "dental", "dentist", "optometris", "dialisis", "guardian",
+                        "watsons", "caring", "alpro", "poliklinik"
+                    )
+                }
+
+        // 5. BANK, ATM, TABUNG HAJI, AR-RAHNU & PENGURUP WANG
+        val isBankOrAtmQuery =
+            qLow.contains("tabung haji") || qLow.contains("bank islam") || qLow.contains("bank rakyat") ||
+                qLow.contains("bank muamalat") || qLow.contains("public bank") || qLow.contains("hong leong") ||
+                qLow.contains("ar-rahnu") || qLow.contains("ar rahnu") || qLow.contains("money changer") ||
+                qLow.contains("pengurup wang") ||
+                tokens.any {
+                    it in setOf(
+                        "bank", "atm", "cdm", "maybank", "cimb", "rhb", "ambank", "bsn",
+                        "affin", "alliance", "agrobank", "muamalat", "ocbc", "uob", "hsbc",
+                        "citibank", "rahnu"
+                    )
+                }
+
+        // 6. BENGKEL KERETA / MOTOR, TAYAR, BATERI, TOWING & CAR WASH
+        val isWorkshopAutoQuery =
+            qLow.contains("bengkel kereta") || qLow.contains("bengkel motor") ||
+                qLow.contains("kedai tayar") || qLow.contains("cuci kereta") ||
+                qLow.contains("car wash") || qLow.contains("pusat servis") ||
+                tokens.any {
+                    it in setOf(
+                        "bengkel", "workshop", "mekanik", "mechanic", "tayar", "tyre", "tire",
+                        "bateri", "battery", "carwash", "towing", "tunda", "autobacs", "petronasauto"
+                    )
+                }
+
+        // 7. PASARAYA, KEDAI SERBANEKA, RUNCIT, HARDWARE & DOBI
+        val isRetailOrMartQuery =
+            qLow.contains("99 speedmart") || qLow.contains("kk mart") || qLow.contains("7-eleven") ||
+                qLow.contains("7 eleven") || qLow.contains("family mart") || qLow.contains("mr diy") ||
+                qLow.contains("eco shop") || qLow.contains("jaya grocer") || qLow.contains("village grocer") ||
+                qLow.contains("pasar raya") || qLow.contains("kedai runcit") || qLow.contains("kedai serbaneka") ||
+                qLow.contains("dobi layan diri") ||
+                tokens.any {
+                    it in setOf(
+                        "pasaraya", "supermarket", "hypermarket", "grocer", "runcit", "speedmart",
+                        "kkmart", "seveneleven", "familymart", "mynews", "mydin", "lotus", "lotuss",
+                        "econsave", "giant", "aeon", "tfvalue", "billion", "nsk", "zemart",
+                        "checkers", "diy", "ecoshop", "ninso", "mall", "dobi", "laundry"
+                    )
+                }
+
+        // 8. HOTEL, HOMESTAY, RESORT & PENGINAPAN
+        val isLodgingQuery =
+            qLow.contains("inap desa") || qLow.contains("guest house") ||
+                tokens.any { it in setOf("hotel", "homestay", "resort", "chalet", "motel", "hostel", "penginapan") }
+
+        // 9. PENGANGKUTAN AWAM, STESEN LRT/MRT/KTM, TERMINAL BAS, AIRPORT & PERKHIDMATAN AWAM
+        val isTransportOrCivicQuery =
+            qLow.contains("balai polis") || qLow.contains("balai bomba") || qLow.contains("pejabat pos") ||
+                qLow.contains("terminal bas") || qLow.contains("lapangan terbang") ||
+                tokens.any {
+                    it in setOf(
+                        "lrt", "mrt", "ktm", "komuter", "monorel", "erl", "terminal", "airport",
+                        "jeti", "jetty", "feri", "polis", "police", "bomba", "jpj", "utc",
+                        "poslaju", "jnt", "dhl", "ninjavan", "flash"
+                    )
+                }
+
         return when {
-            qLow in listOf("makan", "makanan", "restoran", "kedai makan", "warung", "cafe", "kafe", "food", "nasi") ||
-                tokens.any { it in setOf("restoran", "makan", "makanan", "warung", "cafe", "kafe", "kopitiam", "mamak") } -> {
+            isFuelOrEvQuery -> {
+                if (isEvSpecific) {
+                    """
+                    nwr["amenity"="charging_station"](__AROUND__);
+                    nwr["amenity"="fuel"]["socket:type2"](__AROUND__);
+                    nwr["amenity"="fuel"]["socket:ccs"](__AROUND__);
+                    nwr["name"~"(ev|charger|charging|gentari|chargev|jomcharge|handal|electron|supercharger|recharge)",i](__AROUND__);
+                    """.trimIndent()
+                } else {
+                    """
+                    nwr["amenity"~"^(fuel|charging_station)$"](__AROUND__);
+                    nwr["name"~"(petronas|shell|petron|caltex|bhpetrol|bhp|five|esso|mobil|stesen minyak|petrol|gentari|chargev)",i](__AROUND__);
+                    """.trimIndent()
+                }
+            }
+            isFoodOrMealQuery -> {
                 """
-                nwr["amenity"~"^(restaurant|fast_food|cafe|food_court)$"](__AROUND__);
-                nwr["name"~"(restoran|warung|kafe|cafe|nasi|makan|bistro|dapur)",i](__AROUND__);
+                nwr["amenity"~"^(restaurant|fast_food|cafe|food_court|biergarten|ice_cream)$"](__AROUND__);
+                nwr["shop"~"^(bakery|pastry|confectionery|coffee|tea|deli)$"](__AROUND__);
+                nwr["cuisine"](__AROUND__);
+                nwr["name"~"(restoran|warung|hawker|stall|gerai|selera|sarapan|breakfast|lunch|dinner|supper|kafe|cafe|nasi|makan|kopitiam|mamak|roti|mee|laksa|tomyam|sate|bakar|goreng|western|seafood|bistro|dapur|bakery|kek)",i](__AROUND__);
                 """.trimIndent()
             }
-            tokens.any { it in setOf("petronas", "shell", "petron", "caltex", "bhp", "bhpetrol", "minyak", "petrol", "fuel") } -> {
-                """
-                nwr["amenity"="fuel"](__AROUND__);
-                """.trimIndent()
-            }
-            tokens.any { it in setOf("hentian", "parkir", "parking", "rnr", "rehat") } || qLow.contains("r&r") -> {
+            isRestOrParkingQuery -> {
                 """
                 nwr["highway"~"^(rest_area|services)$"](__AROUND__);
-                nwr["amenity"="parking"](__AROUND__);
+                nwr["amenity"~"^(parking|Parking|toilets)$"](__AROUND__);
+                nwr["name"~"(r&r|hentian|rehat|parkir|parking|letak kereta)",i](__AROUND__);
                 """.trimIndent()
             }
-            tokens.any { it in setOf("klinik", "hospital", "farmasi") } -> {
+            isHealthQuery -> {
                 """
-                nwr["amenity"~"^(hospital|clinic|doctors|pharmacy)$"](__AROUND__);
+                nwr["amenity"~"^(hospital|clinic|doctors|dentist|pharmacy)$"](__AROUND__);
+                nwr["healthcare"~"^(hospital|clinic|doctor|dentist|pharmacy|optometrist|dialysis)$"](__AROUND__);
+                nwr["shop"~"^(chemist|optician|medical_supply)$"](__AROUND__);
+                nwr["name"~"(klinik|hospital|farmasi|pharmacy|pergigian|dental|perubatan|medical|guardian|watsons|caring|alpro)",i](__AROUND__);
                 """.trimIndent()
             }
-            tokens.any { it in setOf("bank", "atm", "maybank", "cimb") } -> {
+            isBankOrAtmQuery -> {
                 """
-                nwr["amenity"~"^(bank|atm)$"](__AROUND__);
+                nwr["amenity"~"^(bank|atm|bureau_de_change)$"](__AROUND__);
+                nwr["name"~"(bank|atm|maybank|cimb|rhb|public bank|ambank|hong leong|bsn|bank islam|bank rakyat|muamalat|affin|agrobank|tabung haji|ar-rahnu|rahnu|money changer)",i](__AROUND__);
+                """.trimIndent()
+            }
+            isWorkshopAutoQuery -> {
+                """
+                nwr["shop"~"^(car_repair|tyres|car_parts|motorcycle_repair)$"](__AROUND__);
+                nwr["amenity"="car_wash"](__AROUND__);
+                nwr["name"~"(bengkel|workshop|servis kereta|auto service|tayar|tyre|bateri|car wash|cuci kereta)",i](__AROUND__);
+                """.trimIndent()
+            }
+            isRetailOrMartQuery -> {
+                """
+                nwr["shop"~"^(supermarket|convenience|mall|department_store|doityourself|hardware|variety_store|laundry)$"](__AROUND__);
+                nwr["name"~"(speedmart|kk mart|7-eleven|familymart|mynews|mydin|lotus|econsave|giant|aeon|jaya grocer|mr diy|eco-shop|pasaraya|runcit|dobi|laundry)",i](__AROUND__);
+                """.trimIndent()
+            }
+            isLodgingQuery -> {
+                """
+                nwr["tourism"~"^(hotel|motel|guest_house|hostel|chalet|apartment)$"](__AROUND__);
+                nwr["name"~"(hotel|homestay|resort|chalet|inn|lodge|inap)",i](__AROUND__);
+                """.trimIndent()
+            }
+            isTransportOrCivicQuery -> {
+                """
+                nwr["railway"~"^(station|halt|subway_entrance)$"](__AROUND__);
+                nwr["amenity"~"^(bus_station|ferry_terminal|police|fire_station|post_office|courthouse|townhall)$"](__AROUND__);
+                nwr["aeroway"="aerodrome"](__AROUND__);
+                nwr["office"="government"](__AROUND__);
+                nwr["name"~"(stesen lrt|stesen mrt|ktm|terminal bas|jeti|lapangan terbang|balai polis|balai bomba|pejabat pos|jpj|utc)",i](__AROUND__);
                 """.trimIndent()
             }
             else -> null
@@ -276,9 +480,7 @@ object SearchPrecisionRanker {
         qLow: String,
     ): List<NearbyPoiHit> {
         val elements = JSONObject(json).optJSONArray("elements") ?: return emptyList()
-        val specificBrandTokens = tokenizeQuery(qLow).filterNot {
-            it in setOf("restoran", "makan", "makanan", "kedai", "stesen", "minyak", "petrol", "hentian", "parkir", "parking")
-        }
+        val specificBrandTokens = tokenizeQuery(qLow).filterNot { it in GENERIC_CATEGORY_WORDS }
 
         val parsed = buildList {
             for (i in 0 until elements.length()) {
@@ -290,30 +492,85 @@ object SearchPrecisionRanker {
                 if (!lat.isFinite() || !lon.isFinite()) continue
 
                 val amenity = tags.optString("amenity")
+                val shop = tags.optString("shop")
+                val tourism = tags.optString("tourism")
+                val railway = tags.optString("railway")
+                val healthcare = tags.optString("healthcare")
                 val hw = tags.optString("highway")
                 val brand = tags.optString("brand").trim()
+                val operatorName = tags.optString("operator").trim()
+
                 val rawName = tags.optString("name:ms").takeIf(String::isNotBlank)
                     ?: tags.optString("name").takeIf(String::isNotBlank)
                     ?: brand.takeIf(String::isNotBlank)
-                    ?: when (amenity) {
-                        "fuel" -> "Stesen Minyak"
-                        "parking" -> "Kawasan Parkir"
-                        "restaurant", "fast_food", "food_court" -> continue
-                        else -> if (hw == "rest_area" || hw == "services") "Hentian Rehat / R&R" else continue
+                    ?: operatorName.takeIf(String::isNotBlank)
+                    ?: when {
+                        amenity == "fuel" -> "Stesen Minyak"
+                        amenity == "charging_station" -> "Stesen Pengecas EV"
+                        amenity == "parking" -> "Kawasan Parkir"
+                        amenity == "toilets" -> "Tandas Awam"
+                        amenity == "atm" -> "Mesin ATM"
+                        amenity == "car_wash" -> "Pusat Cuci Kereta"
+                        shop == "car_repair" -> "Bengkel Kenderaan"
+                        shop == "tyres" -> "Kedai Tayar"
+                        shop == "laundry" -> "Dobi"
+                        hw == "rest_area" || hw == "services" -> "Hentian Rehat / R&R"
+                        else -> continue
                     }
 
                 val street = tags.optString("addr:street").trim()
                 val city = tags.optString("addr:city").trim().ifBlank { tags.optString("addr:suburb").trim() }
                 val state = tags.optString("addr:state").trim()
+
+                // Sertakan maklumat jenama / bahan api jika stesen minyak atau pengecas EV
+                val fuelTypes = buildList {
+                    if (tags.optString("fuel:octane_95") == "yes") add("RON95")
+                    if (tags.optString("fuel:octane_97") == "yes") add("RON97")
+                    if (tags.optString("fuel:diesel") == "yes") add("Diesel")
+                    if (tags.optString("fuel:cng") == "yes" || tags.optString("fuel:lpg") == "yes") add("NGV/LPG")
+                    if (amenity == "charging_station" || tags.has("socket:ccs") || tags.has("socket:type2")) add("Pengecas EV")
+                }.joinToString("/")
+
+                val nameAndTagsLow = "$rawName $brand $operatorName ${tags.optString("cuisine")} $shop $tourism".lowercase(Locale.US)
                 val catLabel = when {
-                    amenity == "restaurant" || amenity == "food_court" -> "Restoran / Tempat Makan"
+                    amenity == "charging_station" -> if (fuelTypes.isNotBlank()) "Stesen Pengecas EV ($fuelTypes)" else "Stesen Pengecas EV"
+                    amenity == "fuel" -> {
+                        val bTag = brand.takeIf { it.isNotBlank() && !rawName.contains(it, ignoreCase = true) }
+                        listOfNotNull("Stesen Minyak", bTag, fuelTypes.takeIf { it.isNotBlank() }).joinToString(" • ")
+                    }
+                    "sarapan" in nameAndTagsLow || "breakfast" in nameAndTagsLow -> "Sarapan / Breakfast"
+                    "supper" in nameAndTagsLow || "moreh" in nameAndTagsLow -> "Supper / Lewat Malam"
+                    "dinner" in nameAndTagsLow || ("malam" in nameAndTagsLow && amenity in listOf("restaurant", "fast_food", "cafe", "food_court")) -> "Makan Malam / Dinner"
+                    "lunch" in nameAndTagsLow || "tengah hari" in nameAndTagsLow -> "Makanan Tengah Hari"
+                    "hawker" in nameAndTagsLow || "stall" in nameAndTagsLow || "gerai" in nameAndTagsLow || "selera" in nameAndTagsLow || amenity == "food_court" -> "Hawker / Gerai / Medan Selera"
+                    shop in listOf("bakery", "pastry", "confectionery") || "bakery" in nameAndTagsLow || "bakeri" in nameAndTagsLow -> "Bakeri & Pastri"
+                    amenity == "restaurant" -> "Restoran / Tempat Makan"
                     amenity == "fast_food" -> "Restoran Segera"
-                    amenity == "cafe" -> "Kafe"
-                    amenity == "fuel" -> "Stesen Minyak"
+                    amenity == "cafe" || shop in listOf("coffee", "tea") -> "Kafe & Kopi"
+                    amenity == "ice_cream" -> "Aiskrim & Pencuci Mulut"
                     amenity == "parking" -> "Parkir Kenderaan"
-                    hw in listOf("rest_area", "services") -> "Hentian R&R"
-                    amenity in listOf("hospital", "clinic", "doctors") -> "Hospital / Klinik"
-                    amenity == "pharmacy" -> "Farmasi"
+                    amenity == "toilets" -> "Tandas Awam"
+                    hw in listOf("rest_area", "services") -> "Hentian R&R / Sebelah"
+                    amenity == "dentist" || healthcare == "dentist" || "pergigian" in nameAndTagsLow || "dental" in nameAndTagsLow -> "Klinik Pergigian"
+                    amenity in listOf("hospital", "clinic", "doctors") || healthcare in listOf("hospital", "clinic", "doctor") -> "Hospital / Klinik"
+                    amenity == "pharmacy" || healthcare == "pharmacy" || shop == "chemist" -> "Farmasi"
+                    shop == "optician" || healthcare == "optometrist" -> "Optometris / Kedai Cermin Mata"
+                    amenity == "bank" -> "Bank"
+                    amenity == "atm" -> "ATM"
+                    amenity == "bureau_de_change" -> "Pengurup Wang"
+                    shop in listOf("car_repair", "motorcycle_repair") -> "Bengkel Kenderaan"
+                    shop == "tyres" -> "Kedai Tayar & Bateri"
+                    amenity == "car_wash" -> "Cuci Kereta (Car Wash)"
+                    shop == "supermarket" -> "Pasaraya / Supermarket"
+                    shop == "convenience" -> "Kedai Serbaneka / Runcit"
+                    shop in listOf("mall", "department_store") -> "Pusat Beli-Belah"
+                    shop in listOf("doityourself", "hardware") -> "Perkakas / Hardware & DIY"
+                    shop == "laundry" -> "Dobi / Laundry"
+                    tourism in listOf("hotel", "motel", "guest_house", "hostel", "chalet", "apartment") -> "Hotel & Penginapan"
+                    railway in listOf("station", "halt", "subway_entrance") || amenity in listOf("bus_station", "ferry_terminal") -> "Terminal / Stesen Pengangkutan"
+                    amenity == "police" -> "Balai Polis"
+                    amenity == "fire_station" -> "Balai Bomba"
+                    amenity == "post_office" -> "Pejabat Pos / Kurier"
                     else -> "Premis Berdekatan"
                 }
 
@@ -322,12 +579,6 @@ object SearchPrecisionRanker {
                 val distM = GeoMath.distanceMeters(origin, RoutePoint(lat, lon))
                 val elType = el.optString("type").lowercase(Locale.US).takeIf { it in listOf("node", "way", "relation") }
                 val elId = el.optLong("id", 0L).takeIf { it > 0L }
-
-                val combinedText = "$rawName $brand $street $city".lowercase(Locale.US)
-                val matchesBrandIfSpecified = specificBrandTokens.isEmpty() || specificBrandTokens.any { combinedText.contains(it) }
-                if (!matchesBrandIfSpecified && specificBrandTokens.size == 1) {
-                    // Jika pengguna menaip contohnya "Restoran Nasi Kandar" atau "Petronas", tapis/utamakan yang ada perkataan tersebut
-                }
 
                 add(
                     NearbyPoiHit(

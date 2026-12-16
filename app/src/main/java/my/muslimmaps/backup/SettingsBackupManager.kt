@@ -89,7 +89,7 @@ object SettingsBackupManager {
         val send = Intent(Intent.ACTION_SEND).apply {
             type = "application/json"
             putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_SUBJECT, "Backup Tetapan LaluMana? v2.5")
+            putExtra(Intent.EXTRA_SUBJECT, "Backup Tetapan LaluMana? v3.0")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         context.startActivity(

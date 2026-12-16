@@ -985,12 +985,34 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
             } else {
                 runCatching {
                     val summary = PrayerScheduleHelper.resolveForCoordinate(carContext, pos.latitude, pos.longitude)
+                    val activeW = summary?.activeWindow
                     val upName = summary?.upcomingName
                     val upTime = summary?.upcomingTime
-                    if (summary != null && upName != null && upTime != null) {
+                    if (summary != null && activeW != null) {
                         val nearestMosqueName = ambientMosques.firstOrNull()?.name ?: summary.zone.name
+                        val subuhImsakNote = if (activeW.name == "Subuh") {
+                            val ims = activeW.imsakTime?.let { TimeFormat12h.format(it) } ?: TimeFormat12h.formatRaw24hClock(summary.today.imsak)
+                            "Imsak $ims | "
+                        } else ""
                         LivePrayerOverlayModel(
-                            titleLine = "$upName ${TimeFormat12h.format(upTime)}",
+                            titleLine = "${activeW.name} (${subuhImsakNote}Tamat ${activeW.endBoundaryName} ${TimeFormat12h.format(activeW.endTime)})",
+                            targetDateTime = activeW.endTime,
+                            mosqueLine = "Terdekat: $nearestMosqueName",
+                            modeBadge = "Baki ${activeW.name} • ${summary.zone.code}",
+                            nearbyMosques = emptyList(),
+                        )
+                    } else if (summary != null && upName != null && upTime != null) {
+                        val nearestMosqueName = ambientMosques.firstOrNull()?.name ?: summary.zone.name
+                        val subuhImsakPart = if (upName == "Subuh") {
+                            val ims = summary.upcomingImsakTime?.let { TimeFormat12h.format(it) } ?: TimeFormat12h.formatRaw24hClock(summary.today.imsak)
+                            " (Imsak $ims | Tamat Syuruk ${summary.upcomingEndTime?.let { TimeFormat12h.format(it) }.orEmpty()})"
+                        } else {
+                            val endB = summary.upcomingEndBoundaryName
+                            val endT = summary.upcomingEndTime?.let { TimeFormat12h.format(it) }
+                            if (endB != null && endT != null) " (Tamat $endB $endT)" else ""
+                        }
+                        LivePrayerOverlayModel(
+                            titleLine = "$upName ${TimeFormat12h.format(upTime)}$subuhImsakPart",
                             targetDateTime = upTime,
                             mosqueLine = "Terdekat: $nearestMosqueName",
                             modeBadge = summary.zone.code,
