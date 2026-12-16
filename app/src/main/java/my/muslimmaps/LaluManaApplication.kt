@@ -9,6 +9,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import my.muslimmaps.navigation.DoaKenderaanManager
 import my.muslimmaps.navigation.GuidanceState
+import my.muslimmaps.navigation.UnplottedRoadLearner
 import my.muslimmaps.safety.MalaysiaSafetyAlertRepository
 import my.muslimmaps.traffic.GoogleLiveTrafficRepository
 import org.maplibre.android.MapLibre
@@ -31,6 +32,7 @@ class LaluManaApplication : Application() {
         DoaKenderaanManager.precacheQariAudioAsync(this)
         appScope.launch {
             MalaysiaSafetyAlertRepository.syncLatestFromGitHubIfNeeded(applicationContext, force = false)
+            UnplottedRoadLearner.syncFromGitHubIfNeeded(applicationContext, force = false)
         }
     }
 }

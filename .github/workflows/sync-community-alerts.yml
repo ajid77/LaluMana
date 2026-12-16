@@ -1,4 +1,4 @@
-name: Sync Approved Community Alerts
+name: Sync Approved Community Alerts & Unplotted Roads
 
 on:
   issues:
@@ -9,14 +9,14 @@ permissions:
   issues: write
 
 jobs:
-  merge-approved-alert:
-    if: github.event.label.name == 'approved-alert'
+  merge-approved-community-data:
+    if: github.event.label.name == 'approved-alert' || github.event.label.name == 'approved-road'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Parse Issue JSON & Merge into community_alerts_malaysia.json
+      - name: Parse Issue JSON & Merge into Malaysia Community Databases
         env:
           ISSUE_BODY: ${{ github.event.issue.body }}
         run: |
@@ -27,31 +27,48 @@ jobs:
           if not m:
               exit(0)
           payload = json.loads(m.group(1))
-          for target in ["community_alerts_malaysia.json", "app/src/main/assets/community_alerts_malaysia.json"]:
-              if not os.path.exists(target):
-                  continue
-              db = json.load(open(target, "r", encoding="utf-8"))
-              alerts_by_id = {a["id"]: a for a in db.get("alerts", [])}
-              for new_a in payload.get("newAlerts", []):
-                  if new_a.get("id"):
-                      alerts_by_id[new_a["id"]] = new_a
-              for vote in payload.get("votes", []):
-                  aid = vote.get("alertId")
-                  if aid in alerts_by_id:
-                      k = "yesVotes" if vote.get("stillActive") else "noVotes"
-                      alerts_by_id[aid][k] = alerts_by_id[aid].get(k, 0) + 1
-              overrides = db.get("speedLimitOverrides", []) + payload.get("speedLimitOverrides", [])
-              db["alerts"] = list(alerts_by_id.values())
-              db["speedLimitOverrides"] = overrides[-500:]
-              db["updatedAt"] = datetime.date.today().isoformat()
-              with open(target, "w", encoding="utf-8") as f:
-                  json.dump(db, f, indent=2)
-                  f.write("\n")
+
+          if payload.get("newAlerts") or payload.get("votes") or payload.get("speedLimitOverrides"):
+              for target in ["community_alerts_malaysia.json", "app/src/main/assets/community_alerts_malaysia.json"]:
+                  if not os.path.exists(target):
+                      continue
+                  db = json.load(open(target, "r", encoding="utf-8"))
+                  alerts_by_id = {a["id"]: a for a in db.get("alerts", [])}
+                  for new_a in payload.get("newAlerts", []):
+                      if new_a.get("id"):
+                          alerts_by_id[new_a["id"]] = new_a
+                  for vote in payload.get("votes", []):
+                      aid = vote.get("alertId")
+                      if aid in alerts_by_id:
+                          k = "yesVotes" if vote.get("stillActive") else "noVotes"
+                          alerts_by_id[aid][k] = alerts_by_id[aid].get(k, 0) + 1
+                  overrides = db.get("speedLimitOverrides", []) + payload.get("speedLimitOverrides", [])
+                  db["alerts"] = list(alerts_by_id.values())
+                  db["speedLimitOverrides"] = overrides[-500:]
+                  db["updatedAt"] = datetime.date.today().isoformat()
+                  with open(target, "w", encoding="utf-8") as f:
+                      json.dump(db, f, indent=2)
+                      f.write("\n")
+
+          if payload.get("verifiedRoads"):
+              for target in ["community_roads_malaysia.json", "app/src/main/assets/community_roads_malaysia.json"]:
+                  if not os.path.exists(target):
+                      continue
+                  rdb = json.load(open(target, "r", encoding="utf-8"))
+                  roads_by_id = {r["id"]: r for r in rdb.get("roads", [])}
+                  for nr in payload.get("verifiedRoads", []):
+                      if nr.get("id"):
+                          roads_by_id[nr["id"]] = nr
+                  rdb["roads"] = list(roads_by_id.values())
+                  rdb["updatedAt"] = datetime.date.today().isoformat()
+                  with open(target, "w", encoding="utf-8") as f:
+                      json.dump(rdb, f, indent=2)
+                      f.write("\n")
           EOF
 
-      - name: Commit & Push Updated Malaysia Alerts Database
+      - name: Commit & Push Updated Malaysia Community Data
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add community_alerts_malaysia.json app/src/main/assets/community_alerts_malaysia.json
-          git diff --staged --quiet || (git commit -m "data(alerts): sync approved community alert from issue #${{ github.event.issue.number }}" && git push origin HEAD:main)
+          git add community_alerts_malaysia.json app/src/main/assets/community_alerts_malaysia.json community_roads_malaysia.json app/src/main/assets/community_roads_malaysia.json
+          git diff --staged --quiet || (git commit -m "data(community): sync approved data from issue #${{ github.event.issue.number }}" && git push origin HEAD:main)

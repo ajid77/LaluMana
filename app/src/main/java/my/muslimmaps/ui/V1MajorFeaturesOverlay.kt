@@ -31,6 +31,8 @@ import my.muslimmaps.navigation.ArrivalConfirmationPrompt
 import my.muslimmaps.navigation.GuidanceState
 import my.muslimmaps.navigation.LiveTrafficGrade
 import my.muslimmaps.navigation.MapVisualTheme
+import my.muslimmaps.navigation.SuddenDecelerationAlert
+import my.muslimmaps.places.TempatKebiasaanEntry
 import my.muslimmaps.analytics.TripAnalyticsJournal
 import my.muslimmaps.navigation.TripSynopsisReport
 import my.muslimmaps.update.GitHubReleaseInfo
@@ -842,14 +844,15 @@ fun CreditsAttributionFooter(modifier: Modifier = Modifier) {
 fun SpeedLimitAndKmhOverlayBadge(
     currentSpeedKmh: Float,
     speedLimitKmh: Int,
+    isLimitVerified: Boolean,
     isOverSpeedLimit: Boolean,
-    isEstimatedLimit: Boolean = false,
     onTapCorrectLimit: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val speedInt = currentSpeedKmh.toInt().coerceAtLeast(0)
-    val safeLimit = speedLimitKmh.coerceIn(20, 130)
-    val overNow = isOverSpeedLimit || (speedInt - safeLimit >= 5)
+    val showVerifiedSign = isLimitVerified && speedLimitKmh in 15..130
+    val safeLimit = if (showVerifiedSign) speedLimitKmh else 0
+    val overNow = showVerifiedSign && (isOverSpeedLimit || (speedInt - safeLimit >= 5))
     val clickableMod = if (onTapCorrectLimit != null) modifier.clickable { onTapCorrectLimit() } else modifier
 
     Surface(
@@ -860,48 +863,49 @@ fun SpeedLimitAndKmhOverlayBadge(
         shadowElevation = 8.dp,
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // Papan tanda putih berbingkai merah HAD LAJU
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = Color.White,
-                border = BorderStroke(2.4.dp, Color(0xFFD32F2F)),
-            ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
+            // Peraturan Ketat v2.5: Papan tanda HAD LAJU HANYA muncul di jalan yang mempunyai maklumat sah (Verified)!
+            if (showVerifiedSign) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color.White,
+                    border = BorderStroke(2.4.dp, Color(0xFFD32F2F)),
                 ) {
-                    Text(
-                        text = "HAD",
-                        fontSize = 8.sp,
-                        lineHeight = 9.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = Color(0xFF1F2937),
-                    )
-                    Text(
-                        text = "LAJU",
-                        fontSize = 8.sp,
-                        lineHeight = 9.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = Color(0xFF1F2937),
-                    )
-                    Text(
-                        text = if (isEstimatedLimit) "~$safeLimit" else safeLimit.toString(),
-                        fontSize = 15.sp,
-                        lineHeight = 17.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = if (isEstimatedLimit) Color(0xFFB45309) else Color(0xFFB71C1C),
-                    )
+                    Column(
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            text = "HAD",
+                            fontSize = 8.sp,
+                            lineHeight = 9.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color(0xFF1F2937),
+                        )
+                        Text(
+                            text = "LAJU",
+                            fontSize = 8.sp,
+                            lineHeight = 9.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color(0xFF1F2937),
+                        )
+                        Text(
+                            text = safeLimit.toString(),
+                            fontSize = 16.sp,
+                            lineHeight = 18.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color(0xFFB71C1C),
+                        )
+                    }
                 }
             }
 
-            // Bacaan Kelajuan Semasa KM/h
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.padding(end = 4.dp),
+                modifier = Modifier.padding(horizontal = 3.dp),
             ) {
                 Text(
                     text = speedInt.toString(),
@@ -931,6 +935,8 @@ fun SpeedLimitAndKmhOverlayBadge(
 fun MapLayerAndRecenterFloatingButtons(
     mapTheme: MapVisualTheme,
     isCameraDetached: Boolean,
+    manualPinModeActive: Boolean = false,
+    onToggleManualPinMode: (() -> Unit)? = null,
     onCycleMapTheme: () -> Unit,
     onRecenterLocation: () -> Unit,
     modifier: Modifier = Modifier,
@@ -940,6 +946,29 @@ fun MapLayerAndRecenterFloatingButtons(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        if (onToggleManualPinMode != null) {
+            Surface(
+                onClick = onToggleManualPinMode,
+                shape = RoundedCornerShape(23.dp),
+                color = if (manualPinModeActive) Color(0xFFD97706) else if (mapTheme.isDark) Color(0xFF1E293B).copy(alpha = 0.95f) else Color.White.copy(alpha = 0.96f),
+                border = BorderStroke(1.4.dp, if (manualPinModeActive) Color.White else Color(0xFFD97706)),
+                shadowElevation = 7.dp,
+                modifier = Modifier.size(46.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Canvas(modifier = Modifier.size(21.dp)) {
+                        val w = size.width
+                        val h = size.height
+                        val tint = if (manualPinModeActive) Color.White else if (mapTheme.isDark) Color(0xFFFDE68A) else Color(0xFFB45309)
+                        val st = Stroke(width = 2.1.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        drawCircle(tint, radius = w * 0.27f, center = Offset(w * 0.5f, h * 0.36f), style = st)
+                        drawCircle(tint, radius = w * 0.09f, center = Offset(w * 0.5f, h * 0.36f))
+                        drawLine(tint, Offset(w * 0.31f, h * 0.54f), Offset(w * 0.5f, h * 0.88f), strokeWidth = 2.1.dp.toPx(), cap = StrokeCap.Round)
+                        drawLine(tint, Offset(w * 0.69f, h * 0.54f), Offset(w * 0.5f, h * 0.88f), strokeWidth = 2.1.dp.toPx(), cap = StrokeCap.Round)
+                    }
+                }
+            }
+        }
         // Butang Lapisan / Tema Peta OSM
         Surface(
             onClick = onCycleMapTheme,
@@ -1486,6 +1515,232 @@ fun FavouritePlacesManagerDialog(
         },
         confirmButton = {
             TextButton(onClick = onDismiss) { Text("Tutup") }
+        },
+    )
+}
+
+
+/**
+ * [15] Amaran Penurunan Kelajuan Mendadak 500m (daripada kelajuan malar >= 65-70 km/j memasuki Zon Kediaman / Sekolah / Hospital)
+ */
+@Composable
+fun SuddenDeceleration500mOverlayBanner(
+    alert: SuddenDecelerationAlert,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
+        color = Color(0xFFB45309).copy(alpha = 0.96f),
+        border = BorderStroke(1.8.dp, Color(0xFFFef08a)),
+        shadowElevation = 8.dp,
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = "KURANGKAN KELAJUAN (${alert.distanceAheadMeters} m): ${alert.zoneTitle}",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.ExtraBold,
+                color = Color(0xFFFef08a),
+                softWrap = true,
+            )
+            Text(
+                text = "Kelajuan semasa ~${alert.cruisingSpeedKmh} km/j -> Sila perlahankan ke ${alert.targetSpeedKmh} km/j",
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.White,
+                softWrap = true,
+            )
+        }
+    }
+}
+
+/**
+ * [16] Lencana Zon Perlahan Semasa (Sekolah 30 km/j / Hospital 20 km/j / Kompaun 15 km/j / Kediaman 30 km/j)
+ */
+@Composable
+fun ActiveSlowZoneOverlayPill(
+    badgeText: String,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(12.dp),
+        color = Color(0xFF7F1D1D).copy(alpha = 0.94f),
+        border = BorderStroke(1.3.dp, Color(0xFFFECACA)),
+        shadowElevation = 6.dp,
+    ) {
+        Text(
+            text = "AWAS: $badgeText",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.ExtraBold,
+            color = Color(0xFFFEF2F2),
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+        )
+    }
+}
+
+/**
+ * [17] Dialog Senarai "Tempat Kebiasaan" Tanpa Had (Ikon Ke-3 Di Atas Skrin Utama)
+ */
+@Composable
+fun TempatKebiasaanMultiListDialog(
+    items: List<TempatKebiasaanEntry>,
+    originPoint: RoutePoint? = null,
+    onSelectPlace: (TempatKebiasaanEntry) -> Unit,
+    onRequestAddNew: () -> Unit,
+    onDeletePlace: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sorted = remember(items, originPoint) {
+        if (originPoint == null) items
+        else items.sortedBy { GeoMath.distanceMeters(originPoint, RoutePoint(it.latitude, it.longitude)) }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "Tempat Kebiasaan (${items.size})",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.ExtraBold,
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 370.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(
+                    onClick = onRequestAddNew,
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD97706)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("+ Tambah Tempat Kebiasaan Baharu", fontWeight = FontWeight.Bold)
+                }
+
+                if (sorted.isEmpty()) {
+                    Text(
+                        text = "Anda boleh menyimpan seberapa banyak Tempat Kebiasaan harian di sini (cth: Sekolah Anak, Masjid Kariah, Rumah Ibu Bapa, Kedai Rutin) dan kesemuanya disimpan dalam Backup Tetapan.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        softWrap = true,
+                    )
+                } else {
+                    sorted.forEach { tk ->
+                        val distLabel = originPoint?.let { orig ->
+                            val m = GeoMath.distanceMeters(orig, RoutePoint(tk.latitude, tk.longitude))
+                            if (m >= 1000.0) String.format(Locale.US, "%.1f km", m / 1000.0) else "${m.toInt()} m"
+                        }
+                        Surface(
+                            onClick = { onSelectPlace(tk) },
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = tk.label,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        softWrap = true,
+                                    )
+                                    val sub = listOfNotNull(distLabel, tk.addressLine.takeIf { it.isNotBlank() }).joinToString(" | ")
+                                    if (sub.isNotBlank()) {
+                                        Text(
+                                            text = sub,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            softWrap = true,
+                                        )
+                                    }
+                                }
+                                TextButton(onClick = { onDeletePlace(tk.id) }) {
+                                    Text("Padam", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Tutup") }
+        },
+    )
+}
+
+/**
+ * [18] Dialog Simpan Pin Lokasi Manual (ke Rumah, Pejabat, Tempat Kebiasaan Tanpa Had, atau Kesukaan)
+ */
+@Composable
+fun SavePinDestinationTargetDialog(
+    initialTitle: String,
+    addressLine: String,
+    onSaveToKesukaan: (String) -> Unit,
+    onSaveToTempatKebiasaan: (String) -> Unit,
+    onSaveToHome: (String) -> Unit,
+    onSaveToOffice: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var customTitle by remember(initialTitle) {
+        mutableStateOf(if (initialTitle == "Pin Pilihan") "" else initialTitle)
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text("Simpan Lokasi Pin Ini", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = customTitle,
+                    onValueChange = { customTitle = it },
+                    singleLine = true,
+                    label = { Text("Nama Lokasi") },
+                    placeholder = { Text("Cth: Rumah Kampung / Sekolah / Kedai") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (addressLine.isNotBlank()) {
+                    Text(addressLine, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, softWrap = true)
+                }
+                Button(
+                    onClick = { onSaveToTempatKebiasaan(customTitle.ifBlank { initialTitle }) },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD97706)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Simpan ke Tempat Kebiasaan (Ikon Atas)", fontWeight = FontWeight.Bold)
+                }
+                Button(
+                    onClick = { onSaveToKesukaan(customTitle.ifBlank { initialTitle }) },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF059669)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Simpan ke Koleksi Kesukaan", fontWeight = FontWeight.Bold)
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { onSaveToHome(customTitle.ifBlank { "Rumah" }) },
+                        modifier = Modifier.weight(1f),
+                    ) { Text("Set Rumah", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold) }
+                    OutlinedButton(
+                        onClick = { onSaveToOffice(customTitle.ifBlank { "Pejabat" }) },
+                        modifier = Modifier.weight(1f),
+                    ) { Text("Set Pejabat", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold) }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Batal") }
         },
     )
 }

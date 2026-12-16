@@ -113,6 +113,7 @@ object SearchPrecisionRanker {
         extractAddress: (T) -> String = { "" },
         extractCategory: (T) -> String = { "" },
         extractPoint: (T) -> RoutePoint,
+        maxRadiusMeters: Double? = null,
     ): List<T> {
         if (items.isEmpty()) return emptyList()
         val tokens = tokenizeQuery(rawQuery)
@@ -138,10 +139,17 @@ object SearchPrecisionRanker {
             RankedHolder(elem, tier, matchedTokens, distM)
         }
 
-        val hasKeywordMatches = evaluated.any { it.tier > 0 }
-        val filtered = if (hasKeywordMatches) evaluated.filter { it.tier > 0 } else evaluated.filterNot {
+        val radiusFiltered = if (origin != null && maxRadiusMeters != null && maxRadiusMeters > 0.0) {
+            evaluated.filter { it.distanceMeters <= maxRadiusMeters }
+        } else {
+            evaluated
+        }
+        if (radiusFiltered.isEmpty()) return emptyList()
+
+        val hasKeywordMatches = radiusFiltered.any { it.tier > 0 }
+        val filtered = if (hasKeywordMatches) radiusFiltered.filter { it.tier > 0 } else radiusFiltered.filterNot {
             extractTitle(it.item).trim().equals("Malaysia", ignoreCase = true)
-        }.ifEmpty { evaluated }
+        }.ifEmpty { radiusFiltered }
 
         return if (origin != null) {
             // Apabila GPS tersedia: utamakan calon yang menepati kata kunci (penuh atau sebahagian),
@@ -177,14 +185,15 @@ object SearchPrecisionRanker {
     fun fetchNearbyOverpassPoisIfApplicable(
         rawQuery: String,
         origin: RoutePoint?,
-        limit: Int = 18,
+        limit: Int = 22,
+        maxRadiusMeters: Double? = null,
     ): List<NearbyPoiHit> {
         if (origin == null) return emptyList()
         val qLow = rawQuery.trim().lowercase(Locale.US)
         if (qLow.length < 2) return emptyList()
 
         val selectorBlock = buildOverpassSelectorForQuery(qLow) ?: return emptyList()
-        val radiusM = 14_000
+        val radiusM = (maxRadiusMeters?.toInt() ?: 16_000).coerceIn(3_000, 30_000)
         val lat = origin.latitude
         val lon = origin.longitude
 

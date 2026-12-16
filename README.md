@@ -15,6 +15,16 @@
 
 
 
+
+## Sorotan Keluaran Utama `v2.5.0` (`versionCode = 250`)
+1. **Carian Langsung Semasa Menaip (*Live Partial-Typing Search Bar*):** Menyenaraikan cadangan lokasi secara automatik sejurus pengguna mula menaip sebahagian nama destinasi (`>= 2` aksara), disusun mengikut padanan kata kunci & koordinat GPS terdekat dahulu.
+2. **Radius Ketat `0 km – 30 km` Bagi Semua Cip Kategori Pantas:** Semua butang kategori pantas (**Makan**, **Stesen Minyak**, **R&R / Parkir**, **Klinik / Hospital**, **Bank / ATM**, dan **Masjid Berdekatan**) dihadkan secara ketat kepada lingkungan **`0 km – 30 km`** dari GPS semasa (manakala **Kesukaan** kekal seluruh Malaysia).
+3. **Koleksi "Tempat Kebiasaan" Tanpa Had & Backup Penuh JSON `v3`:** Ikon ke-3 di bar atas (**Tempat Kebiasaan**) kini menyokong simpanan lokasi rutin tanpa had di samping **Rumah** dan **Pejabat**; kesemuanya termasuk **Kesukaan** disimpan dan dipulihkan terus dalam **Settings Backup v3**.
+4. **Papan Tanda `HAD LAJU` Disahkan Sahaja + Zon Perlahan (`15/20/30 km/j`) + Amaran `500 m` Penurunan Kelajuan Mendadak:** Menyembunyikan papan tanda `HAD LAJU` sepenuhnya pada jalan yang belum mempunyai data sah; memberi amaran **Zon Sekolah (`30 km/j`)**, **Hospital (`20 km/j`)**, dan **Kediaman (`15–30 km/j`)**, serta amaran awal **`500 m`** apabila memandu laju (`>= 65–70 km/j`) menghampiri kawasan kediaman/perlahan.
+5. **Pembelajaran Jalan Baru Belum Dipetakan (`UnplottedRoadLearner` `3–5x` Pemanduan):** Mengesan laluan sah yang belum wujud di atas peta selepas dipandu secara konsisten (`3 hingga 5 kali`), memaparkannya terus di atas peta aplikasi, dan membolehkan perkongsian 1-klik ke repositori GitHub (`community_roads_malaysia.json`) untuk semua pengguna lain.
+6. **Mod Pin Manual Atas Peta (`Direction To` & `Simpan Lokasi`):** Butang terapung Pin Manual & tekan-lama peta dengan tindakan segera **`Direction To`** serta **`Simpan Lokasi`** (*Rumah / Pejabat / Tempat Kebiasaan / Kesukaan*).
+7. **Mod Gelap Penuh Aplikasi (*Dark Mode*) & Keterlihatan Tinggi Peta Malam (`LaluManaTheme`):** Tema gelap anti-silau (automatik mengikut waktu **Maghrib – Syuruk JAKIM**, atau pilihan Gelap/Cerah) berserta penggalak kontras jalan taman, lebuh raya & nama jalan pada peta malam.
+
 ## Kemas Kini Praktikal Musafir Malaysia `v2.1.0` (`versionCode = 210`)
 - **Prinsip Ketat Solat Tamam vs Pilihan Musafir (Qasar/Jamak):** Solat Qasar **tidak akan dilaksanakan sama sekali** apabila pengguna tidak berada dalam Mod Musafir (lalai: *Mod Mukim - Solat Tamam 4/3/2 rakaat*). Apabila perjalanan melepasi jarak dibenarkan (`>= 81 km` / 2 Marhalah), Mod Musafir ditawarkan sebagai **pilihan (*Option*)** satu ketikan (`Aktifkan Mod Musafir` vs `Tukar ke Solat Tamam`), lengkap dengan pilihan *Mod Outstation (<= 3 hari)* dan amaran apabila pulang ke *Rumah Mastautin (`HOME`)*.
 - **Ufuk Waktu Solat 3-Zon JAKIM + Sandaran Astronomi Luar Talian (`MalaysiaAstronomicalPrayerFallback`):** Menilai serentak waktu solat di **Zon Asal**, **Zon Hentian Tengah**, dan **Zon Destinasi** untuk perjalanan rentas negeri (cth. Lembah Klang ke Pantai Timur/Utara/Selatan), lengkap dengan kiraan solar MABIMS/JAKIM luar talian apabila tiada liputan internet.

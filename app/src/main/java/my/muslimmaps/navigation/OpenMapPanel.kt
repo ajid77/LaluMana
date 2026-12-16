@@ -18,6 +18,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.delay
 import my.muslimmaps.mosque.NearbyPrayerPlace
 import my.muslimmaps.traffic.GoogleLiveTrafficRepository
+import my.muslimmaps.ui.NightVisibilityHelper
 import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
@@ -43,6 +44,7 @@ import org.maplibre.android.style.layers.PropertyFactory.iconRotationAlignment
 import org.maplibre.android.style.layers.PropertyFactory.iconSize
 import org.maplibre.android.style.layers.PropertyFactory.lineCap
 import org.maplibre.android.style.layers.PropertyFactory.lineColor
+import org.maplibre.android.style.layers.PropertyFactory.lineDasharray
 import org.maplibre.android.style.layers.PropertyFactory.lineJoin
 import org.maplibre.android.style.layers.PropertyFactory.lineWidth
 import org.maplibre.android.style.layers.PropertyFactory.rasterFadeDuration
@@ -88,6 +90,9 @@ fun OpenMapPanel(
     recenterTrigger: Int = 0,
     onCameraDetachedChange: ((Boolean) -> Unit)? = null,
     traveledFraction: Float = 0f,
+    unplottedRoads: List<LearnedCommunityRoad> = emptyList(),
+    manualPinDropMode: Boolean = false,
+    onMapTapForPin: ((Double, Double) -> Unit)? = null,
     onSelectRouteOnMap: ((Int) -> Unit)? = null,
     onLongPress: (Double, Double) -> Unit,
     onMapReady: (MapLibreMap) -> Unit,
@@ -105,6 +110,8 @@ fun OpenMapPanel(
     val latestGpsLost by rememberUpdatedState(gpsSignalLost)
     val latestLiveTraffic by rememberUpdatedState(liveTrafficEnabled)
     val latestSelectRoute by rememberUpdatedState(onSelectRouteOnMap)
+    val latestManualPinMode by rememberUpdatedState(manualPinDropMode)
+    val latestTapPinCb by rememberUpdatedState(onMapTapForPin)
     val latestDetachedCb by rememberUpdatedState(onCameraDetachedChange)
 
     var map by remember { mutableStateOf<MapLibreMap?>(null) }
@@ -190,10 +197,29 @@ fun OpenMapPanel(
                 Expression.stop(18.5, 32f),
                 Expression.stop(20, 42f),
             )
+            style.addSource(GeoJsonSource("unplotted-roads-src", FeatureCollection.fromFeatures(emptyArray())))
+            style.addLayer(
+                LineLayer("unplotted-roads-casing", "unplotted-roads-src").withProperties(
+                    lineColor(if (theme.isDark) "#064E3B" else "#047857"),
+                    lineWidth(6.5f),
+                    lineCap(Property.LINE_CAP_ROUND),
+                    lineJoin(Property.LINE_JOIN_ROUND),
+                )
+            )
+            style.addLayer(
+                LineLayer("unplotted-roads-line", "unplotted-roads-src").withProperties(
+                    lineColor(if (theme.isDark) "#34D399" else "#10B981"),
+                    lineWidth(3.8f),
+                    lineDasharray(arrayOf(2.2f, 1.4f)),
+                    lineCap(Property.LINE_CAP_ROUND),
+                    lineJoin(Property.LINE_JOIN_ROUND),
+                )
+            )
+
             style.addSource(GeoJsonSource("selected-route", FeatureCollection.fromFeatures(emptyArray())))
             style.addLayer(
                 LineLayer("selected-route-casing", "selected-route").withProperties(
-                    lineColor("#1E40AF"),
+                    lineColor(if (theme.isDark) "#0369A1" else "#1E40AF"),
                     lineWidth(fullRoadCasingWidth),
                     lineCap(Property.LINE_CAP_ROUND),
                     lineJoin(Property.LINE_JOIN_ROUND),
@@ -201,7 +227,7 @@ fun OpenMapPanel(
             )
             style.addLayer(
                 LineLayer("selected-route-layer", "selected-route").withProperties(
-                    lineColor("#2563EB"),
+                    lineColor(if (theme.isDark) "#38BDF8" else "#2563EB"),
                     lineWidth(fullRoadFillWidth),
                     lineCap(Property.LINE_CAP_ROUND),
                     lineJoin(Property.LINE_JOIN_ROUND),
@@ -325,6 +351,7 @@ fun OpenMapPanel(
                 )
             )
 
+            NightVisibilityHelper.enhanceNightMapVisibility(style, theme.isDark)
             lastCarMeshKey = Int.MIN_VALUE
             loadedThemeId = theme.id
             styleGeneration++
@@ -397,6 +424,10 @@ fun OpenMapPanel(
             }
 
             ready.addOnMapClickListener { clickedLatLng ->
+                if (!latestNavActive && latestManualPinMode && latestTapPinCb != null) {
+                    latestTapPinCb?.invoke(clickedLatLng.latitude, clickedLatLng.longitude)
+                    return@addOnMapClickListener true
+                }
                 val routes = latestRoutes
                 val callback = latestSelectRoute
                 if (!latestNavActive && routes.size > 1 && callback != null) {
@@ -503,6 +534,19 @@ fun OpenMapPanel(
             CameraUpdateFactory.newCameraPosition(
                 CameraPosition.Builder().target(LatLng(4.2105, 101.9758)).zoom(5.4).tilt(0.0).build(),
             )
+        )
+    }
+
+    LaunchedEffect(map, styleGeneration, unplottedRoads) {
+        val style = map?.style ?: return@LaunchedEffect
+        val features = unplottedRoads.mapNotNull { road ->
+            if (road.points.size < 2) null
+            else Feature.fromGeometry(
+                LineString.fromLngLats(road.points.map { Point.fromLngLat(it.longitude, it.latitude) })
+            )
+        }
+        style.getSourceAs<GeoJsonSource>("unplotted-roads-src")?.setGeoJson(
+            FeatureCollection.fromFeatures(features.toTypedArray())
         )
     }
 

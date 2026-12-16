@@ -59,6 +59,7 @@ internal class CarHudOverlayView(
 
     private val statusBannerText = TextView(context)
     private val speedCard = LinearLayout(context)
+    private val speedLimitSignBox = LinearLayout(context)
     private val speedValueText = TextView(context)
     private val speedUnitText = TextView(context)
     private val idleQuotePill = TextView(context)
@@ -218,7 +219,7 @@ internal class CarHudOverlayView(
             )
             setPadding(dp(6), dp(5), dp(10), dp(5))
 
-            val limitBox = LinearLayout(context).apply {
+            val limitBox = speedLimitSignBox.apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
                 background = pillBg(
@@ -395,6 +396,27 @@ internal class CarHudOverlayView(
                 )
                 statusBannerText.visibility = VISIBLE
             }
+            snapshot.suddenDecelerationAlert != null -> {
+                val da = snapshot.suddenDecelerationAlert
+                statusBannerText.text = "AWAS ${da.distanceAheadMeters}m: ${da.zoneTitle} - Kurangkan ke ${da.targetSpeedKmh} km/j"
+                statusBannerText.background = pillBg(
+                    fillColor = Color.argb(242, 180, 83, 9),
+                    strokeColor = Color.rgb(254, 240, 138),
+                    radiusPx = dpF(12f),
+                    strokePx = dp(2),
+                )
+                statusBannerText.visibility = VISIBLE
+            }
+            snapshot.activeSlowZoneBadge != null -> {
+                statusBannerText.text = snapshot.activeSlowZoneBadge
+                statusBannerText.background = pillBg(
+                    fillColor = Color.argb(236, 153, 27, 27),
+                    strokeColor = Color.rgb(254, 202, 202),
+                    radiusPx = dpF(12f),
+                    strokePx = dp(1),
+                )
+                statusBannerText.visibility = VISIBLE
+            }
             snapshot.silentRerouteBanner != null -> {
                 statusBannerText.text = snapshot.silentRerouteBanner
                 statusBannerText.background = pillBg(
@@ -412,9 +434,13 @@ internal class CarHudOverlayView(
             speedCard.visibility = VISIBLE
             idleQuotePill.visibility = GONE
             val kmh = snapshot.currentSpeedKmh.toInt().coerceAtLeast(0)
-            val limit = snapshot.currentSpeedLimitKmh.coerceIn(20, 130)
-            val over = snapshot.isOverSpeedLimit || (kmh - limit >= 5)
-            speedUnitText.text = limit.toString()
+            val verified = snapshot.currentSpeedLimitVerified && snapshot.currentSpeedLimitKmh >= 15
+            val limit = if (verified) snapshot.currentSpeedLimitKmh.coerceIn(15, 130) else 0
+            val over = verified && (snapshot.isOverSpeedLimit || (kmh - limit >= 5))
+            speedLimitSignBox.visibility = if (verified) VISIBLE else GONE
+            if (verified) {
+                speedUnitText.text = limit.toString()
+            }
             speedValueText.text = kmh.toString()
             speedValueText.setTextColor(if (over) Color.rgb(255, 82, 82) else Color.WHITE)
             speedCard.background = pillBg(

@@ -44,11 +44,12 @@ internal class CarSettingsScreen(
                 }
                 .build(),
             Row.Builder()
-                .setTitle("Tema Peta OSM: ${snap.mapTheme.titleMs}")
+                .setTitle("Mod Malam & Peta: ${snap.uiDarkMode.shortBadge} (${snap.mapTheme.shortBadge})")
                 .addText("Ketik untuk tukar Cerah Kontras / Malam Gelap / Klasik 3D")
                 .setOnClickListener {
-                    val nextTheme = GuidanceState.cycleMapTheme(carContext)
-                    CarToast.makeText(carContext, "Tema Peta: ${nextTheme.titleMs}", CarToast.LENGTH_SHORT).show()
+                    val nextDark = GuidanceState.cycleUiDarkMode(carContext)
+                    mapRenderer.renderSnapshot(GuidanceState.snapshot)
+                    CarToast.makeText(carContext, nextDark.titleMs, CarToast.LENGTH_SHORT).show()
                     invalidate()
                 }
                 .build(),

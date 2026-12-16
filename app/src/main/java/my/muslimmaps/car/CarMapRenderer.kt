@@ -37,6 +37,8 @@ import my.muslimmaps.navigation.GuidanceSnapshot
 import my.muslimmaps.navigation.GuidanceState
 import my.muslimmaps.navigation.RoutePlan
 import my.muslimmaps.navigation.RoutePoint
+import my.muslimmaps.navigation.UnplottedRoadLearner
+import my.muslimmaps.ui.NightVisibilityHelper
 import my.muslimmaps.navigation.SmoothCarMotionEngine
 import my.muslimmaps.navigation.TrafficCongestionSpan
 import my.muslimmaps.navigation.YELLOW_CAR_IMAGE
@@ -370,10 +372,26 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
                         Expression.stop(18.5, 31f),
                         Expression.stop(20, 40f),
                     )
+                    val isNightCar = GuidanceState.snapshot.mapTheme.isDark
+                    NightVisibilityHelper.enhanceNightMapVisibility(style, isNightCar)
+                    val verifiedRoads = UnplottedRoadLearner.loadAllVerifiedCommunityRoads(carContext)
+                    val roadFeatures = verifiedRoads.mapNotNull { r ->
+                        if (r.points.size < 2) null
+                        else Feature.fromGeometry(LineString.fromLngLats(r.points.map { Point.fromLngLat(it.longitude, it.latitude) }))
+                    }
+                    style.addSource(GeoJsonSource("car-unplotted-roads", FeatureCollection.fromFeatures(roadFeatures.toTypedArray())))
+                    style.addLayer(
+                        LineLayer("car-unplotted-roads-line", "car-unplotted-roads").withProperties(
+                            lineColor(if (isNightCar) "#34D399" else "#059669"),
+                            lineWidth(3.8f),
+                            lineCap(Property.LINE_CAP_ROUND),
+                            lineJoin(Property.LINE_JOIN_ROUND)
+                        )
+                    )
                     style.addSource(GeoJsonSource("car-route", FeatureCollection.fromFeatures(emptyArray())))
                     style.addLayer(
                         LineLayer("car-route-casing", "car-route").withProperties(
-                            lineColor("#1E40AF"),
+                            lineColor(if (GuidanceState.snapshot.mapTheme.isDark) "#0369A1" else "#1E40AF"),
                             lineWidth(carFullCasingW),
                             lineCap(Property.LINE_CAP_ROUND),
                             lineJoin(Property.LINE_JOIN_ROUND)
@@ -381,7 +399,7 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
                     )
                     style.addLayer(
                         LineLayer("car-route-line", "car-route").withProperties(
-                            lineColor("#2563EB"),
+                            lineColor(if (GuidanceState.snapshot.mapTheme.isDark) "#38BDF8" else "#2563EB"),
                             lineWidth(carFullFillW),
                             lineCap(Property.LINE_CAP_ROUND),
                             lineJoin(Property.LINE_JOIN_ROUND)

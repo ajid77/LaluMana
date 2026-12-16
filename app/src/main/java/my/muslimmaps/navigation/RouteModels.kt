@@ -5,6 +5,35 @@ import android.os.SystemClock
 import my.muslimmaps.safety.ApproachingSafetyAlertBanner
 import my.muslimmaps.safety.SafetyVerificationPrompt
 
+enum class AppUiDarkMode(
+    val id: String,
+    val titleMs: String,
+    val shortBadge: String,
+) {
+    AUTO_NIGHT("AUTO_NIGHT", "Auto (Maghrib - Syuruk / Sistem)", "Tema: Auto Malam"),
+    ALWAYS_DARK("ALWAYS_DARK", "Mod Gelap (Mesra Malam)", "Tema: Gelap"),
+    ALWAYS_LIGHT("ALWAYS_LIGHT", "Mod Cerah (Siang)", "Tema: Cerah");
+
+    fun nextMode(): AppUiDarkMode = when (this) {
+        AUTO_NIGHT -> ALWAYS_DARK
+        ALWAYS_DARK -> ALWAYS_LIGHT
+        ALWAYS_LIGHT -> AUTO_NIGHT
+    }
+
+    companion object {
+        fun fromId(id: String?): AppUiDarkMode =
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: AUTO_NIGHT
+    }
+}
+
+data class SuddenDecelerationAlert(
+    val id: Long,
+    val zoneTitle: String,
+    val targetSpeedKmh: Int,
+    val cruisingSpeedKmh: Int,
+    val distanceAheadMeters: Int,
+)
+
 enum class MalaysiaRouteProfile(
     val id: String,
     val titleMs: String,
@@ -243,9 +272,13 @@ data class GuidanceSnapshot(
     val carRollDegrees: Float = 0f,
     val isBraking: Boolean = false,
     val currentSpeedKmh: Float = 0f,
-    val currentSpeedLimitKmh: Int = 60,
+    val currentSpeedLimitKmh: Int = 0,
+    val currentSpeedLimitVerified: Boolean = false,
     val currentSpeedLimitEstimated: Boolean = false,
     val currentSpeedLimitRoadLabel: String = "",
+    val activeSlowZoneBadge: String? = null,
+    val suddenDecelerationAlert: SuddenDecelerationAlert? = null,
+    val uiDarkMode: AppUiDarkMode = AppUiDarkMode.AUTO_NIGHT,
     val isOverSpeedLimit: Boolean = false,
     val remainingDistanceMeters: Double = 0.0,
     val remainingDurationSeconds: Long = 0L,
@@ -356,8 +389,12 @@ object GuidanceState {
                 isBraking = false,
                 currentSpeedKmh = snapshot.currentSpeedKmh,
                 currentSpeedLimitKmh = initialSpeedInfo.limitKmh,
-                currentSpeedLimitEstimated = initialSpeedInfo.isEstimatedStatutory,
+                currentSpeedLimitVerified = initialSpeedInfo.isVerified,
+                currentSpeedLimitEstimated = false,
                 currentSpeedLimitRoadLabel = initialSpeedInfo.roadLabel,
+                activeSlowZoneBadge = initialSpeedInfo.slowZoneBadge,
+                suddenDecelerationAlert = null,
+                uiDarkMode = snapshot.uiDarkMode,
                 isOverSpeedLimit = false,
                 remainingDistanceMeters = plan.distanceMeters,
                 remainingDurationSeconds = plan.effectiveDurationSeconds.toLong(),
@@ -421,8 +458,10 @@ object GuidanceState {
                 currentLocation = cur.currentLocation,
                 bearingDegrees = cur.bearingDegrees,
                 currentSpeedLimitKmh = cur.currentSpeedLimitKmh,
-                currentSpeedLimitEstimated = cur.currentSpeedLimitEstimated,
+                currentSpeedLimitVerified = cur.currentSpeedLimitVerified,
+                currentSpeedLimitEstimated = false,
                 currentSpeedLimitRoadLabel = cur.currentSpeedLimitRoadLabel,
+                uiDarkMode = cur.uiDarkMode,
                 liveTrafficOverlayOn = cur.liveTrafficOverlayOn,
                 mapTheme = cur.mapTheme,
                 routeProfile = cur.routeProfile,
@@ -523,12 +562,14 @@ object GuidanceState {
     private const val KEY_NAV_AUDIO_MODE = "nav_audio_mode"
     private const val KEY_MAP_THEME = "map_visual_theme"
     private const val KEY_ROUTE_PROFILE = "malaysia_route_profile"
+    private const val KEY_UI_DARK_MODE = "app_ui_dark_mode"
 
     fun initAudioMode(context: Context): NavAudioMode {
         val prefs = context.applicationContext.getSharedPreferences(AUDIO_PREFS, Context.MODE_PRIVATE)
         val saved = prefs.getString(KEY_NAV_AUDIO_MODE, NavAudioMode.FULL.id)
         val savedTheme = MapVisualTheme.fromId(prefs.getString(KEY_MAP_THEME, MapVisualTheme.VELA_DAY.id))
         val savedProfile = MalaysiaRouteProfile.fromId(prefs.getString(KEY_ROUTE_PROFILE, MalaysiaRouteProfile.PRACTICAL_FAST.id))
+        val savedDark = AppUiDarkMode.fromId(prefs.getString(KEY_UI_DARK_MODE, AppUiDarkMode.AUTO_NIGHT.id))
         val mode = NavAudioMode.fromId(saved)
         publish(
             snapshot.copy(
@@ -536,9 +577,37 @@ object GuidanceState {
                 voiceMuted = mode == NavAudioMode.SILENT,
                 mapTheme = savedTheme,
                 routeProfile = savedProfile,
+                uiDarkMode = savedDark,
             )
         )
         return mode
+    }
+
+    fun setUiDarkMode(darkMode: AppUiDarkMode, context: Context? = null) {
+        context?.applicationContext
+            ?.getSharedPreferences(AUDIO_PREFS, Context.MODE_PRIVATE)
+            ?.edit()
+            ?.putString(KEY_UI_DARK_MODE, darkMode.id)
+            ?.apply()
+        val syncedMapTheme = when (darkMode) {
+            AppUiDarkMode.ALWAYS_DARK -> MapVisualTheme.VELA_NIGHT
+            AppUiDarkMode.ALWAYS_LIGHT -> if (snapshot.mapTheme == MapVisualTheme.VELA_NIGHT) MapVisualTheme.VELA_DAY else snapshot.mapTheme
+            AppUiDarkMode.AUTO_NIGHT -> snapshot.mapTheme
+        }
+        if (syncedMapTheme != snapshot.mapTheme) {
+            context?.applicationContext
+                ?.getSharedPreferences(AUDIO_PREFS, Context.MODE_PRIVATE)
+                ?.edit()
+                ?.putString(KEY_MAP_THEME, syncedMapTheme.id)
+                ?.apply()
+        }
+        publish(snapshot.copy(uiDarkMode = darkMode, mapTheme = syncedMapTheme))
+    }
+
+    fun cycleUiDarkMode(context: Context? = null): AppUiDarkMode {
+        val next = snapshot.uiDarkMode.nextMode()
+        setUiDarkMode(next, context)
+        return next
     }
 
     fun setRouteProfile(profile: MalaysiaRouteProfile, context: Context? = null) {
@@ -605,8 +674,10 @@ object GuidanceState {
                 currentLocation = snapshot.currentLocation,
                 bearingDegrees = snapshot.bearingDegrees,
                 currentSpeedLimitKmh = snapshot.currentSpeedLimitKmh,
-                currentSpeedLimitEstimated = snapshot.currentSpeedLimitEstimated,
+                currentSpeedLimitVerified = snapshot.currentSpeedLimitVerified,
+                currentSpeedLimitEstimated = false,
                 currentSpeedLimitRoadLabel = snapshot.currentSpeedLimitRoadLabel,
+                uiDarkMode = snapshot.uiDarkMode,
                 liveTrafficOverlayOn = snapshot.liveTrafficOverlayOn,
                 mapTheme = snapshot.mapTheme,
                 routeProfile = snapshot.routeProfile,

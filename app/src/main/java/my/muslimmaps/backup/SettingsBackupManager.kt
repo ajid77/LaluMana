@@ -7,7 +7,9 @@ import androidx.core.content.FileProvider
 import my.muslimmaps.analytics.TripAnalyticsJournal
 import my.muslimmaps.navigation.GuidanceState
 import my.muslimmaps.navigation.HabitualRouteManager
+import my.muslimmaps.navigation.UnplottedRoadLearner
 import my.muslimmaps.places.FavouritePlacesRepository
+import my.muslimmaps.places.QuickTagRepository
 import my.muslimmaps.places.SearchHistoryRepository
 import my.muslimmaps.safety.MalaysiaSafetyAlertRepository
 import my.muslimmaps.traffic.GoogleLiveTrafficRepository
@@ -21,6 +23,8 @@ object SettingsBackupManager {
         "user_settings",
         "doa_kenderaan_prefs",
         "lalumana_quick_tags",
+        "lalumana_favourite_places",
+        "lalumana_unplotted_roads",
     )
 
     fun defaultBackupFileName(): String {
@@ -32,7 +36,7 @@ object SettingsBackupManager {
         val appCtx = context.applicationContext
         val root = JSONObject()
         root.put("app", "LaluMana?")
-        root.put("backupFormatVersion", 2)
+        root.put("backupFormatVersion", 3)
         root.put("createdAtEpochMs", System.currentTimeMillis())
 
         val prefsContainer = JSONObject()
@@ -55,8 +59,10 @@ object SettingsBackupManager {
             prefsContainer.put(bucket, bObj)
         }
         root.put("sharedPreferences", prefsContainer)
-        root.put("searchHistory", SearchHistoryRepository.exportJsonArray(appCtx))
+        root.put("topBarQuickPlaces", QuickTagRepository.exportExplicitBackupObject(appCtx))
         root.put("favouritePlaces", FavouritePlacesRepository.exportJsonArray(appCtx))
+        root.put("unplottedCommunityRoads", UnplottedRoadLearner.exportJsonArray(appCtx))
+        root.put("searchHistory", SearchHistoryRepository.exportJsonArray(appCtx))
         root.put("habitualRoutes", HabitualRouteManager.exportJsonArray(appCtx))
         root.put("safetyAlerts", MalaysiaSafetyAlertRepository.exportJsonObject(appCtx))
         root.put("tripJournal", TripAnalyticsJournal.exportJsonObject(appCtx))
@@ -64,11 +70,14 @@ object SettingsBackupManager {
     }
 
     fun writeBackupToUri(context: Context, targetUri: Uri): Result<String> = runCatching {
-        val json = buildBackupJsonString(context)
-        val out = context.contentResolver.openOutputStream(targetUri)
+        val appCtx = context.applicationContext
+        val json = buildBackupJsonString(appCtx)
+        val out = appCtx.contentResolver.openOutputStream(targetUri)
             ?: error("Tidak dapat membuka lokasi fail simpanan.")
         out.use { it.write(json.toByteArray(Charsets.UTF_8)) }
-        "Tetapan LaluMana? berjaya disimpan ke fail backup!"
+        val tkCount = QuickTagRepository.readAllTempatKebiasaan(appCtx).size
+        val favCount = FavouritePlacesRepository.readAll(appCtx).size
+        "Backup v3 disimpan (termasuk Rumah, Pejabat, $tkCount Tempat Kebiasaan & $favCount Lokasi Kesukaan)!"
     }
 
     fun shareBackupFileQuick(context: Context): Result<String> = runCatching {
@@ -80,7 +89,7 @@ object SettingsBackupManager {
         val send = Intent(Intent.ACTION_SEND).apply {
             type = "application/json"
             putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_SUBJECT, "Backup Tetapan LaluMana?")
+            putExtra(Intent.EXTRA_SUBJECT, "Backup Tetapan LaluMana? v2.5")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         context.startActivity(
@@ -118,22 +127,23 @@ object SettingsBackupManager {
                         "str" -> ed.putString(k, entry.optString("v"))
                     }
                 }
-                ed.apply()
+                ed.commit()
             }
         }
 
-        SearchHistoryRepository.importJsonArray(appCtx, root.optJSONArray("searchHistory"))
+        QuickTagRepository.importExplicitBackupObject(appCtx, root.optJSONObject("topBarQuickPlaces"))
         FavouritePlacesRepository.importJsonArray(appCtx, root.optJSONArray("favouritePlaces"))
+        UnplottedRoadLearner.importJsonArray(appCtx, root.optJSONArray("unplottedCommunityRoads"))
+        SearchHistoryRepository.importJsonArray(appCtx, root.optJSONArray("searchHistory"))
         HabitualRouteManager.importJsonArray(appCtx, root.optJSONArray("habitualRoutes"))
         MalaysiaSafetyAlertRepository.importJsonObject(appCtx, root.optJSONObject("safetyAlerts"))
         TripAnalyticsJournal.importJsonObject(appCtx, root.optJSONObject("tripJournal"))
 
         GuidanceState.initAudioMode(appCtx)
         GoogleLiveTrafficRepository.initAndReadEnabled(appCtx)
-        val musafirId = appCtx.getSharedPreferences("user_settings", Context.MODE_PRIVATE)
-            .getString("musafir_prayer_mode", "JAMAK_TAKDIM") ?: "JAMAK_TAKDIM"
-        GuidanceState.setMusafirMode(musafirId)
 
-        "Alhamdulillah, semua tetapan, lokasi pantas & sejarah LaluMana? berjaya dipulihkan!"
+        val tkCount = QuickTagRepository.readAllTempatKebiasaan(appCtx).size
+        val favCount = FavouritePlacesRepository.readAll(appCtx).size
+        "Tetapan dipulihkan: Rumah, Pejabat, $tkCount Tempat Kebiasaan & $favCount Lokasi Kesukaan!"
     }
 }

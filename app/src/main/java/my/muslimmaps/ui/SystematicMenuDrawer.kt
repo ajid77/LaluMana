@@ -48,7 +48,9 @@ import my.muslimmaps.navigation.DoaKenderaanManager
 import my.muslimmaps.navigation.DoaSettings
 import my.muslimmaps.navigation.DoaTriggerMode
 import my.muslimmaps.navigation.FamousMaleQari
+import my.muslimmaps.navigation.AppUiDarkMode
 import my.muslimmaps.navigation.MapVisualTheme
+import my.muslimmaps.navigation.UnplottedRoadLearner
 import my.muslimmaps.navigation.NavAudioMode
 import my.muslimmaps.prayer.MusafirPrayerMode
 import my.muslimmaps.prayer.MusafirTravelPrefs
@@ -137,6 +139,8 @@ fun SystematicMiniMenuDrawer(
     onToggleScreenAlwaysOn: (Boolean) -> Unit,
     liveTrafficOn: Boolean,
     onToggleLiveTraffic: (Boolean) -> Unit,
+    uiDarkMode: AppUiDarkMode = AppUiDarkMode.AUTO_NIGHT,
+    onSelectUiDarkMode: (AppUiDarkMode) -> Unit = {},
     mapTheme: MapVisualTheme = MapVisualTheme.VELA_DAY,
     onSelectMapTheme: (MapVisualTheme) -> Unit = {},
     routeProfile: MalaysiaRouteProfile = MalaysiaRouteProfile.PRACTICAL_FAST,
@@ -175,6 +179,10 @@ fun SystematicMiniMenuDrawer(
     var openGoogleSearchSub by remember { mutableStateOf(false) }
     var openRouteProfileSub by remember { mutableStateOf(false) }
     var openSafetyRepoSub by remember { mutableStateOf(false) }
+    var openUnplottedRoadsSub by remember { mutableStateOf(false) }
+    var requiredRoadPasses by remember { mutableIntStateOf(UnplottedRoadLearner.getRequiredPasses(context)) }
+    var learnedRoadsTotal by remember { mutableIntStateOf(UnplottedRoadLearner.readLocalLearnedRoads(context).size) }
+    var verifiedRoadsTotal by remember { mutableIntStateOf(UnplottedRoadLearner.loadAllVerifiedCommunityRoads(context).size) }
     var openBackupSub by remember { mutableStateOf(false) }
 
     var nativeGoogleOn by remember { mutableStateOf(GoogleHybridSearchEngine.isNativeGoogleGeocoderEnabled(context)) }
@@ -292,7 +300,7 @@ fun SystematicMiniMenuDrawer(
                                 softWrap = true,
                             )
                             Text(
-                                text = "v2.1.0 | 3-Zon Solat, R&R Sehala & Pilihan Musafir",
+                                text = "v2.5.0 | Mod Gelap, Had Laju Sah, Pin Manual & Jalan Baru",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color(0xFFA7F3D0),
                                 softWrap = true,
@@ -403,6 +411,60 @@ fun SystematicMiniMenuDrawer(
                                     checked = screenAlwaysOn,
                                     onCheckedChange = onToggleScreenAlwaysOn,
                                 )
+                            }
+                        }
+
+                        // Sub-menu 1.2a: Mod Gelap Aplikasi & Peta Malam Mesra Mata (v2.5)
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(7.dp),
+                            ) {
+                                Text(
+                                    text = "Mod Gelap Aplikasi & Peta Malam",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    softWrap = true,
+                                )
+                                Text(
+                                    text = "Mod Auto bertukar secara automatik ke Paparan Gelap & Peta Malam Terang apabila masuk Maghrib hingga Syuruk.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    softWrap = true,
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    listOf(
+                                        AppUiDarkMode.AUTO_NIGHT to "Auto Malam",
+                                        AppUiDarkMode.ALWAYS_DARK to "Gelap",
+                                        AppUiDarkMode.ALWAYS_LIGHT to "Cerah",
+                                    ).forEach { (dMode, dLabel) ->
+                                        val chosen = uiDarkMode == dMode
+                                        Surface(
+                                            onClick = { onSelectUiDarkMode(dMode) },
+                                            shape = RoundedCornerShape(9.dp),
+                                            color = if (chosen) Color(0xFF065F46) else MaterialTheme.colorScheme.surface,
+                                            border = BorderStroke(1.dp, if (chosen) Color(0xFF34D399) else MaterialTheme.colorScheme.outlineVariant),
+                                            modifier = Modifier.weight(1f),
+                                        ) {
+                                            Text(
+                                                text = dLabel,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (chosen) Color.White else MaterialTheme.colorScheme.onSurface,
+                                                textAlign = TextAlign.Center,
+                                                modifier = Modifier.padding(vertical = 6.dp, horizontal = 4.dp),
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
 
@@ -797,6 +859,63 @@ fun SystematicMiniMenuDrawer(
                                     fontWeight = FontWeight.Bold,
                                     softWrap = true,
                                 )
+                            }
+                        }
+
+                        SubMenuAccordionItem(
+                            title = "Pembelajaran Jalan Baru Belum Dipetakan (3-5x)",
+                            valueSummary = "$verifiedRoadsTotal laluan aktif ($learnedRoadsTotal jejak tempatan | Had ${requiredRoadPasses}x)",
+                            expanded = openUnplottedRoadsSub,
+                            onToggle = {
+                                openUnplottedRoadsSub = !openUnplottedRoadsSub
+                                learnedRoadsTotal = UnplottedRoadLearner.readLocalLearnedRoads(context).size
+                                verifiedRoadsTotal = UnplottedRoadLearner.loadAllVerifiedCommunityRoads(context).size
+                            },
+                        ) {
+                            Text(
+                                text = "Apabila anda memandu di kawasan jalan baharu / taman belum dipetakan secara konsisten (3 hingga 5 kali), sistem mengesahkan laluan itu ke atas peta aplikasi & membolehkan ia dikongsi kepada semua pengguna.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                softWrap = true,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                listOf(3, 4, 5).forEach { passesOpt ->
+                                    val isSel = requiredRoadPasses == passesOpt
+                                    Surface(
+                                        onClick = {
+                                            requiredRoadPasses = passesOpt
+                                            UnplottedRoadLearner.setRequiredPasses(context, passesOpt)
+                                            verifiedRoadsTotal = UnplottedRoadLearner.loadAllVerifiedCommunityRoads(context).size
+                                        },
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = if (isSel) Color(0xFF059669) else MaterialTheme.colorScheme.surface,
+                                        border = BorderStroke(1.dp, Color(0xFF059669)),
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Text(
+                                            text = "Sah ${passesOpt}x Lalu",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isSel) Color.White else MaterialTheme.colorScheme.onSurface,
+                                            textAlign = TextAlign.Center,
+                                            modifier = Modifier.padding(vertical = 6.dp),
+                                        )
+                                    }
+                                }
+                            }
+                            Button(
+                                onClick = {
+                                    UnplottedRoadLearner.launchSubmitVerifiedRoadsToGitHub(context)
+                                        .onSuccess { onStatusBannerMessage(it) }
+                                        .onFailure { onStatusBannerMessage(it.localizedMessage ?: "Belum ada laluan baharu") }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF059669)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Kongsi Laluan Baru Terbukti ke Repo GitHub", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                             }
                         }
 
@@ -1441,7 +1560,7 @@ fun SystematicMiniMenuDrawer(
                                     softWrap = true,
                                 )
                                 Text(
-                                    text = "Versi: LaluMana? v2.1.0 | Lesen GNU GPLv3",
+                                    text = "Versi: LaluMana? v2.5.0 | Lesen GNU GPLv3",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = Color(0xFF047857),
                                     fontWeight = FontWeight.SemiBold,
@@ -1481,7 +1600,7 @@ fun SystematicMiniMenuDrawer(
                                                         releaseCheckStatus = "Versi baharu ditemui: ${info.tagName}!"
                                                         onFoundGitHubRelease(info)
                                                     } else {
-                                                        releaseCheckStatus = "Anda sudah menggunakan versi terkini (v2.1.0 / GitHub: ${info.tagName})."
+                                                        releaseCheckStatus = "Anda sudah menggunakan versi terkini (v2.5.0 / GitHub: ${info.tagName})."
                                                     }
                                                 }
                                                 .onFailure { err ->

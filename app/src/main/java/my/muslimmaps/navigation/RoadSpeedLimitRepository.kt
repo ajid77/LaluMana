@@ -11,22 +11,29 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.cos
+import kotlin.math.sin
 
 data class SpeedLimitInfo(
     val limitKmh: Int,
     val roadLabel: String,
-    val fromOsmTag: Boolean,
-    val isCommunityVerified: Boolean = false,
-) {
-    val isEstimatedStatutory: Boolean
-        get() = !fromOsmTag && !isCommunityVerified
-}
+    val isVerified: Boolean,
+    val slowZoneBadge: String? = null,
+)
+
+data class AheadSlowZoneDetection(
+    val targetLimitKmh: Int,
+    val zoneTitleMs: String,
+    val distanceAheadMeters: Int,
+)
 
 object RoadSpeedLimitRepository {
     private data class CachedCell(
         val limitKmh: Int,
         val roadName: String,
-        val fromOsmTag: Boolean,
+        val isVerified: Boolean,
+        val slowZoneBadge: String?,
+        val aheadSlowZone: AheadSlowZoneDetection?,
         val fetchedAtMs: Long,
     )
 
@@ -34,6 +41,7 @@ object RoadSpeedLimitRepository {
     private val inFlightCells = ConcurrentHashMap.newKeySet<String>()
     private val queryExecutor = Executors.newSingleThreadExecutor()
     private val networkBusy = AtomicBoolean(false)
+    private val recentCruiseSpeeds = ArrayDeque<Float>(12)
 
     @Volatile
     private var lastNetworkQueryMs: Long = 0L
@@ -46,22 +54,39 @@ object RoadSpeedLimitRepository {
         gridCache.keys.removeIf { it.startsWith(prefix) }
     }
 
+    fun recordCruiseSpeedSample(speedKmh: Float) {
+        if (!speedKmh.isFinite() || speedKmh < 5f) return
+        synchronized(recentCruiseSpeeds) {
+            if (recentCruiseSpeeds.size >= 10) recentCruiseSpeeds.removeFirst()
+            recentCruiseSpeeds.addLast(speedKmh)
+        }
+    }
+
+    fun currentRollingCruiseKmh(instantSpeedKmh: Float): Float {
+        synchronized(recentCruiseSpeeds) {
+            if (recentCruiseSpeeds.isEmpty()) return instantSpeedKmh
+            return maxOf(recentCruiseSpeeds.average().toFloat(), instantSpeedKmh)
+        }
+    }
+
     fun resolveSpeedLimitNonBlocking(
         here: RoutePoint?,
         currentRoadHint: String,
         carBearingDeg: Float? = null,
     ): SpeedLimitInfo {
-        val fallback = inferMalaysiaStatutoryLimit(currentRoadHint)
-        if (here == null) return fallback
+        val unverifiedFallback = detectKnownSlowZoneFromRoadName(currentRoadHint)
+            ?: SpeedLimitInfo(limitKmh = 0, roadLabel = currentRoadHint.trim(), isVerified = false, slowZoneBadge = null)
+
+        if (here == null) return unverifiedFallback
 
         runCatching {
             val ctx = LaluManaAppHolder.appContext
             MalaysiaSafetyAlertRepository.findSpeedLimitOverride(ctx, here)?.let { ov ->
                 return SpeedLimitInfo(
                     limitKmh = ov.limitKmh,
-                    roadLabel = ov.roadLabel.ifBlank { fallback.roadLabel },
-                    fromOsmTag = true,
-                    isCommunityVerified = true,
+                    roadLabel = ov.roadLabel.ifBlank { currentRoadHint },
+                    isVerified = true,
+                    slowZoneBadge = null,
                 )
             }
             val awasNearby = MalaysiaSafetyAlertRepository.loadAllActiveAlerts(ctx).firstOrNull { a ->
@@ -75,8 +100,8 @@ object RoadSpeedLimitRepository {
                 return SpeedLimitInfo(
                     limitKmh = awasNearby.speedLimitKmh,
                     roadLabel = awasNearby.highwayOrRoad.ifBlank { awasNearby.title },
-                    fromOsmTag = true,
-                    isCommunityVerified = true,
+                    isVerified = true,
+                    slowZoneBadge = "Zon Kamera AWAS ${awasNearby.speedLimitKmh} km/j",
                 )
             }
         }
@@ -87,128 +112,172 @@ object RoadSpeedLimitRepository {
         val key = cellKey(here.latitude, here.longitude, brgBucket)
         val nowMs = System.currentTimeMillis()
         val cached = gridCache[key]
-        if (cached != null && nowMs - cached.fetchedAtMs < 15 * 60_000L) {
+        if (cached != null && nowMs - cached.fetchedAtMs < 12 * 60_000L) {
             return SpeedLimitInfo(
-                limitKmh = cached.limitKmh,
-                roadLabel = cached.roadName.ifBlank { fallback.roadLabel },
-                fromOsmTag = cached.fromOsmTag,
+                limitKmh = if (cached.isVerified) cached.limitKmh else 0,
+                roadLabel = cached.roadName.ifBlank { currentRoadHint },
+                isVerified = cached.isVerified,
+                slowZoneBadge = cached.slowZoneBadge,
             )
         }
 
-        if (nowMs - lastNetworkQueryMs >= 4_500L && inFlightCells.add(key) && networkBusy.compareAndSet(false, true)) {
-            lastNetworkQueryMs = nowMs
-            val lat = here.latitude
-            val lon = here.longitude
-            val hintCopy = currentRoadHint
-            val brgCopy = carBearingDeg
-            queryExecutor.execute {
-                try {
-                    val fetched = fetchBearingAwareOsmSpeedLimit(lat, lon, hintCopy, brgCopy)
-                    if (fetched != null) {
-                        if (gridCache.size > 320) gridCache.clear()
-                        gridCache[key] = fetched
-                    }
-                } catch (_: Throwable) {
-                } finally {
-                    inFlightCells.remove(key)
-                    networkBusy.set(false)
+        triggerBackgroundOverpassVerification(key, here, currentRoadHint, carBearingDeg, nowMs)
+        return unverifiedFallback
+    }
+
+    fun evaluateSuddenDecelerationAheadNonBlocking(
+        here: RoutePoint?,
+        instantSpeedKmh: Float,
+        carBearingDeg: Float?,
+        route: RoutePlan?,
+        stepIndex: Int,
+    ): SuddenDecelerationAlert? {
+        recordCruiseSpeedSample(instantSpeedKmh)
+        if (here == null || instantSpeedKmh < 52f) return null
+        val cruiseKmh = currentRollingCruiseKmh(instantSpeedKmh)
+        if (cruiseKmh < 62f) return null
+
+        if (route != null && route.steps.isNotEmpty()) {
+            var accDist = 0.0
+            val startIdx = stepIndex.coerceIn(0, route.steps.lastIndex)
+            for (idx in startIdx..route.steps.lastIndex) {
+                val st = route.steps[idx]
+                val d = if (idx == startIdx) GeoMath.distanceMeters(here, st.point) else st.distanceMeters
+                accDist += d
+                if (accDist > 580.0) break
+                val slowFromStep = detectKnownSlowZoneFromRoadName(st.road)
+                if (slowFromStep != null && accDist in 110.0..560.0 && (cruiseKmh - slowFromStep.limitKmh) >= 25f) {
+                    return SuddenDecelerationAlert(
+                        id = (st.road.hashCode().toLong() and 0xFFFFFFFFL),
+                        zoneTitle = slowFromStep.slowZoneBadge ?: "Zon Perlahan",
+                        targetSpeedKmh = slowFromStep.limitKmh,
+                        cruisingSpeedKmh = cruiseKmh.toInt(),
+                        distanceAheadMeters = accDist.toInt(),
+                    )
                 }
             }
         }
 
-        return fallback
+        val brgBucket = if (carBearingDeg != null && carBearingDeg.isFinite()) {
+            (((carBearingDeg.toInt() % 360) + 360) % 360) / 45
+        } else 0
+        val cached = gridCache[cellKey(here.latitude, here.longitude, brgBucket)]
+        val ahead = cached?.aheadSlowZone
+        if (ahead != null && ahead.distanceAheadMeters in 110..560 && (cruiseKmh - ahead.targetLimitKmh) >= 25f) {
+            return SuddenDecelerationAlert(
+                id = (ahead.zoneTitleMs.hashCode().toLong() and 0xFFFFFFFFL) + ahead.targetLimitKmh,
+                zoneTitle = ahead.zoneTitleMs,
+                targetSpeedKmh = ahead.targetLimitKmh,
+                cruisingSpeedKmh = cruiseKmh.toInt(),
+                distanceAheadMeters = ahead.distanceAheadMeters,
+            )
+        }
+        return null
     }
 
-    fun inferMalaysiaStatutoryLimit(roadNameRaw: String, highwayClass: String = "", lanesCount: Int = 0): SpeedLimitInfo {
-        val r = roadNameRaw.trim()
-        val rLow = r.lowercase(Locale.US)
-        val hw = highwayClass.lowercase(Locale.US)
-
-        if (rLow.contains("sekolah") || rLow.contains("zon perlahan") || hw == "living_street") {
-            return SpeedLimitInfo(30, r.ifBlank { "Zon Sekolah / Perlahan" }, false)
+    private fun detectKnownSlowZoneFromRoadName(roadRaw: String): SpeedLimitInfo? {
+        val r = roadRaw.trim()
+        if (r.isEmpty()) return null
+        val low = r.lowercase(Locale.US)
+        return when {
+            low.contains("hospital") || low.contains("klinik kesihatan") || low.contains("pusat perubatan") ->
+                SpeedLimitInfo(20, r, isVerified = true, slowZoneBadge = "Zon Hospital (20 km/j)")
+            low.contains("sekolah") || low.contains("sk ") || low.contains("smk ") || low.contains("sjk") || low.contains("tadika") ->
+                SpeedLimitInfo(30, r, isVerified = true, slowZoneBadge = "Zon Sekolah (30 km/j)")
+            low.contains("lorong ") || low.contains("taman ") || low.contains("kampung ") || low.contains("jalan kediaman") ->
+                SpeedLimitInfo(30, r, isVerified = true, slowZoneBadge = "Zon Kediaman (30 km/j)")
+            else -> null
         }
-        if (rLow.contains("plaza tol") || hw.contains("_link") || rLow.contains("ramp") || rLow.contains("susur")) {
-            return SpeedLimitInfo(60, r.ifBlank { "Susur Lebuhraya" }, false)
+    }
+
+    private fun triggerBackgroundOverpassVerification(
+        key: String,
+        here: RoutePoint,
+        roadHint: String,
+        carBearingDeg: Float?,
+        nowMs: Long,
+    ) {
+        if (nowMs - lastNetworkQueryMs < 4_800L) return
+        if (!inFlightCells.add(key)) return
+        if (!networkBusy.compareAndSet(false, true)) {
+            inFlightCells.remove(key)
+            return
         }
-
-        val isExpresswayCode = Regex("\\bE\\d{1,2}\\b").containsMatchIn(r)
-        if (hw == "motorway" || isExpresswayCode || rLow.contains("lebuhraya") || rLow.contains("expressway") || rLow.contains("plus")) {
-            val limit80Urban = listOf("akleh", "smart", "sprint", "kerinchi", "jalan duta", "salak", "connaught")
-                .any { rLow.contains(it) }
-            val limit90Urban = listOf(
-                "ldp", "damansara-puchong", "duke", "besraya", "npe", "pantai baru",
-                "sungai besi", "mrr2", "kesas", "shah alam", "kajang silk", "silk", "skve", "mex"
-            ).any { rLow.contains(it) }
-            val federalHwyFt2 = rLow.contains("lebuhraya persekutuan") || rLow.contains("federal highway") || Regex("\\bFT\\s*2\\b", RegexOption.IGNORE_CASE).containsMatchIn(r)
-
-            val spd = when {
-                federalHwyFt2 || limit80Urban -> 80
-                limit90Urban -> 90
-                else -> 110
+        lastNetworkQueryMs = nowMs
+        val lat = here.latitude
+        val lon = here.longitude
+        queryExecutor.execute {
+            try {
+                val fetched = fetchVerifiedOsmSpeedAndAheadSlowZones(lat, lon, roadHint, carBearingDeg)
+                if (fetched != null) {
+                    if (gridCache.size > 320) gridCache.clear()
+                    gridCache[key] = fetched
+                }
+            } catch (_: Throwable) {
+            } finally {
+                inFlightCells.remove(key)
+                networkBusy.set(false)
             }
-            return SpeedLimitInfo(spd, r.ifBlank { "Lebuhraya Malaysia" }, false)
         }
-
-        if (rLow.contains("lebuh sentosa") || rLow.contains("persiaran sultan salahuddin") || rLow.contains("persiaran perdana")) {
-            return SpeedLimitInfo(70, r, false)
-        }
-        if (rLow.contains("persiaran utara") || rLow.contains("persiaran timur") || rLow.contains("persiaran selatan") || rLow.contains("lebuh wawasan")) {
-            return SpeedLimitInfo(80, r, false)
-        }
-
-        val isFederalCode = Regex("\\b(?:FT\\s*\\d+|Jalan\\s+Persekutuan)\\b", RegexOption.IGNORE_CASE).containsMatchIn(r)
-        if (hw == "trunk" || isFederalCode || rLow.contains("pintasan") || rLow.contains("bypass") || rLow.contains("lebuh ") || rLow.contains("persiaran")) {
-            val inTown = rLow.contains("pekan") || rLow.contains("bandar") || rLow.contains("jalan sultan") || rLow.contains("jalan tuanku")
-            val spd = if (inTown) 60 else if (lanesCount >= 4 || hw == "trunk") 90 else 80
-            return SpeedLimitInfo(spd, r.ifBlank { "Jalan Persekutuan" }, false)
-        }
-
-        val isStateRoadCode = Regex("\\b[BJACDKMNPTR]\\d{1,3}\\b").containsMatchIn(r)
-        if (hw == "primary" || isStateRoadCode) {
-            return SpeedLimitInfo(80, r.ifBlank { "Jalan Utama Negeri" }, false)
-        }
-        if (hw == "secondary") {
-            return SpeedLimitInfo(70, r.ifBlank { "Jalan Sekunder" }, false)
-        }
-        if (hw == "residential" || hw == "unclassified" || rLow.contains("lorong") || rLow.contains("taman") ||
-            rLow.contains("presint") || rLow.contains("kampung") || rLow.contains("seksyen")
-        ) {
-            return SpeedLimitInfo(50, r.ifBlank { "Kawasan Kediaman" }, false)
-        }
-        return SpeedLimitInfo(60, r.ifBlank { "Jalan Bandaran" }, false)
     }
 
-    private fun parseOsmMaxSpeedTag(raw: String?): Int? {
+    private fun projectPointAhead(origin: RoutePoint, bearingDeg: Float, distanceMeters: Double): RoutePoint {
+        val r = 6_371_000.0
+        val brgRad = Math.toRadians(bearingDeg.toDouble())
+        val lat1 = Math.toRadians(origin.latitude)
+        val lon1 = Math.toRadians(origin.longitude)
+        val dByR = distanceMeters / r
+        val lat2 = kotlin.math.asin(sin(lat1) * cos(dByR) + cos(lat1) * sin(dByR) * cos(brgRad))
+        val lon2 = lon1 + kotlin.math.atan2(sin(brgRad) * sin(dByR) * cos(lat1), cos(dByR) - sin(lat1) * sin(lat2))
+        return RoutePoint(Math.toDegrees(lat2), Math.toDegrees(lon2))
+    }
+
+    private fun parseExplicitNumericOsmMaxSpeed(raw: String?): Int? {
         val clean = raw?.trim()?.lowercase(Locale.US).orEmpty()
         if (clean.isEmpty()) return null
-        if (clean.contains("my:motorway")) return 110
-        if (clean.contains("my:trunk") || clean.contains("my:rural")) return 90
-        if (clean.contains("my:urban")) return 60
-        val num = Regex("(\\d{2,3})").find(clean)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: return null
+        val num = Regex("^(\\d{2,3})(?:\\s*(?:km/h|kmh|kph|mph))?$").find(clean)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            ?: return null
         val kmh = if (clean.contains("mph")) (num * 1.60934).toInt() else num
-        return kmh.takeIf { it in 20..130 }
+        return kmh.takeIf { it in 15..130 }
     }
 
-    private fun fetchBearingAwareOsmSpeedLimit(
+    private fun fetchVerifiedOsmSpeedAndAheadSlowZones(
         lat: Double,
         lon: Double,
         roadHint: String,
         carBearingDeg: Float?,
     ): CachedCell? {
+        val herePt = RoutePoint(lat, lon)
+        val ahead450 = if (carBearingDeg != null && carBearingDeg.isFinite()) {
+            projectPointAhead(herePt, carBearingDeg, 450.0)
+        } else herePt
+
         val query = String.format(
             Locale.US,
-            "[out:json][timeout:6];way(around:48,%.6f,%.6f)[\"highway\"];out geom tags 8;",
-            lat,
-            lon,
+            """
+            [out:json][timeout:6];
+            (
+              way(around:44,%.6f,%.6f)["highway"];
+              nwr(around:115,%.6f,%.6f)["amenity"~"^(school|kindergarten|hospital|clinic)$"];
+              nwr(around:160,%.6f,%.6f)["amenity"~"^(school|kindergarten|hospital|clinic)$"];
+              way(around:130,%.6f,%.6f)["highway"~"^(residential|living_street)$"];
+            );
+            out center geom tags 24;
+            """.trimIndent(),
+            lat, lon,
+            lat, lon,
+            ahead450.latitude, ahead450.longitude,
+            ahead450.latitude, ahead450.longitude,
         )
+
         val conn = (URL("https://overpass-api.de/api/interpreter").openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 4_500
-            readTimeout = 5_500
+            readTimeout = 5_800
             doOutput = true
             setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=utf-8")
             setRequestProperty("Accept", "application/json")
-            setRequestProperty("User-Agent", "LaluMana/2.0.0 Android")
+            setRequestProperty("User-Agent", "LaluMana/2.5.0 Android VerifiedSpeed")
         }
         return try {
             val body = "data=" + URLEncoder.encode(query, "UTF-8")
@@ -216,19 +285,57 @@ object RoadSpeedLimitRepository {
             if (conn.responseCode !in 200..299) return null
             val json = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
             val elements = JSONObject(json).optJSONArray("elements") ?: return null
-            if (elements.length() == 0) return null
 
-            val herePt = RoutePoint(lat, lon)
+            var bestVerifiedRoadLimit: Int? = null
+            var bestRoadScore = -1e9
+            var bestRoadName = roadHint
+            var currentSlowZoneLimit: Int? = null
+            var currentSlowZoneLabel: String? = null
+            var aheadSlowCandidate: AheadSlowZoneDetection? = null
+
             val hintLow = roadHint.trim().lowercase(Locale.US)
 
-            data class ScoredWay(val score: Double, val limitKmh: Int, val name: String, val fromTag: Boolean)
-            val candidates = ArrayList<ScoredWay>()
-
             for (i in 0 until elements.length()) {
-                val el = elements.getJSONObject(i)
+                val el = elements.optJSONObject(i) ?: continue
                 val tags = el.optJSONObject("tags") ?: continue
-                val hw = tags.optString("highway")
-                if (hw in listOf("footway", "path", "cycleway", "steps", "pedestrian", "service", "track", "corridor")) continue
+                val amenity = tags.optString("amenity").lowercase(Locale.US)
+                val hw = tags.optString("highway").lowercase(Locale.US)
+                val rawName = listOf(tags.optString("ref").trim(), tags.optString("name").trim())
+                    .filter { it.isNotEmpty() }.distinct().joinToString(" / ")
+
+                val center = el.optJSONObject("center")
+                val elLat = el.optDouble("lat", center?.optDouble("lat") ?: Double.NaN)
+                val elLon = el.optDouble("lon", center?.optDouble("lon") ?: Double.NaN)
+
+                if (amenity in listOf("school", "kindergarten", "hospital", "clinic")) {
+                    val pt = if (elLat.isFinite() && elLon.isFinite()) RoutePoint(elLat, elLon) else continue
+                    val distFromHere = GeoMath.distanceMeters(herePt, pt)
+                    val zLimit = if (amenity in listOf("hospital", "clinic")) 20 else 30
+                    val zTitle = if (amenity in listOf("hospital", "clinic")) {
+                        "Zon Hospital${if (rawName.isNotBlank()) ": $rawName" else ""} (20 km/j)"
+                    } else {
+                        "Zon Sekolah${if (rawName.isNotBlank()) ": $rawName" else ""} (30 km/j)"
+                    }
+
+                    if (distFromHere <= 120.0) {
+                        if (currentSlowZoneLimit == null || zLimit < currentSlowZoneLimit) {
+                            currentSlowZoneLimit = zLimit
+                            currentSlowZoneLabel = zTitle
+                        }
+                    } else if (distFromHere in 140.0..580.0 && carBearingDeg != null && carBearingDeg.isFinite()) {
+                        val brgToZone = GeoMath.bearingDegrees(herePt, pt)
+                        val angle = kotlin.math.abs(GeoMath.shortestSignedAngleDelta(carBearingDeg.toDouble(), brgToZone))
+                        if (angle <= 38.0) {
+                            val dInt = distFromHere.toInt()
+                            if (aheadSlowCandidate == null || dInt < aheadSlowCandidate.distanceAheadMeters) {
+                                aheadSlowCandidate = AheadSlowZoneDetection(zLimit, zTitle, dInt)
+                            }
+                        }
+                    }
+                    continue
+                }
+
+                if (hw.isEmpty() || hw in listOf("footway", "path", "cycleway", "steps", "pedestrian", "track", "corridor")) continue
 
                 val geomArr = el.optJSONArray("geometry")
                 val wayPts = ArrayList<RoutePoint>()
@@ -241,34 +348,78 @@ object RoadSpeedLimitRepository {
                     }
                 }
 
-                val snap = if (wayPts.size >= 2) GeoMath.snapToPolyline(herePt, wayPts, 0) else null
-                val distM = snap?.crossTrackMeters ?: 25.0
+                val snapHere = if (wayPts.size >= 2) GeoMath.snapToPolyline(herePt, wayPts, 0) else null
+                val crossDistHere = snapHere?.crossTrackMeters ?: if (elLat.isFinite() && elLon.isFinite()) {
+                    GeoMath.distanceMeters(herePt, RoutePoint(elLat, elLon))
+                } else 999.0
+
+                if (crossDistHere > 120.0 && hw in listOf("residential", "living_street") && carBearingDeg != null && carBearingDeg.isFinite()) {
+                    val samplePt = wayPts.firstOrNull() ?: if (elLat.isFinite() && elLon.isFinite()) RoutePoint(elLat, elLon) else null
+                    if (samplePt != null) {
+                        val aheadD = GeoMath.distanceMeters(herePt, samplePt)
+                        val angle = kotlin.math.abs(GeoMath.shortestSignedAngleDelta(carBearingDeg.toDouble(), GeoMath.bearingDegrees(herePt, samplePt)))
+                        if (aheadD in 150.0..560.0 && angle <= 32.0) {
+                            val resLim = if (hw == "living_street") 15 else 30
+                            val resTitle = if (hw == "living_street") "Zon Kompaun Perlahan (15 km/j)" else "Kawasan Kediaman${if (rawName.isNotBlank()) " $rawName" else ""} (30 km/j)"
+                            if (aheadSlowCandidate == null || aheadD.toInt() < aheadSlowCandidate.distanceAheadMeters) {
+                                aheadSlowCandidate = AheadSlowZoneDetection(resLim, resTitle, aheadD.toInt())
+                            }
+                        }
+                    }
+                    continue
+                }
+
+                if (crossDistHere > 45.0) continue
 
                 val oneway = tags.optString("oneway") in listOf("yes", "1", "true")
-                if (snap != null && carBearingDeg != null && carBearingDeg.isFinite()) {
-                    val forwardDiff = kotlin.math.abs(GeoMath.shortestSignedAngleDelta(carBearingDeg.toDouble(), snap.segmentBearingDegrees.toDouble()))
-                    val reverseDiff = kotlin.math.abs(GeoMath.shortestSignedAngleDelta(carBearingDeg.toDouble(), (snap.segmentBearingDegrees + 180.0) % 360.0))
-                    val effectiveDiff = if (oneway) forwardDiff else minOf(forwardDiff, reverseDiff)
-                    if (effectiveDiff > 32.0) continue
+                if (snapHere != null && carBearingDeg != null && carBearingDeg.isFinite()) {
+                    val fDiff = kotlin.math.abs(GeoMath.shortestSignedAngleDelta(carBearingDeg.toDouble(), snapHere.segmentBearingDegrees.toDouble()))
+                    val rDiff = kotlin.math.abs(GeoMath.shortestSignedAngleDelta(carBearingDeg.toDouble(), (snapHere.segmentBearingDegrees + 180.0) % 360.0))
+                    val effDiff = if (oneway) fDiff else minOf(fDiff, rDiff)
+                    if (effDiff > 32.0) continue
                 }
 
-                val name = listOf(tags.optString("ref").trim(), tags.optString("name").trim())
-                    .filter { it.isNotEmpty() }.distinct().joinToString(" / ")
-                val lanes = tags.optString("lanes").toIntOrNull() ?: 0
-                val parsedTag = parseOsmMaxSpeedTag(tags.optString("maxspeed"))
-                val finalLim = parsedTag ?: inferMalaysiaStatutoryLimit(name.ifBlank { roadHint }, hw, lanes).limitKmh
-
-                var rankScore = 100.0 - distM * 1.6
-                if (parsedTag != null) rankScore += 28.0
-                if (hintLow.isNotEmpty() && name.lowercase(Locale.US).let { it.contains(hintLow) || hintLow.contains(it.take(6).ifBlank { "?" }) }) {
-                    rankScore += 35.0
+                val explicitMax = parseExplicitNumericOsmMaxSpeed(tags.optString("maxspeed"))
+                val verifiedWayLimit: Int? = when {
+                    explicitMax != null -> explicitMax
+                    hw == "living_street" -> 15
+                    hw == "residential" -> 30
+                    else -> null
                 }
-                if (hw in listOf("motorway", "trunk", "primary")) rankScore += 14.0
-                candidates += ScoredWay(rankScore, finalLim, name.ifBlank { roadHint }, parsedTag != null)
+
+                if (hw == "living_street" && currentSlowZoneLabel == null) {
+                    currentSlowZoneLabel = "Zon Kompaun / Kediaman (15 km/j)"
+                } else if (hw == "residential" && currentSlowZoneLabel == null) {
+                    currentSlowZoneLabel = "Zon Kediaman (30 km/j)"
+                }
+
+                var score = 100.0 - crossDistHere * 1.8
+                if (explicitMax != null) score += 40.0
+                if (hintLow.isNotEmpty() && rawName.lowercase(Locale.US).contains(hintLow.take(7))) score += 30.0
+
+                if (score > bestRoadScore) {
+                    bestRoadScore = score
+                    bestRoadName = rawName.ifBlank { roadHint }
+                    if (verifiedWayLimit != null) {
+                        bestVerifiedRoadLimit = verifiedWayLimit
+                    }
+                }
             }
 
-            val winner = candidates.maxByOrNull { it.score } ?: return null
-            CachedCell(winner.limitKmh, winner.name, winner.fromTag, System.currentTimeMillis())
+            val finalVerifiedLimit: Int? = when {
+                currentSlowZoneLimit != null && bestVerifiedRoadLimit != null -> minOf(currentSlowZoneLimit, bestVerifiedRoadLimit)
+                currentSlowZoneLimit != null -> currentSlowZoneLimit
+                else -> bestVerifiedRoadLimit
+            }
+
+            CachedCell(
+                limitKmh = finalVerifiedLimit ?: 0,
+                roadName = bestRoadName,
+                isVerified = finalVerifiedLimit != null,
+                slowZoneBadge = currentSlowZoneLabel,
+                aheadSlowZone = aheadSlowCandidate,
+                fetchedAtMs = System.currentTimeMillis(),
+            )
         } finally {
             conn.disconnect()
         }

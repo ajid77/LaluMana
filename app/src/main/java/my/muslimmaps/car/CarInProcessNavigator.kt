@@ -18,6 +18,7 @@ import my.muslimmaps.navigation.GeoMath
 import my.muslimmaps.LaluManaAppHolder
 import my.muslimmaps.navigation.GuidanceState
 import my.muslimmaps.navigation.HabitualRouteManager
+import my.muslimmaps.navigation.UnplottedRoadLearner
 import my.muslimmaps.safety.MalaysiaSafetyAlertRepository
 import my.muslimmaps.safety.SafetyVerificationPrompt
 import my.muslimmaps.navigation.NavigationDestination
@@ -132,6 +133,15 @@ internal object CarInProcessNavigator {
         }
         lastPt = rawHere
         HabitualRouteManager.onDriveBreadcrumbFix(rawHere)
+        runCatching {
+            UnplottedRoadLearner.recordDrivingSample(
+                context = LaluManaAppHolder.appContext,
+                here = rawHere,
+                speedKmh = speedKmh,
+                accuracyMeters = if (fix.hasAccuracy()) fix.accuracy else 15f,
+                crossTrackFromKnownRouteMeters = snap?.crossTrackMeters ?: 50.0,
+            )
+        }
 
         val speedMps = if (fix.hasSpeed()) fix.speed.coerceAtLeast(0f) else 0f
         val speedKmh = speedMps * 3.6f
@@ -209,6 +219,13 @@ internal object CarInProcessNavigator {
 
         val roadName = route.steps.getOrNull(step)?.road.orEmpty()
         val speedInfo = RoadSpeedLimitRepository.resolveSpeedLimitNonBlocking(displayPt, roadName, brg)
+        val decelAlert = RoadSpeedLimitRepository.evaluateSuddenDecelerationAheadNonBlocking(
+            here = rawHere,
+            instantSpeedKmh = speedKmh,
+            carBearingDeg = brg,
+            route = route,
+            stepIndex = step,
+        )
         val (aheadSafety, verifyCand) = runCatching {
             MalaysiaSafetyAlertRepository.scanRouteAhead(
                 context = LaluManaAppHolder.appContext,
@@ -252,8 +269,11 @@ internal object CarInProcessNavigator {
                 isBraking = braking,
                 currentSpeedKmh = speedKmh,
                 currentSpeedLimitKmh = limitKmh,
-                currentSpeedLimitEstimated = speedInfo.isEstimatedStatutory,
+                currentSpeedLimitVerified = speedInfo.isVerified,
+                currentSpeedLimitEstimated = false,
                 currentSpeedLimitRoadLabel = speedInfo.roadLabel,
+                activeSlowZoneBadge = speedInfo.slowZoneBadge,
+                suddenDecelerationAlert = decelAlert,
                 approachingSafetyAlert = aheadSafety,
                 safetyVerificationPrompt = verifyPrompt,
                 isOverSpeedLimit = isOver,

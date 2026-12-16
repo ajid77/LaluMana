@@ -58,6 +58,8 @@ class NavigationTrackingService : Service() {
     private var isRerouting = false
     private var activeRerouteJob: Job? = null
     private val spokenSafetyAlertIds = HashSet<String>()
+    private var lastDecelAlertSpokenElapsedMs = 0L
+    private var lastSlowZoneVoiceLabel: String? = null
     private val promptedSafetyVerifyIds = HashSet<String>()
     private var lastRerouteMillis = 0L
     private var lastOffRouteRerouteElapsedMs = 0L
@@ -196,7 +198,8 @@ class NavigationTrackingService : Service() {
             ACTION_STOP_NAVIGATION -> {
                 gpsWatchdogJob?.cancel()
                 gpsSignalLostNotified = false
-                DoaKenderaanManager.stopActivePlayback()
+                UnplottedRoadLearner.flushActiveOffMapTraceIfValid(applicationContext)
+        DoaKenderaanManager.stopActivePlayback()
                 GuidanceState.stop()
                 if (carSessionHolding) {
                     updateForegroundNotification("Android Auto disambungkan")
@@ -704,7 +707,34 @@ class NavigationTrackingService : Service() {
             }
         }
 
+        UnplottedRoadLearner.recordDrivingSample(
+            context = applicationContext,
+            here = rawHere,
+            speedKmh = speedKmh,
+            accuracyMeters = accuracyMeters,
+            crossTrackFromKnownRouteMeters = snap?.crossTrackMeters ?: 50.0,
+        )
         val speedInfo = RoadSpeedLimitRepository.resolveSpeedLimitNonBlocking(displayPoint, activeStepRoad, bearing)
+        val decelWarning = RoadSpeedLimitRepository.evaluateSuddenDecelerationAheadNonBlocking(
+            here = rawHere,
+            instantSpeedKmh = speedKmh,
+            carBearingDeg = bearing,
+            route = route,
+            stepIndex = step,
+        )
+        if (decelWarning != null && !doaInProgress && nowElapsed - lastDecelAlertSpokenElapsedMs >= 55_000L) {
+            lastDecelAlertSpokenElapsedMs = nowElapsed
+            speakInstruction(
+                "Caution. ${decelWarning.zoneTitle} ${decelWarning.distanceAheadMeters} metres ahead. Reduce speed to ${decelWarning.targetSpeedKmh} kilometres per hour.",
+                "nav-decel-500m",
+                isAlert = true,
+            )
+        }
+        val activeSlowLabel = speedInfo.slowZoneBadge
+        if (activeSlowLabel != null && activeSlowLabel != lastSlowZoneVoiceLabel && speedKmh > (speedInfo.limitKmh + 5).coerceAtLeast(25) && !doaInProgress) {
+            lastSlowZoneVoiceLabel = activeSlowLabel
+            speakInstruction("Entering slow zone. Speed limit ${speedInfo.limitKmh} kilometres per hour.", "nav-slow-zone", isAlert = true)
+        }
         val (aheadSafetyBanner, verifyCandidate) = MalaysiaSafetyAlertRepository.scanRouteAhead(
             context = applicationContext,
             here = rawHere,
@@ -729,9 +759,9 @@ class NavigationTrackingService : Service() {
                 expiresAtElapsedMs = nowElapsed + 10_500L,
             )
         }
-        val roadLimitKmh = speedInfo.limitKmh
-        val exceedMargin = speedKmh - roadLimitKmh.toFloat()
-        val rawOverspeed = exceedMargin >= 5.0f
+        val roadLimitKmh = if (speedInfo.isVerified) speedInfo.limitKmh else 0
+        val exceedMargin = if (speedInfo.isVerified && roadLimitKmh > 0) speedKmh - roadLimitKmh.toFloat() else 0f
+        val rawOverspeed = speedInfo.isVerified && roadLimitKmh > 0 && exceedMargin >= 5.0f
 
         var confirmedOverspeed = false
         if (rawOverspeed) {
@@ -770,8 +800,11 @@ class NavigationTrackingService : Service() {
                 isBraking = brakingNow,
                 currentSpeedKmh = speedKmh,
                 currentSpeedLimitKmh = roadLimitKmh,
-                currentSpeedLimitEstimated = speedInfo.isEstimatedStatutory,
+                currentSpeedLimitVerified = speedInfo.isVerified,
+                currentSpeedLimitEstimated = false,
                 currentSpeedLimitRoadLabel = speedInfo.roadLabel,
+                activeSlowZoneBadge = activeSlowLabel,
+                suddenDecelerationAlert = decelWarning,
                 approachingSafetyAlert = aheadSafetyBanner,
                 safetyVerificationPrompt = activeVerifyPrompt,
                 isOverSpeedLimit = confirmedOverspeed,

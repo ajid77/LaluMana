@@ -75,6 +75,7 @@ object GoogleHybridSearchEngine {
         query: String,
         origin: RoutePoint?,
         limit: Int = 10,
+        maxRadiusMeters: Double? = null,
     ): List<HybridPlaceCandidate> = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
         if (trimmed.length < 2) return@withContext emptyList()
@@ -109,6 +110,7 @@ object GoogleHybridSearchEngine {
             extractSubtitle = { it.subtitle },
             extractAddress = { it.fullAddress },
             extractPoint = { RoutePoint(it.latitude, it.longitude) },
+            maxRadiusMeters = maxRadiusMeters,
         ).take(limit)
     }
 

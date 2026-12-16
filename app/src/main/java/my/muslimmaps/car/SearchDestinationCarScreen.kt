@@ -16,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import my.muslimmaps.mosque.NearbyPrayerPlace
@@ -262,14 +263,19 @@ internal class SearchDestinationCarScreen(
         val builder = SearchTemplate.Builder(object : SearchTemplate.SearchCallback {
             override fun onSearchTextChanged(searchText: String) {
                 val trimmed = searchText.trim()
-                val prevCount = historySuggestions.size
                 currentQuery = trimmed
-                hasSubmittedFullQuery = false
-                isSearching = false
                 searchJob?.cancel()
                 refreshHistoryMatches(trimmed)
-                if (trimmed.length <= 2 || historySuggestions.size != prevCount) {
+                if (trimmed.length < 2) {
+                    hasSubmittedFullQuery = false
+                    isSearching = false
                     invalidate()
+                } else {
+                    hasSubmittedFullQuery = true
+                    searchJob = scope.launch {
+                        delay(320)
+                        executeFullSubmittedSearch(trimmed)
+                    }
                 }
             }
 

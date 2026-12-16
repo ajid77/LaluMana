@@ -83,11 +83,15 @@ object FavouritePlacesRepository {
     fun isRoutineOrFavouriteDestination(context: Context, latitude: Double, longitude: Double): Boolean {
         if (findMatchingFavourite(context, latitude, longitude) != null) return true
         val pt = RoutePoint(latitude, longitude)
-        return QuickTagRepository.readAll(context).values.any { tag ->
+        val matchesTopSlots = QuickTagRepository.readAll(context).values.any { tag ->
             val tLat = tag.latitude
             val tLon = tag.longitude
             tag.isConfigured && tLat != null && tLon != null &&
                 GeoMath.distanceMeters(pt, RoutePoint(tLat, tLon)) <= 120.0
+        }
+        if (matchesTopSlots) return true
+        return QuickTagRepository.readAllTempatKebiasaan(context).any { tk ->
+            GeoMath.distanceMeters(pt, RoutePoint(tk.latitude, tk.longitude)) <= 120.0
         }
     }
 
