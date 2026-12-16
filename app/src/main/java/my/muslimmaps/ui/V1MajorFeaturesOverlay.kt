@@ -31,7 +31,9 @@ import my.muslimmaps.navigation.ArrivalConfirmationPrompt
 import my.muslimmaps.navigation.GuidanceState
 import my.muslimmaps.navigation.LiveTrafficGrade
 import my.muslimmaps.navigation.MapVisualTheme
+import my.muslimmaps.analytics.TripAnalyticsJournal
 import my.muslimmaps.navigation.TripSynopsisReport
+import my.muslimmaps.update.GitHubReleaseInfo
 import my.muslimmaps.places.QuickTagSlot
 import my.muslimmaps.places.SavedQuickTag
 import java.time.ZonedDateTime
@@ -592,6 +594,30 @@ fun TripSynopsisFullModal(
                     }
                 }
 
+                val localCtx = LocalContext.current
+                OutlinedButton(
+                    onClick = {
+                        val savedEmail = TripAnalyticsJournal.readRecipientEmail(localCtx)
+                        TripAnalyticsJournal.launchEmailReport(
+                            context = localCtx,
+                            recipientEmail = savedEmail,
+                            isMonthly = false,
+                        )
+                    },
+                    border = BorderStroke(1.3.dp, Color(0xFF059669)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp),
+                ) {
+                    Text(
+                        text = "Emel Ringkasan Kajian Hari Ini (+CSV)",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF065F46),
+                        softWrap = true,
+                    )
+                }
+
                 CreditsAttributionFooter()
                 IconicStreetQuoteText()
 
@@ -970,4 +996,75 @@ fun OpenStreetMapBadgePill(
             modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
         )
     }
+}
+
+
+@Composable
+fun GitHubUpdatePromptDialog(
+    release: GitHubReleaseInfo,
+    onDownloadAutomatically: () -> Unit,
+    onBackupSettingsFirst: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Kemas Kini Baharu: ${release.tagName}",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color(0xFF064E3B),
+                    softWrap = true,
+                )
+                Text(
+                    text = release.title,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color(0xFF059669),
+                    softWrap = true,
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 260.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = release.releaseNotes.take(900),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFF1F2937),
+                    softWrap = true,
+                )
+                OutlinedButton(
+                    onClick = onBackupSettingsFirst,
+                    border = BorderStroke(1.dp, Color(0xFF059669)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = "Simpan Backup Tetapan Dahulu (.json)",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF065F46),
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onDownloadAutomatically,
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF059669)),
+            ) {
+                Text("Muat Turun Automatik", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Nanti")
+            }
+        },
+    )
 }

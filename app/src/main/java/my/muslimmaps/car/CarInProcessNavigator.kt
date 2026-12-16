@@ -4,16 +4,32 @@ import android.content.Context
 import android.location.Location
 import android.media.AudioAttributes
 import android.os.SystemClock
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import my.muslimmaps.navigation.ArrivalConfirmationPrompt
+import my.muslimmaps.navigation.CarOsrmRouter
 import my.muslimmaps.navigation.DoaKenderaanManager
 import my.muslimmaps.navigation.GeoMath
 import my.muslimmaps.navigation.GuidanceState
+import my.muslimmaps.navigation.NavigationDestination
 import my.muslimmaps.navigation.RoadSpeedLimitRepository
 import my.muslimmaps.navigation.RoutePlan
 import my.muslimmaps.navigation.RoutePoint
 import my.muslimmaps.navigation.TripSynopsisReport
+import my.muslimmaps.traffic.GoogleLiveTrafficRepository
 
 internal object CarInProcessNavigator {
+    private val navScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var activeRerouteJob: Job? = null
+    private var offRouteCount: Int = 0
+    private var offRouteFirstMs: Long = 0L
+    private var lastRerouteElapsedMs: Long = 0L
+
     private var cachedRoute: RoutePlan? = null
     private var stepGeomIdx: IntArray = IntArray(0)
     private var lastSegIdx: Int = 0
@@ -33,9 +49,13 @@ internal object CarInProcessNavigator {
     private var overspeedFlagged: Boolean = false
     private var worstSummary: String? = null
     private var worstDelta: Double = 0.0
+    private var pitstopVisited: Boolean = false
 
     fun resetForNewDrive() {
         val nowEl = SystemClock.elapsedRealtime()
+        activeRerouteJob?.cancel()
+        offRouteCount = 0
+        offRouteFirstMs = 0L
         cachedRoute = null
         lastSegIdx = 0
         lastBearing = null
@@ -53,11 +73,12 @@ internal object CarInProcessNavigator {
         overspeedFlagged = false
         worstSummary = null
         worstDelta = 0.0
+        pitstopVisited = false
     }
 
     fun playDoaFromCarContext(context: Context) {
         val navAttrs = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+            .setUsage(AudioAttributes.USAGE_MEDIA)
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
             .build()
         GuidanceState.setDoaBannerActive(true)
@@ -81,6 +102,8 @@ internal object CarInProcessNavigator {
             if (startElapsedMs == 0L) resetForNewDrive()
             cachedRoute = route
             lastSegIdx = 0
+            offRouteCount = 0
+            offRouteFirstMs = 0L
             stepGeomIdx = IntArray(route.steps.size) { idx ->
                 val pt = route.steps[idx].point
                 route.geometry.indices.minByOrNull { GeoMath.distanceMeters(pt, route.geometry[it]) } ?: 0
@@ -90,6 +113,12 @@ internal object CarInProcessNavigator {
         val rawHere = RoutePoint(fix.latitude, fix.longitude)
         val dtMs = (nowEl - lastFixElapsedMs).coerceIn(0L, 12_000L)
         lastFixElapsedMs = nowEl
+
+        route.prayerStopPoint?.let { stopPt ->
+            if (!pitstopVisited && GeoMath.distanceMeters(rawHere, stopPt) < 85.0) {
+                pitstopVisited = true
+            }
+        }
 
         lastPt?.let { prev ->
             val d = GeoMath.distanceMeters(prev, rawHere)
@@ -120,7 +149,27 @@ internal object CarInProcessNavigator {
         val nearestGeom = snap?.segmentIndex ?: 0
         lastSegIdx = nearestGeom
         val crossTrack = snap?.crossTrackMeters ?: 0.0
-        val displayPt = if (snap != null && crossTrack <= 32.0) snap.snappedPoint else rawHere
+
+        val accuracyOk = !fix.hasAccuracy() || fix.accuracy <= 45f
+        val headingDiv = if (snap != null && fix.hasBearing() && speedKmh >= 8.0f) {
+            kotlin.math.abs(GeoMath.shortestSignedAngleDelta(snap.segmentBearingDegrees.toDouble(), fix.bearing.toDouble()))
+        } else 0.0
+        val turnedAway = headingDiv >= 50.0 && (crossTrack >= 10.0 || speedKmh >= 14.0f)
+        val offThreshold = if (speedKmh > 65f) 36.0 else 26.0
+
+        if (accuracyOk && (turnedAway || crossTrack > offThreshold)) {
+            if (offRouteCount == 0) offRouteFirstMs = nowEl
+            offRouteCount++
+            val confirmed = (offRouteCount >= 2 && (nowEl - offRouteFirstMs) >= 1_400L) || crossTrack > 55.0
+            if (confirmed && (nowEl - lastRerouteElapsedMs) >= 5_500L) {
+                triggerImmediateCarReroute(rawHere, route)
+            }
+        } else if (!turnedAway && crossTrack <= offThreshold - 6.0) {
+            offRouteCount = 0
+            offRouteFirstMs = 0L
+        }
+
+        val displayPt = if (snap != null && crossTrack <= 26.0 && !turnedAway) snap.snappedPoint else rawHere
 
         var step = cur.stepIndex.coerceIn(0, route.steps.lastIndex)
         if (step == 0 && route.steps.size > 1 && route.steps[0].maneuver.equals("depart", ignoreCase = true)) step = 1
@@ -135,6 +184,7 @@ internal object CarInProcessNavigator {
         } else ratioDur.coerceAtLeast((remMeters / 11.5).toLong())
 
         val rawBrg = when {
+            turnedAway && fix.hasBearing() -> fix.bearing
             snap != null && crossTrack <= 24.0 -> snap.segmentBearingDegrees
             fix.hasBearing() && speedMps > 2.0f -> fix.bearing
             snap != null -> snap.segmentBearingDegrees
@@ -209,6 +259,57 @@ internal object CarInProcessNavigator {
                     ),
                 )
             )
+        }
+    }
+
+    private fun triggerImmediateCarReroute(here: RoutePoint, oldRoute: RoutePlan) {
+        activeRerouteJob?.cancel()
+        lastRerouteElapsedMs = SystemClock.elapsedRealtime()
+        offRouteCount = 0
+        offRouteFirstMs = 0L
+        val keepStop = if (oldRoute.isPrayerStopRoute && !pitstopVisited) oldRoute.prayerStopPoint else null
+        GuidanceState.setSilentRerouteBanner("Mengira laluan baharu ikut arah terkini...")
+
+        activeRerouteJob = navScope.launch {
+            runCatching {
+                val fetched = CarOsrmRouter.fetchRoute(
+                    origin = here,
+                    destination = NavigationDestination(
+                        name = oldRoute.destinationName,
+                        latitude = oldRoute.destination.latitude,
+                        longitude = oldRoute.destination.longitude,
+                    ),
+                    preservePitstopPoint = keepStop,
+                    preservePitstopName = oldRoute.prayerStopMosqueName,
+                    preserveBadge = oldRoute.routeBadge,
+                    preserveNote = oldRoute.prayerStopDetail,
+                )
+                if (GuidanceState.snapshot.liveTrafficOverlayOn) {
+                    withContext(Dispatchers.IO) {
+                        GoogleLiveTrafficRepository.enrichRoutesWithLiveTraffic(
+                            origin = here,
+                            destination = fetched.destination,
+                            plans = listOf(fetched),
+                        ).firstOrNull() ?: fetched
+                    }
+                } else fetched
+            }.onSuccess { newPlan ->
+                if (GuidanceState.snapshot.active) {
+                    GuidanceState.start(
+                        plan = newPlan,
+                        origin = here,
+                        showDoaBanner = GuidanceState.snapshot.doaBannerActive,
+                        keepRerouteNotice = null,
+                    )
+                    GuidanceState.setSilentRerouteBanner("Laluan dikira semula")
+                    delay(3_500L)
+                    if (GuidanceState.snapshot.silentRerouteBanner == "Laluan dikira semula") {
+                        GuidanceState.setSilentRerouteBanner(null)
+                    }
+                }
+            }.onFailure {
+                GuidanceState.setSilentRerouteBanner(null)
+            }
         }
     }
 }

@@ -348,19 +348,39 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
                     style.addImage(CAR_PRAYER_PIN_IMAGE, createPrayerStopPinBitmap())
                     style.addImage(YELLOW_CAR_IMAGE, createYellowCarBitmap())
 
+                    val carFullCasingW = Expression.interpolate(
+                        Expression.exponential(1.5f),
+                        Expression.zoom(),
+                        Expression.stop(10, 10f),
+                        Expression.stop(13, 14f),
+                        Expression.stop(15, 20f),
+                        Expression.stop(17, 27f),
+                        Expression.stop(18.5, 35f),
+                        Expression.stop(20, 44f),
+                    )
+                    val carFullFillW = Expression.interpolate(
+                        Expression.exponential(1.5f),
+                        Expression.zoom(),
+                        Expression.stop(10, 7.5f),
+                        Expression.stop(13, 11f),
+                        Expression.stop(15, 16.5f),
+                        Expression.stop(17, 23.5f),
+                        Expression.stop(18.5, 31f),
+                        Expression.stop(20, 40f),
+                    )
                     style.addSource(GeoJsonSource("car-route", FeatureCollection.fromFeatures(emptyArray())))
                     style.addLayer(
                         LineLayer("car-route-casing", "car-route").withProperties(
-                            lineColor("#0D47A1"),
-                            lineWidth(11.5f),
+                            lineColor("#1E40AF"),
+                            lineWidth(carFullCasingW),
                             lineCap(Property.LINE_CAP_ROUND),
                             lineJoin(Property.LINE_JOIN_ROUND)
                         )
                     )
                     style.addLayer(
                         LineLayer("car-route-line", "car-route").withProperties(
-                            lineColor("#42A5F5"),
-                            lineWidth(7.5f),
+                            lineColor("#2563EB"),
+                            lineWidth(carFullFillW),
                             lineCap(Property.LINE_CAP_ROUND),
                             lineJoin(Property.LINE_JOIN_ROUND)
                         )
@@ -368,8 +388,8 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
                     style.addSource(GeoJsonSource("car-route-traffic-src", FeatureCollection.fromFeatures(emptyArray())))
                     style.addLayer(
                         LineLayer("car-route-traffic-layer", "car-route-traffic-src").withProperties(
-                            lineColor(Expression.toColor(Expression.get("trafficColor"))),
-                            lineWidth(7.8f),
+                            lineColor("#DC2626"),
+                            lineWidth(carFullFillW),
                             lineCap(Property.LINE_CAP_ROUND),
                             lineJoin(Property.LINE_JOIN_ROUND)
                         )
@@ -730,7 +750,7 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
             val style = map.style ?: return@runOnMain
 
             style.getLayer(CAR_TRAFFIC_LAYER)?.setProperties(
-                visibility(if (state.liveTrafficOverlayOn) Property.VISIBLE else Property.NONE)
+                visibility(if (state.liveTrafficOverlayOn && !state.active) Property.VISIBLE else Property.NONE)
             )
 
             val nowMs = System.currentTimeMillis()
@@ -752,10 +772,10 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
                 )
                 val isPrayerRoute = activeRoute?.isPrayerStopRoute == true
                 style.getLayerAs<LineLayer>("car-route-casing")?.setProperties(
-                    lineColor(if (isPrayerRoute) "#064E3B" else "#0D47A1")
+                    lineColor(if (isPrayerRoute) "#064E3B" else "#1E40AF")
                 )
                 style.getLayerAs<LineLayer>("car-route-line")?.setProperties(
-                    lineColor(if (isPrayerRoute) "#10B981" else "#42A5F5")
+                    lineColor(if (isPrayerRoute) "#059669" else "#2563EB")
                 )
             }
 

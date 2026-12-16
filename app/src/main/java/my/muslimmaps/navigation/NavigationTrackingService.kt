@@ -54,6 +54,7 @@ class NavigationTrackingService : Service() {
     private var offRouteCount = 0
     private var offRouteFirstElapsedMs = 0L
     private var isRerouting = false
+    private var activeRerouteJob: Job? = null
     private var lastRerouteMillis = 0L
     private var lastOffRouteRerouteElapsedMs = 0L
     private var lastTrafficRecheckMillis = 0L
@@ -159,6 +160,7 @@ class NavigationTrackingService : Service() {
     private fun handleUtteranceFinished(utteranceId: String?) {
         if (utteranceId == DOA_UTTERANCE_ID) {
             doaInProgress = false
+            DoaKenderaanManager.releaseMusicPausingFocus()
             serviceScope.launch {
                 tts?.language = Locale.UK
                 tts?.setPitch(1.0f)
@@ -569,23 +571,25 @@ class NavigationTrackingService : Service() {
         val speedMps = if (fix.hasSpeed()) fix.speed.coerceAtLeast(0f) else 0f
         val speedKmh = speedMps * 3.6f
 
-        // Peraturan Waze: jangan ganggu dengan re-route terlalu kerap; abaikan jika GPS lemah/hilang atau tersasar sekejap
+        // Re-route Segera v1.4.0 sejurus kenderaan menukar arah (> 50 darjah menyimpang) atau keluar jalan (> 26m/36m)
         val crossTrackDist = snap?.crossTrackMeters ?: 0.0
-        val offRouteThreshold = if (speedKmh > 65f) 85.0 else 65.0
-        val goodFixForReroute = accuracyMeters <= 38f && !gpsSignalLostNotified && (nowElapsed - lastValidGpsElapsedMs < 5_000L)
-        if (goodFixForReroute && crossTrackDist > offRouteThreshold) {
-            if (offRouteCount == 0) {
-                offRouteFirstElapsedMs = nowElapsed
-            }
+        val offRouteThreshold = if (speedKmh > 65f) 36.0 else 26.0
+        val headingDivergenceDeg = if (snap != null && fix.hasBearing() && speedKmh >= 8.0f) {
+            kotlin.math.abs(GeoMath.shortestSignedAngleDelta(snap.segmentBearingDegrees.toDouble(), fix.bearing.toDouble()))
+        } else 0.0
+        val turnedAwayFromRoute = headingDivergenceDeg >= 50.0 && (crossTrackDist >= 10.0 || speedKmh >= 14.0f)
+        val goodFixForReroute = accuracyMeters <= 45f && !gpsSignalLostNotified && (nowElapsed - lastValidGpsElapsedMs < 5_000L)
+
+        if (goodFixForReroute && (turnedAwayFromRoute || crossTrackDist > offRouteThreshold)) {
+            if (offRouteCount == 0) offRouteFirstElapsedMs = nowElapsed
             offRouteCount++
-            val sustainedOffRoute = offRouteCount >= 5 && (nowElapsed - offRouteFirstElapsedMs) >= OFF_ROUTE_CONFIRM_MS
-            val movingOrFar = !fix.hasSpeed() || speedMps >= 1.8f || crossTrackDist > 110.0
-            if (sustainedOffRoute && movingOrFar && !isRerouting &&
-                (nowElapsed - lastOffRouteRerouteElapsedMs) >= OFF_ROUTE_COOLDOWN_MS
-            ) {
+            val fastConfirmed = (turnedAwayFromRoute && offRouteCount >= 2 && (nowElapsed - offRouteFirstElapsedMs) >= 1_200L) ||
+                (offRouteCount >= 2 && (nowElapsed - offRouteFirstElapsedMs) >= OFF_ROUTE_CONFIRM_MS) ||
+                crossTrackDist > 55.0
+            if (fastConfirmed && (nowElapsed - lastOffRouteRerouteElapsedMs) >= OFF_ROUTE_COOLDOWN_MS) {
                 triggerSilentOffRouteReroute(here = rawHere, oldRoute = route)
             }
-        } else if (crossTrackDist <= offRouteThreshold - 10.0) {
+        } else if (!turnedAwayFromRoute && crossTrackDist <= offRouteThreshold - 6.0) {
             offRouteCount = 0
             offRouteFirstElapsedMs = 0L
         }
@@ -841,12 +845,14 @@ class NavigationTrackingService : Service() {
         here: RoutePoint,
         oldRoute: RoutePlan,
     ) {
+        activeRerouteJob?.cancel()
         isRerouting = true
         val nowEl = SystemClock.elapsedRealtime()
         lastOffRouteRerouteElapsedMs = nowEl
         lastRerouteMillis = System.currentTimeMillis()
         val keepStop = if (oldRoute.isPrayerStopRoute && !pitstopVisited) oldRoute.prayerStopPoint else null
-        serviceScope.launch {
+        GuidanceState.setSilentRerouteBanner("Mengira laluan baharu ikut arah terkini...")
+        activeRerouteJob = serviceScope.launch {
             runCatching {
                 val fetched = CarOsrmRouter.fetchRoute(
                     origin = here,
@@ -1050,8 +1056,8 @@ class NavigationTrackingService : Service() {
         private const val HIGHWAY_CRUISING_THRESHOLD_KMH = 80f
         private const val JAM_ALERT_COOLDOWN_MS = 90_000L
         private const val GPS_LOST_GRACE_MS = 15_000L
-        private const val OFF_ROUTE_CONFIRM_MS = 6_000L
-        private const val OFF_ROUTE_COOLDOWN_MS = 45_000L
+        private const val OFF_ROUTE_CONFIRM_MS = 1_600L
+        private const val OFF_ROUTE_COOLDOWN_MS = 5_500L
         const val ACTION_STOP_NAVIGATION = "my.muslimmaps.navigation.STOP"
         const val ACTION_HOLD_FOR_CAR = "my.muslimmaps.navigation.HOLD_FOR_CAR"
         const val ACTION_RELEASE_CAR = "my.muslimmaps.navigation.RELEASE_CAR"

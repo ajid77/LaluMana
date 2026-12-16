@@ -84,8 +84,15 @@ import my.muslimmaps.navigation.OpenMapPanel
 import my.muslimmaps.navigation.OsrmRoutingRepository
 import my.muslimmaps.navigation.RoutePlan
 import my.muslimmaps.navigation.RoutePoint
+import my.muslimmaps.analytics.TripAnalyticsJournal
+import my.muslimmaps.backup.SettingsBackupManager
+import my.muslimmaps.offline.MalaysiaOfflineMapManager
 import my.muslimmaps.places.MalaysiaOfflineGazetteer
 import my.muslimmaps.places.QuickTagRepository
+import my.muslimmaps.places.SearchHistoryRepository
+import my.muslimmaps.ui.GitHubUpdatePromptDialog
+import my.muslimmaps.update.GitHubReleaseInfo
+import my.muslimmaps.update.GitHubReleaseUpdater
 import my.muslimmaps.places.QuickTagSlot
 import my.muslimmaps.places.SavedQuickTag
 import my.muslimmaps.prayer.*
@@ -703,13 +710,54 @@ private fun LaluManaHome(
     var guidanceSnapshot by remember { mutableStateOf(GuidanceState.snapshot) }
 
     var query by remember { mutableStateOf("") }
+    var hasSubmittedFullSearch by remember { mutableStateOf(false) }
     var mosqueOnlyFilter by remember { mutableStateOf(false) }
     var suggestions by remember { mutableStateOf<List<PlaceSuggestion>>(emptyList()) }
     var showSuggestions by remember { mutableStateOf(false) }
     var searchingSuggestions by remember { mutableStateOf(false) }
     var suppressSuggestionFetch by remember { mutableStateOf(false) }
-
+    var availableGitHubRelease by remember { mutableStateOf<GitHubReleaseInfo?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
+
+    val saveBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json"),
+    ) { targetUri ->
+        if (targetUri != null) {
+            SettingsBackupManager.writeBackupToUri(context, targetUri)
+                .onSuccess { msg -> message = msg }
+                .onFailure { err -> message = "Gagal menyimpan backup: ${err.localizedMessage}" }
+        }
+    }
+
+    val restoreBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { sourceUri ->
+        if (sourceUri != null) {
+            SettingsBackupManager.restoreBackupFromUri(context, sourceUri)
+                .onSuccess { msg ->
+                    musafirMode = MusafirPrayerMode.fromId(prefs.getString("musafir_prayer_mode", MusafirPrayerMode.JAMAK_TAKDIM.id))
+                    musafirDistanceKm = prefs.getInt("musafir_threshold_km", 81).coerceIn(40, 300)
+                    manualMusafirOverride = prefs.getBoolean("manual_musafir_override", false)
+                    screenAlwaysOnEnabled = prefs.getBoolean("screen_always_on", true)
+                    showMosqueIconUnderSearch = prefs.getBoolean("show_nearby_mosque_icon_under_search", true)
+                    doaSettings = DoaKenderaanManager.readSettings(context)
+                    quickTags = QuickTagRepository.readAll(context)
+                    message = msg
+                }
+                .onFailure { err -> message = "Restore gagal: ${err.localizedMessage}" }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (GitHubReleaseUpdater.isAutoCheckEnabled(context)) {
+            delay(2_200L)
+            GitHubReleaseUpdater.checkLatestRelease().onSuccess { releaseInfo ->
+                if (releaseInfo.isNewerThanInstalled && !GitHubReleaseUpdater.wasTagDismissed(context, releaseInfo.tagName)) {
+                    availableGitHubRelease = releaseInfo
+                }
+            }
+        }
+    }
     var reportMenu by remember { mutableStateOf(false) }
     var droppedReportPoint by remember { mutableStateOf<Pair<Double, Double>?>(null) }
     var now by remember { mutableStateOf(ZonedDateTime.now(MALAYSIA_ZONE)) }
@@ -1001,8 +1049,11 @@ private fun LaluManaHome(
         }
     }
 
-    // Carian cadangan destinasi secara langsung (atau masjid berdekatan apabila mod masjid diaktifkan)
-    LaunchedEffect(query, mosqueOnlyFilter, mosqueList) {
+    // Carian v1.4.0:
+    // - Semasa menaip pada keyboard (hasSubmittedFullSearch == false), HANYA tunjukkan Sejarah Carian Jalan
+    //   sejurus 1 atau 2 aksara huruf ditaip tanpa sebarang pop-up luar yang mengganggu penaipan penuh!
+    // - Carian penuh pilihan lokasi/jalan hanya dibuka selepas pengguna menekan butang Cari / Enter (submitDirectSearch).
+    LaunchedEffect(query, mosqueOnlyFilter, mosqueList, hasSubmittedFullSearch) {
         if (suppressSuggestionFetch) return@LaunchedEffect
         val trimmed = query.trim()
 
@@ -1052,7 +1103,7 @@ private fun LaluManaHome(
             return@LaunchedEffect
         }
 
-        if (trimmed.length < 2) {
+        if (trimmed.isEmpty()) {
             suggestions = emptyList()
             showSuggestions = false
             searchingSuggestions = false
@@ -1060,6 +1111,28 @@ private fun LaluManaHome(
         }
 
         val originPt = location?.let { RoutePoint(it.latitude, it.longitude) }
+        val historyMatches = SearchHistoryRepository.matchForTyping(context, trimmed, originPt, limit = 6)
+            .map { (entry, distM) ->
+                PlaceSuggestion(
+                    id = entry.id,
+                    title = entry.title,
+                    subtitle = listOfNotNull("Sejarah Carian", entry.subtitle.takeIf { it.isNotBlank() }).joinToString(" | "),
+                    latitude = entry.latitude,
+                    longitude = entry.longitude,
+                    distanceMeters = distM,
+                    isMosque = entry.isMosque,
+                    categoryLabel = "Sejarah Carian",
+                    fullAddress = entry.subtitle,
+                )
+            }
+
+        if (!hasSubmittedFullSearch) {
+            suggestions = historyMatches
+            showSuggestions = historyMatches.isNotEmpty()
+            searchingSuggestions = false
+            return@LaunchedEffect
+        }
+
         val offlineInstantMatches = MalaysiaOfflineGazetteer.search(trimmed, originPt, limit = 5).map { (place, distM) ->
             PlaceSuggestion(
                 id = "off_${place.name.hashCode()}",
@@ -1089,7 +1162,7 @@ private fun LaluManaHome(
             }
         }.getOrDefault(emptyList())
 
-        val combined = mergeSuggestions(localMosqueMatches, mergeSuggestions(remoteMatches, offlineInstantMatches))
+        val combined = mergeSuggestions(historyMatches, mergeSuggestions(localMosqueMatches, mergeSuggestions(remoteMatches, offlineInstantMatches)))
         suggestions = combined
         if (combined.isNotEmpty()) {
             lastSearchResults = combined
@@ -1187,7 +1260,16 @@ private fun LaluManaHome(
 
     fun selectSuggestionForPreview(item: PlaceSuggestion) {
         suppressSuggestionFetch = true
+        hasSubmittedFullSearch = false
         query = item.title
+        SearchHistoryRepository.recordSelection(
+            context = context,
+            title = item.title,
+            subtitle = item.fullAddress?.takeIf { it.isNotBlank() } ?: item.subtitle,
+            latitude = item.latitude,
+            longitude = item.longitude,
+            isMosque = item.isMosque,
+        )
         previewDestinationOnMap(
             title = item.title,
             lat = item.latitude,
@@ -1353,24 +1435,55 @@ private fun LaluManaHome(
     fun submitDirectSearch(searchText: String = query) {
         val trimmed = searchText.trim()
         if (trimmed.isBlank() && !mosqueOnlyFilter) return
-        if (suggestions.isNotEmpty()) {
-            selectSuggestionForPreview(suggestions.first())
-            return
-        }
         focusManager.clearFocus()
-        showSuggestions = false
+        suppressSuggestionFetch = true
+        hasSubmittedFullSearch = true
         scope.launch {
             searchingSuggestions = true
             routeError = null
             message = null
             try {
+                val originPt = location?.let { RoutePoint(it.latitude, it.longitude) }
+                val hist = SearchHistoryRepository.matchForTyping(context, trimmed, originPt, limit = 4).map { (entry, distM) ->
+                    PlaceSuggestion(
+                        id = entry.id,
+                        title = entry.title,
+                        subtitle = listOfNotNull("Sejarah Carian", entry.subtitle.takeIf { it.isNotBlank() }).joinToString(" | "),
+                        latitude = entry.latitude,
+                        longitude = entry.longitude,
+                        distanceMeters = distM,
+                        isMosque = entry.isMosque,
+                        categoryLabel = "Sejarah Carian",
+                        fullAddress = entry.subtitle,
+                    )
+                }
+                val offlineMosques = MalaysiaOfflineMapManager.searchOfflineMosquesByText(context, trimmed, originPt, limit = 8).map { m ->
+                    PlaceSuggestion(
+                        id = "offmosque_${m.id}",
+                        title = m.name,
+                        subtitle = "Masjid / Surau OSM Malaysia",
+                        latitude = m.latitude,
+                        longitude = m.longitude,
+                        distanceMeters = if (originPt != null) m.distanceMeters.toDouble() else null,
+                        isMosque = true,
+                        categoryLabel = "Masjid / Surau Offline OSM",
+                        fullAddress = "${m.name}, Malaysia",
+                    )
+                }
                 val effectiveQuery = if (mosqueOnlyFilter && trimmed.isEmpty()) "masjid berdekatan" else trimmed
                 val results = withContext(Dispatchers.IO) { fetchAutocompleteSuggestions(effectiveQuery, location) }
-                val listToUse = if (mosqueOnlyFilter) results.filter { it.isMosque }.ifEmpty { results } else results
+                val combined = mergeSuggestions(hist, mergeSuggestions(offlineMosques, results))
+                val listToUse = if (mosqueOnlyFilter) combined.filter { it.isMosque }.ifEmpty { combined } else combined
                 if (listToUse.isEmpty()) error("Tiada lokasi ditemui untuk '$effectiveQuery'")
                 suggestions = listToUse
                 lastSearchResults = listToUse
-                selectSuggestionForPreview(listToUse.first())
+                // Apabila pengguna selesai menaip penuh & menekan Cari:
+                // Paparkan senarai pilihan jalan/destinasi dahulu supaya pengguna boleh pilih dengan tepat!
+                if (listToUse.size == 1) {
+                    selectSuggestionForPreview(listToUse.first())
+                } else {
+                    showSuggestions = true
+                }
             } catch (error: Exception) {
                 routeError = "Carian gagal: ${error.message.orEmpty()}"
             } finally {
@@ -1580,6 +1693,7 @@ private fun LaluManaHome(
                                     }
                                 } else {
                                     Surface(
+                                        onClick = { submitDirectSearch(query) },
                                         shape = RoundedCornerShape(12.dp),
                                         color = Color(0xFF059669),
                                         modifier = Modifier.size(34.dp),
@@ -1620,6 +1734,7 @@ private fun LaluManaHome(
                                         value = query,
                                         onValueChange = { next ->
                                             suppressSuggestionFetch = false
+                                            hasSubmittedFullSearch = false
                                             query = next
                                         },
                                         textStyle = MaterialTheme.typography.bodyLarge.copy(
@@ -1646,6 +1761,7 @@ private fun LaluManaHome(
                                     Surface(
                                         onClick = {
                                             suppressSuggestionFetch = true
+                                            hasSubmittedFullSearch = false
                                             query = ""
                                             if (!mosqueOnlyFilter) {
                                                 suggestions = emptyList()
@@ -1737,8 +1853,8 @@ private fun LaluManaHome(
                         Surface(
                             onClick = {
                                 mosqueOnlyFilter = false
-                                suppressSuggestionFetch = false
                                 query = searchKw
+                                submitDirectSearch(searchKw)
                             },
                             shape = RoundedCornerShape(14.dp),
                             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
@@ -2684,7 +2800,7 @@ private fun LaluManaHome(
                                     softWrap = true,
                                 )
                                 Text(
-                                    text = "v1.3.0",
+                                    text = "v1.4.0",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = Color(0xFF059669),
                                     fontWeight = FontWeight.Bold,
@@ -3045,6 +3161,13 @@ private fun LaluManaHome(
                 prompt = arrivalPrompt,
                 onConfirmYes = {
                     GuidanceState.confirmArrivalAndShowSynopsis()
+                    GuidanceState.snapshot.completedTripSynopsis?.let { doneSynopsis ->
+                        TripAnalyticsJournal.recordCompletedTrip(
+                            context = context,
+                            synopsis = doneSynopsis,
+                            musafirMode = musafirMode.id,
+                        )
+                    }
                     context.stopService(Intent(context, NavigationTrackingService::class.java))
                 },
                 onNotYet = {
@@ -3099,6 +3222,25 @@ private fun LaluManaHome(
         if (showAndroidAutoDialog) {
             AndroidAutoReadinessDialog(
                 onDismiss = { showAndroidAutoDialog = false },
+            )
+        }
+
+        availableGitHubRelease?.let { rel ->
+            GitHubUpdatePromptDialog(
+                release = rel,
+                onDownloadAutomatically = {
+                    availableGitHubRelease = null
+                    GitHubReleaseUpdater.startAutomaticApkDownload(context, rel)
+                        .onSuccess { msg -> message = msg }
+                        .onFailure { err -> message = "Muat turun gagal: ${err.localizedMessage}" }
+                },
+                onBackupSettingsFirst = {
+                    saveBackupLauncher.launch(SettingsBackupManager.defaultBackupFileName())
+                },
+                onDismiss = {
+                    GitHubReleaseUpdater.markTagDismissed(context, rel.tagName)
+                    availableGitHubRelease = null
+                },
             )
         }
 
@@ -3159,6 +3301,20 @@ private fun LaluManaHome(
                         lastSearchResults = local
                         showSuggestions = true
                     }
+                },
+                currentGpsLocation = location,
+                onRequestSaveBackupFile = {
+                    saveBackupLauncher.launch(SettingsBackupManager.defaultBackupFileName())
+                },
+                onRequestRestoreBackupFile = {
+                    restoreBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                },
+                onFoundGitHubRelease = { found ->
+                    showMainHamburgerMenu = false
+                    availableGitHubRelease = found
+                },
+                onStatusBannerMessage = { statusMsg ->
+                    message = statusMsg
                 },
                 onDismiss = { showMainHamburgerMenu = false },
             )
@@ -4097,7 +4253,7 @@ private fun fetchOverpassElementTags(
     conn.doOutput = true
     conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=utf-8")
     conn.setRequestProperty("Accept", "application/json")
-    conn.setRequestProperty("User-Agent", "LaluMana/1.3.0 Android")
+    conn.setRequestProperty("User-Agent", "LaluMana/1.4.0 Android")
     return try {
         val body = "data=" + URLEncoder.encode(query, Charsets.UTF_8.name())
         conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
@@ -4173,7 +4329,7 @@ private fun requestNominatimJson(url: String): String? {
     conn.readTimeout = 7000
     conn.setRequestProperty("Accept", "application/json")
     conn.setRequestProperty("Accept-Language", "ms,en")
-    conn.setRequestProperty("User-Agent", "LaluMana/1.3.0 Android")
+    conn.setRequestProperty("User-Agent", "LaluMana/1.4.0 Android")
     return try {
         if (conn.responseCode !in 200..299) null
         else conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
@@ -4282,6 +4438,19 @@ private suspend fun fetchAutocompleteSuggestions(
     origin: Location?,
 ): List<PlaceSuggestion> = coroutineScope {
     val originPt = origin?.let { RoutePoint(it.latitude, it.longitude) }
+    val offlineMosqueHits = MalaysiaOfflineMapManager.searchOfflineMosquesByText(context = LaluManaAppHolder.appContext, query = query, origin = originPt, limit = 8).map { m ->
+        PlaceSuggestion(
+            id = "offm_${m.id}",
+            title = m.name,
+            subtitle = "Masjid / Surau Offline OSM Malaysia",
+            latitude = m.latitude,
+            longitude = m.longitude,
+            distanceMeters = if (originPt != null) m.distanceMeters.toDouble() else null,
+            isMosque = true,
+            categoryLabel = "Masjid / Surau Offline OSM",
+            fullAddress = "${m.name}, Malaysia",
+        )
+    }
     val offlineFallback = MalaysiaOfflineGazetteer.search(query, originPt, limit = 6).map { (place, distM) ->
         PlaceSuggestion(
             id = "off_${place.name.hashCode()}",
@@ -4298,7 +4467,7 @@ private suspend fun fetchAutocompleteSuggestions(
     val nominatimDeferred = async { runCatching { queryNominatimSuggestions(query, origin) }.getOrDefault(emptyList()) }
     val photonDeferred = async { runCatching { queryPhotonSuggestions(query, origin) }.getOrDefault(emptyList()) }
     val online = mergeSuggestions(nominatimDeferred.await(), photonDeferred.await())
-    mergeSuggestions(online, offlineFallback)
+    mergeSuggestions(offlineMosqueHits, mergeSuggestions(online, offlineFallback))
 }
 
 private fun queryNominatimSuggestions(query: String, origin: Location?): List<PlaceSuggestion> {
@@ -4309,7 +4478,7 @@ private fun queryNominatimSuggestions(query: String, origin: Location?): List<Pl
     connection.readTimeout = 7000
     connection.setRequestProperty("Accept", "application/json")
     connection.setRequestProperty("Accept-Language", "ms,en")
-    connection.setRequestProperty("User-Agent", "LaluMana/1.3.0 Android")
+    connection.setRequestProperty("User-Agent", "LaluMana/1.4.0 Android")
     return try {
         if (connection.responseCode !in 200..299) return emptyList()
         val arr = JSONArray(connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })
@@ -4385,7 +4554,7 @@ private fun queryPhotonSuggestions(query: String, origin: Location?): List<Place
     connection.connectTimeout = 6000
     connection.readTimeout = 6000
     connection.setRequestProperty("Accept", "application/json")
-    connection.setRequestProperty("User-Agent", "LaluMana/1.3.0 Android")
+    connection.setRequestProperty("User-Agent", "LaluMana/1.4.0 Android")
     return try {
         if (connection.responseCode !in 200..299) return emptyList()
         val root = JSONObject(connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })

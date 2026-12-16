@@ -170,19 +170,39 @@ fun OpenMapPanel(
                 )
             }
 
+            val fullRoadCasingWidth = Expression.interpolate(
+                Expression.exponential(1.5f),
+                Expression.zoom(),
+                Expression.stop(10, 10f),
+                Expression.stop(13, 14f),
+                Expression.stop(15, 20f),
+                Expression.stop(17, 28f),
+                Expression.stop(18.5, 36f),
+                Expression.stop(20, 46f),
+            )
+            val fullRoadFillWidth = Expression.interpolate(
+                Expression.exponential(1.5f),
+                Expression.zoom(),
+                Expression.stop(10, 7.5f),
+                Expression.stop(13, 11f),
+                Expression.stop(15, 16.5f),
+                Expression.stop(17, 24f),
+                Expression.stop(18.5, 32f),
+                Expression.stop(20, 42f),
+            )
             style.addSource(GeoJsonSource("selected-route", FeatureCollection.fromFeatures(emptyArray())))
             style.addLayer(
                 LineLayer("selected-route-casing", "selected-route").withProperties(
-                    lineColor("#1D4ED8"),
-                    lineWidth(12.5f),
+                    lineColor("#1E40AF"),
+                    lineWidth(fullRoadCasingWidth),
                     lineCap(Property.LINE_CAP_ROUND),
                     lineJoin(Property.LINE_JOIN_ROUND),
                 )
             )
             style.addLayer(
                 LineLayer("selected-route-layer", "selected-route").withProperties(
-                    lineColor("#3B82F6"),
-                    lineWidth(8.2f),
+                    lineColor("#2563EB"),
+                    lineWidth(fullRoadFillWidth),
                     lineCap(Property.LINE_CAP_ROUND),
                     lineJoin(Property.LINE_JOIN_ROUND),
                 )
@@ -190,8 +210,8 @@ fun OpenMapPanel(
             style.addSource(GeoJsonSource("selected-route-traffic", FeatureCollection.fromFeatures(emptyArray())))
             style.addLayer(
                 LineLayer("selected-route-traffic-layer", "selected-route-traffic").withProperties(
-                    lineColor(Expression.toColor(Expression.get("trafficColor"))),
-                    lineWidth(8.4f),
+                    lineColor("#DC2626"),
+                    lineWidth(fullRoadFillWidth),
                     lineCap(Property.LINE_CAP_ROUND),
                     lineJoin(Property.LINE_JOIN_ROUND),
                 )
@@ -771,15 +791,13 @@ fun OpenMapPanel(
         )
         val isPrayerSelected = activePlan?.isPrayerStopRoute == true
         style.getLayerAs<LineLayer>("selected-route-casing")?.setProperties(
-            lineColor(if (isPrayerSelected) "#064E3B" else "#1D4ED8"),
-            lineWidth(12.5f),
+            lineColor(if (isPrayerSelected) "#064E3B" else "#1E40AF"),
         )
         style.getLayerAs<LineLayer>("selected-route-layer")?.setProperties(
-            lineColor(if (isPrayerSelected) "#10B981" else "#3B82F6"),
-            lineWidth(8.2f),
+            lineColor(if (isPrayerSelected) "#059669" else "#2563EB"),
         )
         style.getLayer("google-traffic-layer")?.setProperties(
-            visibility(if (liveTrafficEnabled) Property.VISIBLE else Property.NONE),
+            visibility(if (liveTrafficEnabled && !navigationActive) Property.VISIBLE else Property.NONE),
         )
         val congestionFc = if (liveTrafficEnabled && activePlan != null && activePlan.trafficSpans.isNotEmpty()) {
             GoogleLiveTrafficRepository.buildCongestionFeatureCollection(

@@ -1,7 +1,7 @@
 # LaluMana?
 
 [![Build LaluMana APK](https://github.com/ajid77/lalumana/actions/workflows/android.yml/badge.svg)](https://github.com/ajid77/lalumana/actions/workflows/android.yml)
-[![Release](https://img.shields.io/badge/Version-v1.3.0-059669.svg)](https://github.com/ajid77/lalumana/releases)
+[![Release](https://img.shields.io/badge/Version-v1.4.0-059669.svg)](https://github.com/ajid77/lalumana/releases)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-green.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Android%20%7C%20Android%20Auto-blue.svg)](#5-sokongan-penuh-android-auto--headunit-reloaded-hur)
 
@@ -12,13 +12,25 @@
 ---
 
 
-## Sorotan Keluaran Mutakhir `v1.3.0` (`versionCode = 130`)
+
+## Sorotan Keluaran Mutakhir `v1.4.0` (`versionCode = 140`)
+1. **Peta Offline Malaysia (OpenStreetMap) & Pangkalan Data Penuh Masjid/Surau (`MalaysiaOfflineMapManager`):** Muat turun jubin peta vektor OSM mengikut zon negeri Malaysia atau 35 km sekitar GPS semasa, lengkap dengan ribuan titik Masjid, Surau, Musolla & Surau R&R (termasuk poligon bangunan OSM `way`/`relation`).
+2. **Re-Route Segera Sejurus Tukar Arah:** Pengesanan songsang arah pemanduan (`>= 50°`) dan sisihan jalan (`26m/36m`) mengira semula laluan baharu dalam masa ~1.4 saat pada Telefon dan HUR.
+3. **Warna Tunggal Memenuhi Keseluruhan Jalan & Tindihan Merah Kesesakan Sahaja:** Lebar laluan aktif mengikut zum penuh jalan dalam satu warna bersih (`#2563EB` / `#059669`), ditindih warna **Merah (`#DC2626`)** hanya pada bahagian jalan yang sesak dan kembali ke warna asal sejurus kesesakan dilepasi.
+4. **Taip Penuh Papan Kekunci Tanpa Gangguan Pop-up:** Papan kekunci pada Telefon, Android Auto & HUR tidak diganggu oleh pop-up semasa menaip penuh nama destinasi sehingga butang *Cari / Enter* ditekan.
+5. **Sejarah Carian Jalan 1–2 Aksara (`SearchHistoryRepository`):** Menyimpan sejarah jalan yang dicari dan memaparkannya serta-merta apabila pengguna menaip 1 atau 2 huruf pertama.
+6. **Bacaan Doa Menghentikan Lagu Aktif (`AUDIOFOCUS_GAIN_TRANSIENT`):** Menghentikan seketika (*pause*) Spotify, YouTube Music & pemain media Android Auto / HUR sepanjang Qari membaca Doa Menaiki Kenderaan.
+7. **Simpan, Backup & Restore Tetapan (`SettingsBackupManager`):** Eksport dan pulihkan semua tetapan, lokasi pantas, sejarah carian & jurnal perjalanan melalui fail `.json`.
+8. **Semakan Automatik Release Baharu GitHub (`GitHubReleaseUpdater`):** Menyemak `github.com/ajid77/LaluMana` untuk keluaran baharu dan memuat turun APK secara automatik.
+9. **Kajian & Emel Ringkasan Perjalanan Harian / Bulanan (`TripAnalyticsJournal`):** Hantar laporan analitik penuh berserta dataset CSV perjalanan harian atau bulanan terus ke emel pilihan pengguna.
+
+## Sorotan Keluaran Mutakhir `v1.4.0` (`versionCode = 140`)
 - **Kestabilan Penuh HeadUnit Reloaded (HUR) & Android Auto (`SafeCarTemplates` + `ActionsConstraints`):** Mematuhi sepenuhnya kekangan tindakan primer & had tajuk `androidx.car.app:1.7.0`, menambah kebenaran `androidx.car.app.MAP_TEMPLATES`, mengeluarkan sesi `FEATURE_CLUSTER` yang konflik, serta melengkapkan semua skrin kereta dengan pemulihan templat anti-ranap.
 - **Enjin Peta Kereta `TextureView` (`textureMode(true)`) & `MainThread`:** Mengelakkan konflik *nested SurfaceView / Vulkan swapchain* di dalam `VirtualDisplay Presentation` pada Head Unit Android 10+.
 - **Perlindungan Servis Latar Belakang Android 14/15 (`safePromoteToForeground`):** Menghalang ralat `ForegroundServiceStartNotAllowedException` apabila HUR disambungkan ketika skrin telefon terkunci, disokong oleh `CarInProcessNavigator`.
 - **Pangkalan Data Lokasi Luar Talian Malaysia (`MalaysiaOfflineGazetteer`):** Carian serta-merta (<5 ms) untuk ~90 bandar, pekan, lapangan terbang, universiti & masjid utama seluruh Malaysia (termasuk Putrajaya, Banting, KLIA, Shah Alam, Melaka, JB, Ipoh, Kuantan, Kota Bharu, Kuching, Kota Kinabalu) walaupun ketika rangkaian pejabat/firewall menyekat pelayan carian luar.
 
-## Apa Yang Baharu Dalam `v1.3.0` (Keluaran Mutakhir)
+## Apa Yang Baharu Dalam `v1.4.0` (Keluaran Mutakhir)
 
 1. **Algoritma *End-of-Time* Jamak Takdim & Jamak Takhir (Format Masa 12 Jam `AM/PM` Sepenuhnya):**
    - **Jamak Takhir:** Mengira keseluruhan tempoh masa sebenar sehingga **tamat waktu kedua** *(contoh: memandu jam `1:00 PM` waktu Zohor dengan Maghrib `7:30 PM` memberikan baki tempoh keseluruhan `6 jam 30 minit` sehingga Maghrib)*. Mengingatkan pemandu memasang niat Jamak Takhir sebelum waktu pertama tamat dan mengutamakan **Laluan Terpantas (Terus)** selagi ETA tiba sebelum waktu kedua berakhir.
@@ -62,7 +74,7 @@
 
 ## Muat Turun & Pemasangan APK
 
-1. Buka halaman [**GitHub Releases**](https://github.com/ajid77/lalumana/releases) dan muat turun **`LaluMana-debug.apk`** daripada keluaran terkini **`v1.3.0`**.
+1. Buka halaman [**GitHub Releases**](https://github.com/ajid77/lalumana/releases) dan muat turun **`LaluMana-debug.apk`** daripada keluaran terkini **`v1.4.0`**.
 2. Pasang pada peranti Android anda, buka **LaluMana?**, dan benarkan akses **Lokasi (Precise)** serta **Notifikasi**.
 
 ### Bina Sendiri Dari Kod Sumber (Build From Source)
@@ -77,7 +89,7 @@ Fail APK dijana di: `app/build/outputs/apk/debug/app-debug.apk`.
 
 ---
 
-## Struktur Modul Kod Sumber (`v1.3.0`)
+## Struktur Modul Kod Sumber (`v1.4.0`)
 
 - `app/src/main/java/my/muslimmaps/MainActivity.kt` — Skrin utama Jetpack Compose, carian & cip POI OpenStreetMap, pemilih laluan `Takdim`/`Takhir`, dan penyelarasan *overlay*.
 - `app/src/main/java/my/muslimmaps/ui/SystematicMenuDrawer.kt` — Ikon Tiga Line Mini penjuru atas kiri (*Tetapan*, *Perjalanan*, *Perihal aplikasi*) & petikan ikonik bawah skrin.

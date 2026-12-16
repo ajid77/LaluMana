@@ -10,6 +10,7 @@ import androidx.car.app.model.ListTemplate
 import androidx.car.app.model.MessageTemplate
 import androidx.car.app.model.Row
 import androidx.car.app.model.Template
+import my.muslimmaps.analytics.TripAnalyticsJournal
 import my.muslimmaps.navigation.GuidanceState
 import my.muslimmaps.navigation.MandatoryRerouteNotice
 import my.muslimmaps.navigation.NavigationTrackingService
@@ -38,6 +39,13 @@ internal class ArrivalCarScreen(
                 }
                 val synopsis = GuidanceState.snapshot.completedTripSynopsis
                 if (synopsis != null) {
+                    runCatching {
+                        TripAnalyticsJournal.recordCompletedTrip(
+                            context = carContext,
+                            synopsis = synopsis,
+                            musafirMode = GuidanceState.snapshot.musafirModeId,
+                        )
+                    }
                     runCatching { screenManager.pop() }
                     runCatching { screenManager.push(TripSynopsisCarScreen(carContext, synopsis, onFinished)) }
                 } else {

@@ -2,7 +2,10 @@ package my.muslimmaps.navigation
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.MediaPlayer
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
@@ -123,6 +126,60 @@ object DoaKenderaanManager {
     @Volatile
     private var playbackSessionToken: Long = 0L
 
+    @Volatile
+    private var activeAudioManager: AudioManager? = null
+
+    @Volatile
+    private var activeExclusiveFocusReq: AudioFocusRequest? = null
+
+    private val focusChangeListener = AudioManager.OnAudioFocusChangeListener { }
+
+    private fun acquireMusicPausingFocus(context: Context): AudioAttributes {
+        releaseMusicPausingFocus()
+        val am = context.applicationContext.getSystemService(AudioManager::class.java)
+        activeAudioManager = am
+        val speechMediaAttrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+        if (am != null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                    .setAudioAttributes(speechMediaAttrs)
+                    .setWillPauseWhenDucked(true)
+                    .setAcceptsDelayedFocusGain(false)
+                    .setOnAudioFocusChangeListener(focusChangeListener, mainHandler)
+                    .build()
+                activeExclusiveFocusReq = req
+                runCatching { am.requestAudioFocus(req) }
+            } else {
+                @Suppress("DEPRECATION")
+                runCatching {
+                    am.requestAudioFocus(
+                        focusChangeListener,
+                        AudioManager.STREAM_MUSIC,
+                        AudioManager.AUDIOFOCUS_GAIN_TRANSIENT,
+                    )
+                }
+            }
+        }
+        return speechMediaAttrs
+    }
+
+    fun releaseMusicPausingFocus() {
+        val am = activeAudioManager
+        val req = activeExclusiveFocusReq
+        activeExclusiveFocusReq = null
+        if (am != null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && req != null) {
+                runCatching { am.abandonAudioFocusRequest(req) }
+            } else {
+                @Suppress("DEPRECATION")
+                runCatching { am.abandonAudioFocus(focusChangeListener) }
+            }
+        }
+    }
+
     fun readSettings(context: Context): DoaSettings {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val mode = DoaTriggerMode.fromId(prefs.getString(KEY_MODE, DoaTriggerMode.EVERY_START.id))
@@ -175,6 +232,7 @@ object DoaKenderaanManager {
                 p.release()
             }
         }
+        releaseMusicPausingFocus()
     }
 
     fun playAuthenticMaleQariOrFallback(
@@ -188,6 +246,11 @@ object DoaKenderaanManager {
         val token = System.nanoTime()
         playbackSessionToken = token
         val appCtx = context.applicationContext
+        val doaAttrs = acquireMusicPausingFocus(appCtx)
+        val wrappedComplete = {
+            releaseMusicPausingFocus()
+            onComplete()
+        }
 
         downloadExecutor.execute {
             val files = runCatching { ensureCachedFiles(appCtx, qari) }.getOrNull()
@@ -201,13 +264,14 @@ object DoaKenderaanManager {
                         index = 0,
                         qari = qari,
                         token = token,
-                        audioAttributes = audioAttributes,
-                        onFinished = onComplete,
+                        audioAttributes = doaAttrs,
+                        onFinished = wrappedComplete,
                         onErrorFallback = {
                             if (fallbackTts != null) {
+                                fallbackTts.setAudioAttributes(doaAttrs)
                                 configureAndSpeakMaleTts(fallbackTts)
                             } else {
-                                onComplete()
+                                wrappedComplete()
                             }
                         },
                     )
@@ -216,9 +280,10 @@ object DoaKenderaanManager {
                 mainHandler.post {
                     if (playbackSessionToken != token) return@post
                     if (fallbackTts != null) {
+                        fallbackTts.setAudioAttributes(doaAttrs)
                         configureAndSpeakMaleTts(fallbackTts)
                     } else {
-                        onComplete()
+                        wrappedComplete()
                     }
                 }
             }
@@ -284,7 +349,7 @@ object DoaKenderaanManager {
                 val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 7_500
                     readTimeout = 10_000
-                    setRequestProperty("User-Agent", "LaluMana/1.1.0 Android")
+                    setRequestProperty("User-Agent", "LaluMana/1.4.0 Android")
                 }
                 try {
                     if (conn.responseCode in 200..299) {
