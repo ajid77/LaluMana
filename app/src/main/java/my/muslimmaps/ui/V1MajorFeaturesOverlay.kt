@@ -1321,6 +1321,9 @@ fun FavouritePlacesManagerDialog(
     onSaveCurrentWithCustomTitle: (String, FavouriteCategory) -> Unit,
     onDeleteFavourite: (String) -> Unit,
     onDismiss: () -> Unit,
+    autoCollapseTrigger: Int = 0,
+    onHeightChangedDp: ((Dp) -> Unit)? = null,
+    modifier: Modifier = Modifier,
 ) {
     var addingNew by remember { mutableStateOf(false) }
     var filterQuery by remember { mutableStateOf("") }
@@ -1350,24 +1353,21 @@ fun FavouritePlacesManagerDialog(
         }
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(
-                text = "Koleksi Lokasi Kesukaan (${favourites.size})",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.ExtraBold,
-                color = Color(0xFF064E3B),
-            )
-        },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 360.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+    ResizableMapBottomSheet(
+        title = "Koleksi Kesukaan (${favourites.size})",
+        modifier = modifier,
+        initialPreset = SheetSnapPreset.HALF,
+        peekHeightDp = 142.dp,
+        autoCollapseTrigger = autoCollapseTrigger,
+        onHeightChangedDp = onHeightChangedDp,
+        onDismiss = onDismiss,
+    ) { _ ->
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
                 if (canSaveCurrentPinOrGps) {
                     if (!addingNew) {
                         Button(
@@ -1473,8 +1473,8 @@ fun FavouritePlacesManagerDialog(
                         Surface(
                             onClick = { onSelectFavourite(fav) },
                             shape = RoundedCornerShape(12.dp),
-                            color = Color(0xFFF8FAFC),
-                            border = BorderStroke(1.dp, Color(0xFFCBD5E1)),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Row(
@@ -1487,7 +1487,7 @@ fun FavouritePlacesManagerDialog(
                                         text = "${fav.title} [${fav.category.labelMs}]",
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.Bold,
-                                        color = Color(0xFF0F172A),
+                                        color = MaterialTheme.colorScheme.onSurface,
                                         softWrap = true,
                                     )
                                     val distTxt = originPoint?.let { orig ->
@@ -1502,23 +1502,19 @@ fun FavouritePlacesManagerDialog(
                                     Text(
                                         text = sub,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = Color(0xFF475569),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         softWrap = true,
                                     )
                                 }
                                 TextButton(onClick = { onDeleteFavourite(fav.id) }) {
-                                    Text("Padam", style = MaterialTheme.typography.labelSmall, color = Color(0xFFB91C1C))
+                                    Text("Padam", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
                                 }
                             }
                         }
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Tutup") }
-        },
-    )
+        }
 }
 
 
@@ -1594,28 +1590,29 @@ fun TempatKebiasaanMultiListDialog(
     onRequestAddNew: () -> Unit,
     onDeletePlace: (String) -> Unit,
     onDismiss: () -> Unit,
+    autoCollapseTrigger: Int = 0,
+    onHeightChangedDp: ((Dp) -> Unit)? = null,
+    modifier: Modifier = Modifier,
 ) {
     val sorted = remember(items, originPoint) {
         if (originPoint == null) items
         else items.sortedBy { GeoMath.distanceMeters(originPoint, RoutePoint(it.latitude, it.longitude)) }
     }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(
-                text = "Tempat Kebiasaan (${items.size})",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.ExtraBold,
-            )
-        },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 370.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+    ResizableMapBottomSheet(
+        title = "Tempat Kebiasaan (${items.size})",
+        modifier = modifier,
+        initialPreset = SheetSnapPreset.HALF,
+        peekHeightDp = 142.dp,
+        autoCollapseTrigger = autoCollapseTrigger,
+        onHeightChangedDp = onHeightChangedDp,
+        onDismiss = onDismiss,
+    ) { _ ->
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
                 Button(
                     onClick = onRequestAddNew,
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD97706)),
@@ -1674,11 +1671,7 @@ fun TempatKebiasaanMultiListDialog(
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Tutup") }
-        },
-    )
+        }
 }
 
 /**

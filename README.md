@@ -1,7 +1,7 @@
 # LaluMana?
 
 [![Build LaluMana APK](https://github.com/ajid77/lalumana/actions/workflows/android.yml/badge.svg)](https://github.com/ajid77/lalumana/actions/workflows/android.yml)
-[![Release](https://img.shields.io/badge/Version-v3.0.0-059669.svg)](https://github.com/ajid77/lalumana/releases)
+[![Release](https://img.shields.io/badge/Version-v3.1.0-059669.svg)](https://github.com/ajid77/lalumana/releases)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-green.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Android%20%7C%20Android%20Auto-blue.svg)](#5-sokongan-penuh-android-auto--headunit-reloaded-hur)
 
@@ -16,6 +16,13 @@
 
 
 
+
+
+## Sorotan Keluaran Utama `v3.1.0` (`versionCode = 310`)
+1. **Semua Menu Carian & Pilihan Laluan Boleh Dilaras Naik-Turun (`ResizableMapBottomSheet` & `ResizableTopSearchDropdownContainer`):**
+   - Setiap menu carian dalam mod aplikasi Android (**Senarai Cadangan Carian & Cip Kategori**, **Koleksi Kesukaan**, **Tempat Kebiasaan**, **Editor Alamat Rumah/Pejabat**, serta **Panel Pin & Pilihan Pelbagai Laluan**) kini mempunyai pemegang tarik naik-turun (*drag handle*) serta butang saiz pantas (**`Ringkas`** / **`Separuh`** / **`Penuh`**) tanpa menggelapkan atau menutupi keseluruhan skrin peta.
+   - **Auto-Ringkas Semasa Menggeser Peta:** Sebaik sahaja pengguna menggeser atau meneroka peta 3D dengan jari, panel carian akan melipat ke tahap **`Ringkas`** secara automatik supaya pandangan peta kekal luas.
+2. **Penyegerakan Waktu Malam `AUTO_NIGHT` Tepat Mengikut Minit Maghrib & Syuruk JAKIM Setempat:** Pertukaran automatik Mod Gelap & Peta Malam kini menggunakan waktu Maghrib dan Syuruk rasmi zon GPS JAKIM semasa (termasuk Sabah, Sarawak, dan Semenanjung).
 
 ## Sorotan Keluaran Utama `v3.0.0` (`versionCode = 300`)
 1. **Peraturan Tepat Waktu Tamat Solat Wajib & Paparan Waktu Imsak (`JakimPrayerTimesRepository` & `PrayerJourneyPlanner`):**

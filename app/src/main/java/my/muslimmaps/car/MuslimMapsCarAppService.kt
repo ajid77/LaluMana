@@ -188,7 +188,7 @@ private class MuslimMapsCarSession : Session() {
             connectTimeout = 7_000
             readTimeout = 7_000
             setRequestProperty("Accept", "application/json")
-            setRequestProperty("User-Agent", "LaluMana/3.0.0 AndroidAuto")
+            setRequestProperty("User-Agent", "LaluMana/3.1.0 AndroidAuto")
         }
         val onlineResult = runCatching {
             if (conn.responseCode !in 200..299) return@runCatching null

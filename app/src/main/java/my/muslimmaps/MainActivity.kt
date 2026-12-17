@@ -132,6 +132,9 @@ import my.muslimmaps.ui.OpenStreetMapBadgePill
 import my.muslimmaps.ui.SpeedLimitAndKmhOverlayBadge
 import my.muslimmaps.ui.SystematicMiniMenuDrawer
 import my.muslimmaps.ui.QuickDestinationIconBoxOverlay
+import my.muslimmaps.ui.ResizableMapBottomSheet
+import my.muslimmaps.ui.ResizableTopSearchDropdownContainer
+import my.muslimmaps.ui.SheetSnapPreset
 import my.muslimmaps.ui.TripSynopsisFullModal
 import my.muslimmaps.report.CommunityHazardRepository
 import my.muslimmaps.report.CommunityRoadReport
@@ -594,6 +597,8 @@ class MainActivity : ComponentActivity() {
         handleGeoIntent(intent)
         setContent {
             var rootSnap by remember { mutableStateOf(GuidanceState.snapshot) }
+            var zoneMaghribHm by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+            var zoneSyurukHm by remember { mutableStateOf<Pair<Int, Int>?>(null) }
             DisposableEffect(Unit) {
                 val obs: (GuidanceSnapshot) -> Unit = { rootSnap = it }
                 GuidanceState.observe(obs)
@@ -604,10 +609,16 @@ class MainActivity : ComponentActivity() {
                 mode = rootSnap.uiDarkMode,
                 systemDark = sysDark,
                 now = ZonedDateTime.now(PrayerScheduleHelper.MALAYSIA_ZONE),
+                maghribHourMinute = zoneMaghribHm,
+                syurukHourMinute = zoneSyurukHm,
             )
             LaluManaTheme(darkTheme = isDarkNow) {
                 LaluManaHome(
                     isDarkUiActive = isDarkNow,
+                    onUpdateLocalNightBoundaries = { magHm, syuHm ->
+                        zoneMaghribHm = magHm
+                        zoneSyurukHm = syuHm
+                    },
                     externalTarget = incomingGeoTarget,
                     externalQuery = incomingGeoQuery,
                     externalSharedMapText = incomingSharedRawLink,
@@ -694,6 +705,7 @@ private fun parseGeoUri(uri: Uri): Pair<NavigationDestination?, String?>? {
 @Composable
 private fun LaluManaHome(
     isDarkUiActive: Boolean = false,
+    onUpdateLocalNightBoundaries: (Pair<Int, Int>?, Pair<Int, Int>?) -> Unit = { _, _ -> },
     externalTarget: NavigationDestination? = null,
     externalQuery: String? = null,
     externalSharedMapText: String? = null,
@@ -731,6 +743,16 @@ private fun LaluManaHome(
     var livePrayerOverlay by remember { mutableStateOf<LivePrayerOverlayModel?>(null) }
     var currentPrayerSummary by remember { mutableStateOf<PrayerStatusSummary?>(null) }
     var showPrayerScheduleDialog by remember { mutableStateOf(false) }
+    LaunchedEffect(currentPrayerSummary?.today?.maghrib, currentPrayerSummary?.today?.syuruk) {
+        val day = currentPrayerSummary?.today ?: return@LaunchedEffect
+        fun parseHm(clock: String): Pair<Int, Int>? {
+            val parts = clock.trim().split(":")
+            val h = parts.getOrNull(0)?.toIntOrNull() ?: return null
+            val m = parts.getOrNull(1)?.toIntOrNull() ?: return null
+            return h to m
+        }
+        onUpdateLocalNightBoundaries(parseHm(day.maghrib), parseHm(day.syuruk))
+    }
 
     var musafirOptInEnabled by remember {
         mutableStateOf(MusafirTravelPrefs.isMusafirEnabled(context))
@@ -756,6 +778,8 @@ private fun LaluManaHome(
     var showAndroidAutoDialog by remember { mutableStateOf(false) }
     var recenterTrigger by remember { mutableIntStateOf(0) }
     var isMapCameraDetached by remember { mutableStateOf(false) }
+    var mapPanCollapseTrigger by remember { mutableIntStateOf(0) }
+    var activeBottomSheetHeightDp by remember { mutableStateOf(98.dp) }
     var quickTags by remember { mutableStateOf(QuickTagRepository.readAll(context)) }
     var tempatKebiasaanList by remember { mutableStateOf(QuickTagRepository.readAllTempatKebiasaan(context)) }
     var showTempatKebiasaanDialog by remember { mutableStateOf(false) }
@@ -1825,7 +1849,12 @@ private fun LaluManaHome(
             mapTheme = guidanceSnapshot.mapTheme,
             carProjectionActive = guidanceSnapshot.carProjectionSurfaceActive,
             recenterTrigger = recenterTrigger,
-            onCameraDetachedChange = { detached -> isMapCameraDetached = detached },
+            onCameraDetachedChange = { detached ->
+                if (detached && !isMapCameraDetached) {
+                    mapPanCollapseTrigger++
+                }
+                isMapCameraDetached = detached
+            },
             traveledFraction = guidanceSnapshot.traveledFraction,
             unplottedRoads = verifiedUnplottedRoads,
             manualPinDropMode = manualPinDropMode,
@@ -2186,19 +2215,18 @@ private fun LaluManaHome(
                     }
                 }
 
-                // Senarai pilihan destinasi yang boleh discroll sejurus pengguna menaip atau memilih Masjid berdekatan
+                // Senarai pilihan destinasi boleh laras naik-turun (ResizableTopSearchDropdownContainer v3.1.0)
                 if (showSuggestions && suggestions.isNotEmpty()) {
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 250.dp),
-                        shape = RoundedCornerShape(18.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        tonalElevation = 6.dp,
-                        shadowElevation = 10.dp,
-                    ) {
+                    ResizableTopSearchDropdownContainer(
+                        itemCount = suggestions.size,
+                        autoCollapseTrigger = mapPanCollapseTrigger,
+                        onHideDropdown = {
+                            showSuggestions = false
+                            focusManager.clearFocus()
+                        },
+                    ) { heightCapMod ->
                         LazyColumn(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = heightCapMod.fillMaxWidth(),
                             contentPadding = PaddingValues(vertical = 4.dp),
                         ) {
                             itemsIndexed(suggestions, key = { _, item -> item.id }) { index, item ->
@@ -2680,20 +2708,26 @@ private fun LaluManaHome(
                 }
                 val hasRoutes = routeAlternatives.isNotEmpty()
 
-                Surface(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .heightIn(max = if (hasRoutes) 440.dp else 355.dp),
-                    shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-                    tonalElevation = 8.dp,
-                    shadowElevation = 10.dp,
-                ) {
+                val sheetTitle = if (hasRoutes) {
+                    "Pilihan Laluan: ${info?.title ?: activeTarget.name}"
+                } else {
+                    info?.title ?: activeTarget.name
+                }
+                ResizableMapBottomSheet(
+                    title = sheetTitle,
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                    initialPreset = SheetSnapPreset.HALF,
+                    peekHeightDp = if (hasRoutes) 156.dp else 148.dp,
+                    halfFraction = if (hasRoutes) 0.46f else 0.39f,
+                    expandedFraction = 0.76f,
+                    autoCollapseTrigger = mapPanCollapseTrigger,
+                    onHeightChangedDp = { h -> activeBottomSheetHeightDp = h },
+                    onDismiss = { returnToMainMenu() },
+                ) { _ ->
                     Column(
                         modifier = Modifier
-                            .verticalScroll(rememberScrollState())
-                            .navigationBarsPadding()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Row(
@@ -3295,13 +3329,13 @@ private fun LaluManaHome(
                                     text = "LaluMana?",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.ExtraBold,
-                                    color = Color(0xFF064E3B),
+                                    color = if (isDarkUiActive) Color(0xFF6EE7B7) else Color(0xFF064E3B),
                                     softWrap = true,
                                 )
                                 Text(
-                                    text = "v3.0.0",
+                                    text = "v3.1.0",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = Color(0xFF059669),
+                                    color = if (isDarkUiActive) Color(0xFF34D399) else Color(0xFF059669),
                                     fontWeight = FontWeight.Bold,
                                 )
                             }
@@ -3327,18 +3361,20 @@ private fun LaluManaHome(
                         }
 
                         // Petikan ikonik di bahagian paling bawah skrin dengan fon kecil & italic
-                        IconicStreetQuoteText(textColor = Color(0xFF374151))
+                        IconicStreetQuoteText(textColor = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
         }
 
         // [OVERLAY 0] BUTANG TERAPUNG GAYA VELA MAPS: PENUKAR TEMA PETA OSM + BUTANG KHAS KEMBALI KE LOKASI SEMASA (RECENTER)
+        val anyResizableSheetOpen = !navigating && (
+            destination != null || showTempatKebiasaanDialog || showFavouritesDialog || editingQuickTag != null
+        )
         val rightControlsBottomOffset = when {
             navigating && guidanceSnapshot.mandatoryRerouteNotice != null -> 395.dp
             navigating -> 152.dp
-            destination != null && routeAlternatives.isNotEmpty() -> 450.dp
-            destination != null -> 365.dp
+            anyResizableSheetOpen -> (activeBottomSheetHeightDp + 12.dp).coerceIn(110.dp, 360.dp)
             else -> 98.dp
         }
         MapLayerAndRecenterFloatingButtons(
@@ -3720,6 +3756,9 @@ private fun LaluManaHome(
         // [OVERLAY 7] DIALOG EDIT ALAMAT LOKASI PANTAS ("Home", "Office", "Tempat Kebiasaan")
         editingQuickTag?.let { tagToEdit ->
             QuickTagAddressEditorDialog(
+                modifier = Modifier.align(Alignment.BottomCenter),
+                autoCollapseTrigger = mapPanCollapseTrigger,
+                onHeightChangedDp = { h -> activeBottomSheetHeightDp = h },
                 initialTag = tagToEdit,
                 currentGpsLocation = location,
                 currentSelectedDestination = destination,
@@ -3791,6 +3830,9 @@ private fun LaluManaHome(
 
         if (showTempatKebiasaanDialog) {
             TempatKebiasaanMultiListDialog(
+                modifier = Modifier.align(Alignment.BottomCenter),
+                autoCollapseTrigger = mapPanCollapseTrigger,
+                onHeightChangedDp = { h -> activeBottomSheetHeightDp = h },
                 items = tempatKebiasaanList,
                 originPoint = location?.let { RoutePoint(it.latitude, it.longitude) },
                 onSelectPlace = { tk ->
@@ -3873,6 +3915,9 @@ private fun LaluManaHome(
             val canSave = candDest != null || candLoc != null
             val defaultName = candDest?.name ?: "Lokasi Rutin Saya"
             FavouritePlacesManagerDialog(
+                modifier = Modifier.align(Alignment.BottomCenter),
+                autoCollapseTrigger = mapPanCollapseTrigger,
+                onHeightChangedDp = { h -> activeBottomSheetHeightDp = h },
                 favourites = favouritePlaces,
                 originPoint = location?.let { RoutePoint(it.latitude, it.longitude) },
                 canSaveCurrentPinOrGps = canSave,
@@ -4320,6 +4365,9 @@ private fun QuickTagAddressEditorDialog(
     onDismiss: () -> Unit,
     onSave: (QuickTagSlot, String, String, Double, Double) -> Unit,
     onClear: (QuickTagSlot) -> Unit,
+    autoCollapseTrigger: Int = 0,
+    onHeightChangedDp: ((androidx.compose.ui.unit.Dp) -> Unit)? = null,
+    modifier: Modifier = Modifier,
 ) {
     val scope = rememberCoroutineScope()
     var labelText by remember(initialTag) { mutableStateOf(initialTag.customLabel) }
@@ -4329,23 +4377,21 @@ private fun QuickTagAddressEditorDialog(
     var searchResults by remember { mutableStateOf<List<PlaceSuggestion>>(emptyList()) }
     var isSearching by remember { mutableStateOf(false) }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(
-                text = "Tetapkan ${initialTag.slot.defaultTitle}",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                softWrap = true,
-            )
-        },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+    ResizableMapBottomSheet(
+        title = "Tetapkan ${initialTag.slot.defaultTitle}",
+        modifier = modifier,
+        initialPreset = SheetSnapPreset.HALF,
+        peekHeightDp = 148.dp,
+        autoCollapseTrigger = autoCollapseTrigger,
+        onHeightChangedDp = onHeightChangedDp,
+        onDismiss = onDismiss,
+    ) { _ ->
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
                 OutlinedTextField(
                     value = labelText,
                     onValueChange = { labelText = it },
@@ -4455,39 +4501,45 @@ private fun QuickTagAddressEditorDialog(
                     )
                 }
 
-                if (initialTag.isConfigured) {
-                    TextButton(
-                        onClick = { onClear(initialTag.slot) },
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (initialTag.isConfigured) {
+                        OutlinedButton(
+                            onClick = { onClear(initialTag.slot) },
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
+                        ) {
+                            Text("Padam", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.weight(0.42f),
                     ) {
-                        Text("Padam Lokasi Ini", color = Color(0xFFC62828), softWrap = true)
+                        Text("Batal", softWrap = true)
+                    }
+                    Button(
+                        enabled = pickedLat != null && pickedLon != null,
+                        onClick = {
+                            val lat = pickedLat ?: return@Button
+                            val lon = pickedLon ?: return@Button
+                            onSave(
+                                initialTag.slot,
+                                labelText.ifBlank { initialTag.slot.defaultTitle },
+                                searchAddressText,
+                                lat,
+                                lon,
+                            )
+                        },
+                        modifier = Modifier.weight(0.58f),
+                    ) {
+                        Text("Simpan Alamat", fontWeight = FontWeight.Bold, softWrap = true)
                     }
                 }
             }
-        },
-        confirmButton = {
-            Button(
-                enabled = pickedLat != null && pickedLon != null,
-                onClick = {
-                    val lat = pickedLat ?: return@Button
-                    val lon = pickedLon ?: return@Button
-                    onSave(
-                        initialTag.slot,
-                        labelText.ifBlank { initialTag.slot.defaultTitle },
-                        searchAddressText,
-                        lat,
-                        lon,
-                    )
-                },
-            ) {
-                Text("Simpan Alamat", softWrap = true)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Batal", softWrap = true)
-            }
-        },
-    )
+        }
 }
 
 @Composable
@@ -4966,7 +5018,7 @@ private fun fetchOverpassElementTags(
     conn.doOutput = true
     conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=utf-8")
     conn.setRequestProperty("Accept", "application/json")
-    conn.setRequestProperty("User-Agent", "LaluMana/3.0.0 Android")
+    conn.setRequestProperty("User-Agent", "LaluMana/3.1.0 Android")
     return try {
         val body = "data=" + URLEncoder.encode(query, Charsets.UTF_8.name())
         conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
@@ -5042,7 +5094,7 @@ private fun requestNominatimJson(url: String): String? {
     conn.readTimeout = 7000
     conn.setRequestProperty("Accept", "application/json")
     conn.setRequestProperty("Accept-Language", "ms,en")
-    conn.setRequestProperty("User-Agent", "LaluMana/3.0.0 Android")
+    conn.setRequestProperty("User-Agent", "LaluMana/3.1.0 Android")
     return try {
         if (conn.responseCode !in 200..299) null
         else conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
@@ -5329,7 +5381,7 @@ private fun queryNominatimUrl(query: String, origin: Location?, boundedLocal: Bo
     connection.readTimeout = 7000
     connection.setRequestProperty("Accept", "application/json")
     connection.setRequestProperty("Accept-Language", "ms,en")
-    connection.setRequestProperty("User-Agent", "LaluMana/3.0.0 Android")
+    connection.setRequestProperty("User-Agent", "LaluMana/3.1.0 Android")
     return try {
         if (connection.responseCode !in 200..299) return emptyList()
         val arr = JSONArray(connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })
@@ -5405,7 +5457,7 @@ private fun queryPhotonSuggestions(query: String, origin: Location?): List<Place
     connection.connectTimeout = 6000
     connection.readTimeout = 6000
     connection.setRequestProperty("Accept", "application/json")
-    connection.setRequestProperty("User-Agent", "LaluMana/3.0.0 Android")
+    connection.setRequestProperty("User-Agent", "LaluMana/3.1.0 Android")
     return try {
         if (connection.responseCode !in 200..299) return emptyList()
         val root = JSONObject(connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })
