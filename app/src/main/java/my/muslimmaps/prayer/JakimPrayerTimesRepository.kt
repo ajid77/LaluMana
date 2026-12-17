@@ -302,7 +302,7 @@ class JakimPrayerTimesRepository(context: Context) {
         connection.connectTimeout = 12_000
         connection.readTimeout = 15_000
         connection.setRequestProperty("Accept", "application/json")
-        connection.setRequestProperty("User-Agent", "LaluMana/3.0.0 Android")
+        connection.setRequestProperty("User-Agent", "LaluMana/3.1.1 Android")
         return try {
             val status = connection.responseCode
             if (status !in 200..299) error("JAKIM e-Solat returned HTTP $status")

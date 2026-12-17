@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -85,9 +86,9 @@ fun QuickDestinationIconBoxOverlay(
         shadowElevation = 7.dp,
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             QuickTagSlot.entries.forEach { slot ->
                 val item = tags[slot] ?: SavedQuickTag(slot, slot.defaultTitle, "", null, null)
@@ -100,7 +101,7 @@ fun QuickDestinationIconBoxOverlay(
 
                 Box(
                     modifier = Modifier
-                        .size(46.dp)
+                        .size(36.dp)
                         .combinedClickable(
                             onClick = { onTapTag(item) },
                             onLongClick = { onEditTag(item) },
@@ -108,10 +109,10 @@ fun QuickDestinationIconBoxOverlay(
                     contentAlignment = Alignment.Center,
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(11.dp),
                         color = if (configured) accent.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
                         border = BorderStroke(
-                            width = if (configured) 1.6.dp else 1.dp,
+                            width = if (configured) 1.5.dp else 1.dp,
                             color = if (configured) accent else MaterialTheme.colorScheme.outlineVariant,
                         ),
                         modifier = Modifier.fillMaxSize(),
@@ -120,18 +121,18 @@ fun QuickDestinationIconBoxOverlay(
                             QuickSlotVectorCanvas(
                                 slot = slot,
                                 tint = if (configured) accent else Color(0xFF6B7280),
-                                iconSize = 23.dp,
+                                iconSize = 18.dp,
                             )
                         }
                     }
 
                     Surface(
                         onClick = { onEditTag(item) },
-                        shape = RoundedCornerShape(7.dp),
+                        shape = RoundedCornerShape(6.dp),
                         color = if (configured) accent else Color(0xFF374151),
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .size(15.dp),
+                            .size(12.5.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Canvas(modifier = Modifier.size(9.dp)) {
@@ -1321,6 +1322,9 @@ fun FavouritePlacesManagerDialog(
     onSaveCurrentWithCustomTitle: (String, FavouriteCategory) -> Unit,
     onDeleteFavourite: (String) -> Unit,
     onDismiss: () -> Unit,
+    autoCollapseTrigger: Int = 0,
+    onHeightChangedDp: ((Dp) -> Unit)? = null,
+    modifier: Modifier = Modifier,
 ) {
     var addingNew by remember { mutableStateOf(false) }
     var filterQuery by remember { mutableStateOf("") }
@@ -1350,24 +1354,21 @@ fun FavouritePlacesManagerDialog(
         }
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(
-                text = "Koleksi Lokasi Kesukaan (${favourites.size})",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.ExtraBold,
-                color = Color(0xFF064E3B),
-            )
-        },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 360.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+    ResizableMapBottomSheet(
+        title = "Koleksi Kesukaan (${favourites.size})",
+        modifier = modifier,
+        initialPreset = SheetSnapPreset.HALF,
+        peekHeightDp = 142.dp,
+        autoCollapseTrigger = autoCollapseTrigger,
+        onHeightChangedDp = onHeightChangedDp,
+        onDismiss = onDismiss,
+    ) { _ ->
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
                 if (canSaveCurrentPinOrGps) {
                     if (!addingNew) {
                         Button(
@@ -1473,8 +1474,8 @@ fun FavouritePlacesManagerDialog(
                         Surface(
                             onClick = { onSelectFavourite(fav) },
                             shape = RoundedCornerShape(12.dp),
-                            color = Color(0xFFF8FAFC),
-                            border = BorderStroke(1.dp, Color(0xFFCBD5E1)),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Row(
@@ -1487,7 +1488,7 @@ fun FavouritePlacesManagerDialog(
                                         text = "${fav.title} [${fav.category.labelMs}]",
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.Bold,
-                                        color = Color(0xFF0F172A),
+                                        color = MaterialTheme.colorScheme.onSurface,
                                         softWrap = true,
                                     )
                                     val distTxt = originPoint?.let { orig ->
@@ -1502,23 +1503,19 @@ fun FavouritePlacesManagerDialog(
                                     Text(
                                         text = sub,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = Color(0xFF475569),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         softWrap = true,
                                     )
                                 }
                                 TextButton(onClick = { onDeleteFavourite(fav.id) }) {
-                                    Text("Padam", style = MaterialTheme.typography.labelSmall, color = Color(0xFFB91C1C))
+                                    Text("Padam", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
                                 }
                             }
                         }
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Tutup") }
-        },
-    )
+        }
 }
 
 
@@ -1594,28 +1591,29 @@ fun TempatKebiasaanMultiListDialog(
     onRequestAddNew: () -> Unit,
     onDeletePlace: (String) -> Unit,
     onDismiss: () -> Unit,
+    autoCollapseTrigger: Int = 0,
+    onHeightChangedDp: ((Dp) -> Unit)? = null,
+    modifier: Modifier = Modifier,
 ) {
     val sorted = remember(items, originPoint) {
         if (originPoint == null) items
         else items.sortedBy { GeoMath.distanceMeters(originPoint, RoutePoint(it.latitude, it.longitude)) }
     }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(
-                text = "Tempat Kebiasaan (${items.size})",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.ExtraBold,
-            )
-        },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 370.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+    ResizableMapBottomSheet(
+        title = "Tempat Kebiasaan (${items.size})",
+        modifier = modifier,
+        initialPreset = SheetSnapPreset.HALF,
+        peekHeightDp = 142.dp,
+        autoCollapseTrigger = autoCollapseTrigger,
+        onHeightChangedDp = onHeightChangedDp,
+        onDismiss = onDismiss,
+    ) { _ ->
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
                 Button(
                     onClick = onRequestAddNew,
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD97706)),
@@ -1674,11 +1672,7 @@ fun TempatKebiasaanMultiListDialog(
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Tutup") }
-        },
-    )
+        }
 }
 
 /**
@@ -1762,28 +1756,33 @@ fun MainScreenPrayerStatusPill(
     Surface(
         onClick = onClick,
         modifier = modifier,
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(13.dp),
         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
         border = BorderStroke(1.2.dp, Color(0xFF059669)),
         tonalElevation = 4.dp,
-        shadowElevation = 6.dp,
+        shadowElevation = 5.dp,
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-            verticalArrangement = Arrangement.spacedBy(1.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(0.5.dp),
         ) {
             if (summary == null) {
                 Text(
                     text = "Waktu Solat",
-                    style = MaterialTheme.typography.labelSmall,
+                    fontSize = 11.sp,
+                    lineHeight = 13.sp,
                     fontWeight = FontWeight.ExtraBold,
                     color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = "Zon JAKIM",
-                    fontSize = 9.5.sp,
+                    fontSize = 9.sp,
                     lineHeight = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             } else {
                 val activeW = summary.activeWindow
@@ -1791,45 +1790,55 @@ fun MainScreenPrayerStatusPill(
                     val endStr = TimeFormat12h.format(activeW.endTime)
                     Text(
                         text = "${activeW.name} • ${summary.zone.code}",
-                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 11.sp,
+                        lineHeight = 13.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     val secondLine = if (activeW.name == "Subuh") {
                         val ims = activeW.imsakTime?.let { TimeFormat12h.format(it) }
                             ?: TimeFormat12h.formatRaw24hClock(summary.today.imsak)
-                        "Imsak $ims | Tamat $endStr"
+                        "Imsak $ims • Tamat $endStr"
                     } else {
                         "Tamat ${activeW.endBoundaryName} $endStr"
                     }
                     Text(
                         text = secondLine,
-                        fontSize = 9.5.sp,
+                        fontSize = 9.sp,
                         lineHeight = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 } else {
                     val upN = summary.upcomingName ?: "Zohor"
                     val upT = summary.upcomingTime?.let { TimeFormat12h.format(it) }.orEmpty()
                     Text(
                         text = "$upN $upT",
-                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 11.sp,
+                        lineHeight = 13.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     val subNote = if (upN == "Subuh") {
                         val ims = summary.upcomingImsakTime?.let { TimeFormat12h.format(it) }
                             ?: TimeFormat12h.formatRaw24hClock(summary.today.imsak)
                         "Imsak $ims • ${summary.zone.code}"
                     } else {
-                        "Zon ${summary.zone.code} (Ketik jadual)"
+                        "Zon ${summary.zone.code}"
                     }
                     Text(
                         text = subNote,
-                        fontSize = 9.5.sp,
+                        fontSize = 9.sp,
                         lineHeight = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
