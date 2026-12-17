@@ -33,9 +33,10 @@ jobs:
                   if not os.path.exists(target):
                       continue
                   db = json.load(open(target, "r", encoding="utf-8"))
-                  alerts_by_id = {a["id"]: a for a in db.get("alerts", [])}
+                  filtered_existing = [a for a in db.get("alerts", []) if a.get("type") != "GHOST"]
+                  alerts_by_id = {a["id"]: a for a in filtered_existing if "id" in a}
                   for new_a in payload.get("newAlerts", []):
-                      if new_a.get("id"):
+                      if new_a.get("id") and new_a.get("type") != "GHOST":
                           alerts_by_id[new_a["id"]] = new_a
                   for vote in payload.get("votes", []):
                       aid = vote.get("alertId")
@@ -45,6 +46,7 @@ jobs:
                   overrides = db.get("speedLimitOverrides", []) + payload.get("speedLimitOverrides", [])
                   db["alerts"] = list(alerts_by_id.values())
                   db["speedLimitOverrides"] = overrides[-500:]
+                  db["version"] = "3.5.0"
                   db["updatedAt"] = datetime.date.today().isoformat()
                   with open(target, "w", encoding="utf-8") as f:
                       json.dump(db, f, indent=2)
@@ -55,11 +57,12 @@ jobs:
                   if not os.path.exists(target):
                       continue
                   rdb = json.load(open(target, "r", encoding="utf-8"))
-                  roads_by_id = {r["id"]: r for r in rdb.get("roads", [])}
+                  roads_by_id = {r["id"]: r for r in rdb.get("roads", []) if "id" in r}
                   for nr in payload.get("verifiedRoads", []):
                       if nr.get("id"):
                           roads_by_id[nr["id"]] = nr
                   rdb["roads"] = list(roads_by_id.values())
+                  rdb["version"] = "3.5.0"
                   rdb["updatedAt"] = datetime.date.today().isoformat()
                   with open(target, "w", encoding="utf-8") as f:
                       json.dump(rdb, f, indent=2)
@@ -71,4 +74,4 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add community_alerts_malaysia.json app/src/main/assets/community_alerts_malaysia.json community_roads_malaysia.json app/src/main/assets/community_roads_malaysia.json
-          git diff --staged --quiet || (git commit -m "data(community): sync approved data from issue #${{ github.event.issue.number }}" && git push origin HEAD:main)
+          git diff --staged --quiet || (git commit -m "data(community): sync approved data v3.5 from issue #${{ github.event.issue.number }}" && git push origin HEAD:main)

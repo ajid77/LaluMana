@@ -1,7 +1,2 @@
-# MapLibre Native & GeoJSON (JNI + Gson reflection safety for release builds)
--keep class org.maplibre.android.** { *; }
--keep class org.maplibre.geojson.** { *; }
+-keep class my.muslimmaps.** { *; }
 -dontwarn org.maplibre.**
-
-# AndroidX Car App Library protocol models
--keep class androidx.car.app.** { *; }
