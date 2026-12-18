@@ -169,7 +169,7 @@ internal class MuslimMapsCarScreen(carContext: CarContext) : Screen(carContext) 
                             if (SystemClock.elapsedRealtime() - GuidanceState.lastNavigationStartElapsedMs < 2_200L) {
                                 return
                             }
-                            stopNavigation()
+                            completeJourneyAtCurrentPoint()
                         }
 
                         override fun onAutoDriveEnabled() {

@@ -630,7 +630,7 @@ object TripAnalyticsJournal {
         }
         sb.appendLine()
         sb.appendLine("Nota: Infografik PNG & dataset CSV dilampirkan bersama emel ini untuk kajian lanjut.")
-        sb.appendLine(""Ijazah terbaik datangnya dari jalanan" - https://github.com/ajid77/LaluMana")
+        sb.appendLine("\"Ijazah terbaik datangnya dari jalanan\" - https://github.com/ajid77/LaluMana")
         return sb.toString()
     }
 
@@ -638,7 +638,7 @@ object TripAnalyticsJournal {
         trips: List<LoggedTripRecord>,
         fallbackSynopsis: TripSynopsisReport? = null,
     ): String {
-        fun esc(v: String): String = """ + v.replace(""", """") + """
+        fun esc(v: String): String = "\"" + v.replace("\"", "\"\"") + "\""
         val sb = StringBuilder()
         sb.appendLine("Tarikh,Bulan,Masa_Mula,Masa_Tamat,Destinasi,Laluan_Dipilih,Corak_Manual_Dipelajari,Jarak_Sebenar_KM,Masa_Bergerak_Saat,Masa_Penuh_Saat,Purata_KMJ,Maksima_KMJ,Hentian_Jam_Lebih_1Min,Melebihi_Had_Laju_Kali,RouteA_Masa_Min,RouteA_Jarak_KM,RouteB_Masa_Min,RouteB_Jarak_KM,RouteC_Masa_Min,RouteC_Jarak_KM,Ringkasan_Perbandingan_Delta,Insiden_Dilaporkan,Mod_Musafir")
         if (trips.isEmpty() && fallbackSynopsis != null) {
