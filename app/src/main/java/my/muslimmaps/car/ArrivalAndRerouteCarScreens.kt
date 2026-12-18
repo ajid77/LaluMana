@@ -2,6 +2,7 @@ package my.muslimmaps.car
 
 import android.content.Intent
 import androidx.car.app.CarContext
+import androidx.car.app.CarToast
 import androidx.car.app.Screen
 import androidx.car.app.model.Action
 import androidx.car.app.model.ActionStrip
@@ -11,14 +12,13 @@ import androidx.car.app.model.MessageTemplate
 import androidx.car.app.model.Row
 import androidx.car.app.model.Template
 import my.muslimmaps.analytics.TripAnalyticsJournal
-import androidx.car.app.CarToast
 import my.muslimmaps.navigation.GuidanceState
 import my.muslimmaps.navigation.HabitualRouteManager
-import my.muslimmaps.safety.MalaysiaSafetyAlertPoint
-import my.muslimmaps.safety.MalaysiaSafetyAlertRepository
 import my.muslimmaps.navigation.MandatoryRerouteNotice
 import my.muslimmaps.navigation.NavigationTrackingService
 import my.muslimmaps.navigation.TripSynopsisReport
+import my.muslimmaps.safety.MalaysiaSafetyAlertPoint
+import my.muslimmaps.safety.MalaysiaSafetyAlertRepository
 import java.util.Locale
 
 internal class ArrivalCarScreen(
@@ -35,8 +35,12 @@ internal class ArrivalCarScreen(
             .setTitle("Ya")
             .setOnClickListener {
                 val completedRoute = GuidanceState.snapshot.route
-                GuidanceState.confirmArrivalAndShowSynopsis()
-                runCatching { HabitualRouteManager.finalizeAndLearnDriveSession(carContext, completedRoute) }
+                val prepared = GuidanceState.snapshot.arrivalConfirmationPrompt?.preparedSynopsis
+                val learnedNow = runCatching {
+                    HabitualRouteManager.finalizeAndLearnDriveSession(carContext, completedRoute)
+                }.getOrDefault(false)
+                val enrichedSynopsis = prepared?.copy(patternLearned = prepared.patternLearned || learnedNow)
+                GuidanceState.confirmArrivalAndShowSynopsis(enrichedSynopsis)
                 runCatching {
                     carContext.startService(
                         Intent(carContext, NavigationTrackingService::class.java)
@@ -75,7 +79,7 @@ internal class ArrivalCarScreen(
             }
             .build()
 
-        MessageTemplate.Builder("Destinasi: $destinationName. Tekan 'Ya' untuk menamatkan pemanduan dan melihat Sinopsis Perjalanan penuh anda.")
+        MessageTemplate.Builder("Destinasi: $destinationName. Tekan 'Ya' untuk menamatkan pemanduan dan melihat Sinopsis Perjalanan ringkas anda.")
             .setTitle("Anda telah sampai?")
             .setHeaderAction(Action.BACK)
             .setIcon(CarIconFactory.mosqueIcon)
@@ -95,47 +99,66 @@ internal class TripSynopsisCarScreen(
         screen = this,
         fallbackTitle = "Sinopsis Perjalanan",
     ) {
-        val safeTotalDist = synopsis.totalDistanceMeters.takeIf { !it.isNaN() && !it.isInfinite() && it >= 0.0 } ?: 0.0
+        val safeTotalDist = synopsis.totalDistanceMeters.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
         val distText = if (safeTotalDist >= 1000.0) {
             String.format(Locale.US, "%.1f km", safeTotalDist / 1000.0)
         } else {
             "${safeTotalDist.toInt()} m"
         }
-        val movingHms = formatHms(synopsis.movingDurationSeconds)
-        val incidentSummary = if (synopsis.incidentCountsByTitle.isEmpty()) {
-            "Tiada laporan insiden sepanjang laluan"
+        val elMin = (synopsis.totalElapsedSeconds / 60L).coerceAtLeast(1L)
+        val safeAvg = synopsis.averageSpeedKmh.takeIf { it.isFinite() } ?: 0.0
+
+        val compareText = if (synopsis.routeComparisons.isEmpty()) {
+            if (synopsis.patternLearned) "Corak laluan pilihan anda telah dipelajari" else "Tiada laluan alternatif direkodkan"
         } else {
-            synopsis.incidentCountsByTitle.entries.joinToString(", ") { "${it.key}: ${it.value}" }
+            synopsis.routeComparisons.take(2).joinToString(" | ") { cmp ->
+                val shortName = cmp.label.take(18)
+                "$shortName: ${TripAnalyticsJournal.formatComparisonDeltaBadge(cmp)}"
+            }
         }
 
-        val safeAvg = synopsis.averageSpeedKmh.takeIf { !it.isNaN() && !it.isInfinite() } ?: 0.0
-        val safeMax = synopsis.maxSpeedKmh.takeIf { !it.isNaN() && !it.isInfinite() } ?: 0.0
+        val disciplineLine = buildString {
+            if (synopsis.speedLimitExceedCount == 0) append("Patuh Had Laju")
+            else append("Had Laju: ${synopsis.speedLimitExceedCount}x")
+            append(" • Jam >1m: ${synopsis.zeroSpeedStopsOverOneMinCount}x")
+        }
 
+        val patternTag = if (synopsis.patternLearned) " [Corak Dipelajari]" else ""
         val rows = listOf(
             Row.Builder()
-                .setTitle("Jumlah Jarak: $distText")
-                .addText("Tempoh Bergerak: $movingHms")
+                .setTitle("Tiba: ${synopsis.destinationName.take(28)}")
+                .addText(String.format(Locale.US, "%s • %d min • Purata %.0f km/j", distText, elMin, safeAvg))
+                .setImage(CarIconFactory.arrivalFlagIcon, Row.IMAGE_TYPE_ICON)
                 .build(),
             Row.Builder()
-                .setTitle(String.format(Locale.US, "Kelajuan Purata: %.1f km/j", safeAvg))
-                .addText(String.format(Locale.US, "Kelajuan Maksima: %.1f km/j", safeMax))
+                .setTitle("${synopsis.chosenRouteLabel.take(26)}$patternTag")
+                .addText(compareText)
+                .setImage(CarIconFactory.routeCompareIcon, Row.IMAGE_TYPE_ICON)
                 .build(),
             Row.Builder()
-                .setTitle("Berhenti 0 km/j (> 1m): ${synopsis.zeroSpeedStopsOverOneMinCount}x | Had Laju: ${synopsis.speedLimitExceedCount}x")
-                .addText(synopsis.worstOverspeedSummary ?: "Tiada pelanggaran had laju direkodkan")
+                .setTitle("Disiplin & Aliran Trafik")
+                .addText(disciplineLine)
+                .setImage(CarIconFactory.safetyShieldIcon, Row.IMAGE_TYPE_ICON)
                 .build(),
             Row.Builder()
-                .setTitle("Ringkasan Insiden Dilaporkan")
-                .addText(incidentSummary)
-                .build(),
-            Row.Builder()
-                .setTitle("Alhamdulillah, selamat tiba di ${synopsis.destinationName}")
-                .addText("\"Ijazah terbaik datangnya dari jalanan\"")
+                .setTitle("Emel Grafik & Data Kajian")
+                .addText("Ketik untuk buka draf emel Infografik PNG + CSV di telefon")
+                .setImage(CarIconFactory.emailStudyIcon, Row.IMAGE_TYPE_ICON)
+                .setOnClickListener {
+                    TripAnalyticsJournal.markPendingEmailFromCar(carContext, true)
+                    TripAnalyticsJournal.launchSingleTripEmailReport(carContext, synopsis)
+                        .onSuccess {
+                            CarToast.makeText(carContext, "Draf emel kajian dibuka pada telefon anda.", CarToast.LENGTH_LONG).show()
+                        }
+                        .onFailure {
+                            CarToast.makeText(carContext, "Laporan ditanda untuk emel di telefon.", CarToast.LENGTH_LONG).show()
+                        }
+                }
                 .build(),
         )
 
         val itemList = ItemList.Builder()
-        rows.take(carContext.safeListLimit(6)).forEach { itemList.addItem(it) }
+        rows.take(carContext.safeListLimit(4)).forEach { itemList.addItem(it) }
 
         val doneAction = Action.Builder()
             .setTitle("Selesai")
@@ -152,14 +175,6 @@ internal class TripSynopsisCarScreen(
             .setActionStrip(ActionStrip.Builder().addAction(doneAction).build())
             .setSingleList(itemList.build())
             .build()
-    }
-
-    private fun formatHms(totalSeconds: Long): String {
-        val safe = totalSeconds.coerceAtLeast(0L)
-        val h = safe / 3600L
-        val m = (safe % 3600L) / 60L
-        val s = safe % 60L
-        return String.format(Locale.US, "%d:%02d:%02d", h, m, s)
     }
 }
 
@@ -222,7 +237,6 @@ internal class RerouteChoiceCarScreen(
     }
 }
 
-
 internal class SafetyVerifyCarScreen(
     carContext: CarContext,
     private val alert: MalaysiaSafetyAlertPoint,
@@ -245,7 +259,7 @@ internal class SafetyVerifyCarScreen(
             .build()
 
         val noAction = Action.Builder()
-            .setTitle("Tiada")
+            .setTitle("Sudah Dibaiki / Tiada")
             .setOnClickListener {
                 MalaysiaSafetyAlertRepository.recordVerificationVote(carContext, alert.id, stillActive = false)
                 GuidanceState.dismissSafetyVerification()

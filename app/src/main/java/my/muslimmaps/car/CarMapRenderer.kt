@@ -128,6 +128,7 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
     var isCameraDetachedByGesture: Boolean = false
     private var previewRouteGeometry: List<RoutePoint>? = null
     private var appliedThemeId: String = ""
+    private var appliedEffectiveDark: Boolean = false
 
     @Volatile
     private var liveFreeDrivePoint: RoutePoint? = null
@@ -325,9 +326,12 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
                     }
                     applyVisiblePadding()
 
-                    val initTheme = GuidanceState.snapshot.mapTheme
-                    appliedThemeId = initTheme.id
-                    loadCarMapStyle(map, initTheme.styleUrl)
+                    val snapNow = GuidanceState.snapshot
+                    val nightNow = NightVisibilityHelper.resolveIsNightForLocation(carContext, resolveLiveOrFallbackLocation(), snapNow.uiDarkMode)
+                    val effTheme = snapNow.mapTheme.resolveEffectiveTheme(nightNow)
+                    appliedThemeId = effTheme.id
+                    appliedEffectiveDark = effTheme.isDark
+                    loadCarMapStyle(map, effTheme.styleUrl)
                 }
             }
         }
@@ -372,7 +376,7 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
                         Expression.stop(18.5, 31f),
                         Expression.stop(20, 40f),
                     )
-                    val isNightCar = GuidanceState.snapshot.mapTheme.isDark
+                    val isNightCar = appliedEffectiveDark
                     NightVisibilityHelper.enhanceNightMapVisibility(style, isNightCar)
                     val verifiedRoads = UnplottedRoadLearner.loadAllVerifiedCommunityRoads(carContext)
                     val roadFeatures = verifiedRoads.mapNotNull { r ->
@@ -391,7 +395,7 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
                     style.addSource(GeoJsonSource("car-route", FeatureCollection.fromFeatures(emptyArray())))
                     style.addLayer(
                         LineLayer("car-route-casing", "car-route").withProperties(
-                            lineColor(if (GuidanceState.snapshot.mapTheme.isDark) "#0369A1" else "#1E40AF"),
+                            lineColor(if (appliedEffectiveDark) "#0369A1" else "#1E40AF"),
                             lineWidth(carFullCasingW),
                             lineCap(Property.LINE_CAP_ROUND),
                             lineJoin(Property.LINE_JOIN_ROUND)
@@ -399,7 +403,7 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
                     )
                     style.addLayer(
                         LineLayer("car-route-line", "car-route").withProperties(
-                            lineColor(if (GuidanceState.snapshot.mapTheme.isDark) "#38BDF8" else "#2563EB"),
+                            lineColor(if (appliedEffectiveDark) "#38BDF8" else "#2563EB"),
                             lineWidth(carFullFillW),
                             lineCap(Property.LINE_CAP_ROUND),
                             lineJoin(Property.LINE_JOIN_ROUND)
@@ -677,8 +681,8 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
             reports.forEach { rep ->
                 features += Feature.fromGeometry(Point.fromLngLat(rep.longitude, rep.latitude)).apply {
                     addStringProperty("id", rep.id)
-                    addStringProperty("pinColor", rep.hazardType.badgeColorHex)
-                    addStringProperty("label", rep.hazardType.titleMs)
+                    addStringProperty("pinColor", rep.effectiveBadgeColorHex)
+                    addStringProperty("label", rep.displayTitleMs)
                 }
             }
             safetyAlerts.forEach { sa ->
@@ -771,9 +775,12 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
             hudOverlay?.render(state, pos, latestPrayerOverlay)
 
             val map = carMap ?: return@runOnMain
-            if (state.mapTheme.id != appliedThemeId) {
-                appliedThemeId = state.mapTheme.id
-                loadCarMapStyle(map, state.mapTheme.styleUrl)
+            val nightCarNow = NightVisibilityHelper.resolveIsNightForLocation(carContext, pos, state.uiDarkMode)
+            val effCarTheme = state.mapTheme.resolveEffectiveTheme(nightCarNow)
+            if (effCarTheme.id != appliedThemeId) {
+                appliedThemeId = effCarTheme.id
+                appliedEffectiveDark = effCarTheme.isDark
+                loadCarMapStyle(map, effCarTheme.styleUrl)
                 return@runOnMain
             }
             val style = map.style ?: return@runOnMain

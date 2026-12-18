@@ -1,6 +1,15 @@
 package my.muslimmaps.car
 
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import androidx.car.app.model.CarIcon
+import androidx.core.graphics.drawable.IconCompat
+import my.muslimmaps.navigation.TripSynopsisReport
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -45,6 +54,8 @@ internal class MuslimMapsCarScreen(carContext: CarContext) : Screen(carContext) 
     private var lastGpsLostShown = false
     private var lastSilentRerouteText: String? = null
     private var arrivalPromptShown = false
+    private var lastShownSynopsisRef: TripSynopsisReport? = null
+    private val belumLagiCarIcon: CarIcon by lazy { buildBelumLagiBadgeIcon() }
     private var snapshot = GuidanceState.snapshot
     private val mainHandler = Handler(Looper.getMainLooper())
     private val navManager by lazy { carContext.getCarService(NavigationManager::class.java) }
@@ -119,17 +130,22 @@ internal class MuslimMapsCarScreen(carContext: CarContext) : Screen(carContext) 
                 }
             }
 
-            update.arrivalConfirmationPrompt?.let { prompt ->
-                if (!arrivalPromptShown && screenManager.top === this) {
+            if (update.arrivalConfirmationPrompt != null) {
+                if (!arrivalPromptShown) {
                     arrivalPromptShown = true
-                    screenManager.push(
-                        ArrivalCarScreen(carContext, prompt.destinationName) {
-                            arrivalPromptShown = false
-                        }
-                    )
                 }
-            } ?: run {
+            } else {
                 arrivalPromptShown = false
+            }
+
+            val doneSyn = update.completedTripSynopsis
+            if (doneSyn != null && doneSyn !== lastShownSynopsisRef && screenManager.top === this) {
+                lastShownSynopsisRef = doneSyn
+                runCatching {
+                    screenManager.push(TripSynopsisCarScreen(carContext, doneSyn) { })
+                }
+            } else if (doneSyn == null) {
+                lastShownSynopsisRef = null
             }
 
             mapRenderer.renderSnapshot(update)
@@ -232,20 +248,33 @@ internal class MuslimMapsCarScreen(carContext: CarContext) : Screen(carContext) 
                     }
                     .build()
             )
-            actionStripBuilder.addAction(
-                Action.Builder()
-                    .setIcon(CarIconFactory.mosqueIcon)
-                    .setOnClickListener {
-                        screenManager.push(NearbyMosquesCarScreen(carContext, mapRenderer))
-                    }
-                    .build()
-            )
+            if (snapshot.arrivalConfirmationPrompt != null) {
+                actionStripBuilder.addAction(
+                    Action.Builder()
+                        .setIcon(belumLagiCarIcon)
+                        .setOnClickListener {
+                            NavigationTrackingService.snoozeArrivalKeepCounting(carContext)
+                            CarToast.makeText(carContext, "Belum Lagi — kiraan laluan diteruskan", CarToast.LENGTH_SHORT).show()
+                            invalidate()
+                        }
+                        .build()
+                )
+            } else {
+                actionStripBuilder.addAction(
+                    Action.Builder()
+                        .setIcon(CarIconFactory.mosqueIcon)
+                        .setOnClickListener {
+                            screenManager.push(NearbyMosquesCarScreen(carContext, mapRenderer))
+                        }
+                        .build()
+                )
+            }
             actionStripBuilder.addAction(buildVoiceToggleAction())
             actionStripBuilder.addAction(
                 Action.Builder()
                     .setIcon(CarIconFactory.stopNavIcon)
                     .setTitle("Tamat")
-                    .setOnClickListener { stopNavigation() }
+                    .setOnClickListener { completeJourneyAtCurrentPoint() }
                     .build()
             )
         }
@@ -410,14 +439,62 @@ internal class MuslimMapsCarScreen(carContext: CarContext) : Screen(carContext) 
             .build()
     }
 
-    private fun stopNavigation() {
-        GuidanceState.stop()
-        runCatching {
-            carContext.startService(
-                Intent(carContext, NavigationTrackingService::class.java)
-                    .setAction(NavigationTrackingService.ACTION_STOP_NAVIGATION)
-            )
+    private fun completeJourneyAtCurrentPoint() {
+        val synopsis = NavigationTrackingService.completeActiveJourneyAndBuildSynopsis(
+            context = carContext,
+            musafirModeId = snapshot.musafirModeId,
+        )
+        if (synopsis != null) {
+            lastShownSynopsisRef = synopsis
+            runCatching {
+                screenManager.push(TripSynopsisCarScreen(carContext, synopsis) { })
+            }
+        } else {
+            GuidanceState.stop()
+            runCatching {
+                carContext.startService(
+                    Intent(carContext, NavigationTrackingService::class.java)
+                        .setAction(NavigationTrackingService.ACTION_STOP_NAVIGATION)
+                )
+            }
         }
+    }
+
+    private fun buildBelumLagiBadgeIcon(): CarIcon {
+        val size = 64
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        canvas.drawRoundRect(
+            RectF(3f, 5f, 61f, 59f),
+            14f,
+            14f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(37, 99, 235) },
+        )
+        canvas.drawRoundRect(
+            RectF(3f, 5f, 61f, 59f),
+            14f,
+            14f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                style = Paint.Style.STROKE
+                strokeWidth = 2.8f
+            },
+        )
+        val play = Path().apply {
+            moveTo(23f, 14f)
+            lineTo(44f, 26f)
+            lineTo(23f, 38f)
+            close()
+        }
+        canvas.drawPath(play, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; style = Paint.Style.FILL })
+        val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 11.5f
+            textAlign = Paint.Align.CENTER
+            isFakeBoldText = true
+        }
+        canvas.drawText("BELUM", 32f, 52f, tp)
+        return CarIcon.Builder(IconCompat.createWithBitmap(bmp)).build()
     }
 
     private fun formatCarDistance(meters: Double): Distance = SafeCarTemplates.safeCarDistance(meters)

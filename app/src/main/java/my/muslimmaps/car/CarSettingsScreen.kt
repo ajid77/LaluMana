@@ -45,7 +45,7 @@ internal class CarSettingsScreen(
                 .build(),
             Row.Builder()
                 .setTitle("Mod Malam & Peta: ${snap.uiDarkMode.shortBadge} (${snap.mapTheme.shortBadge})")
-                .addText("Ketik untuk tukar Cerah Kontras / Malam Gelap / Klasik 3D")
+                .addText("Auto Siang/Malam (Maghrib-Syuruk), Gelap atau Cerah")
                 .setOnClickListener {
                     val nextDark = GuidanceState.cycleUiDarkMode(carContext)
                     mapRenderer.renderSnapshot(GuidanceState.snapshot)

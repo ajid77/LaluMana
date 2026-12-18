@@ -167,7 +167,8 @@ object MalaysiaSafetyAlertRepository {
                 val voteDelta = localVotes[item.id]
                 val adjYes = item.yesVotes + (if (voteDelta == true) 1 else 0)
                 val adjNo = item.noVotes + (if (voteDelta == false) 1 else 0)
-                if (item.category != SafetyAlertCategory.AWAS_AES && item.category != SafetyAlertCategory.POTHOLE && adjNo >= adjYes + 4) null
+                val retiredPothole = item.category == SafetyAlertCategory.POTHOLE && ((item.isUserAdded && voteDelta == false) || adjNo >= adjYes + 2)
+                if (retiredPothole || (item.category != SafetyAlertCategory.AWAS_AES && item.category != SafetyAlertCategory.POTHOLE && adjNo >= adjYes + 4)) null
                 else item.copy(yesVotes = adjYes, noVotes = adjNo)
             }
             cachedCombinedAlerts = merged
@@ -190,7 +191,7 @@ object MalaysiaSafetyAlertRepository {
                     connectTimeout = 7_000
                     readTimeout = 8_000
                     setRequestProperty("Accept", "application/json")
-                    setRequestProperty("User-Agent", "LaluMana/2.0.0 Android AlertSync")
+                    setRequestProperty("User-Agent", "LaluMana/3.5.0 Android AlertSync")
                 }
                 try {
                     if (conn.responseCode in 200..299) {
@@ -321,7 +322,7 @@ object MalaysiaSafetyAlertRepository {
         if (total == 0) error("Tiada rekod pengesahan Ya/Tiada, lokasi Alert baharu, atau pembetulan had laju untuk dihantar lagi.")
 
         val payload = JSONObject()
-            .put("clientVersion", "2.0.0")
+            .put("clientVersion", "3.5.0")
             .put("submittedAtEpochMs", System.currentTimeMillis())
             .put("newAlerts", newAlerts)
             .put("votes", votes)
@@ -329,7 +330,7 @@ object MalaysiaSafetyAlertRepository {
 
         val issueTitle = "[Community Alert Sync] Sumbangan Koordinat AWAS/Ops/Had Laju ($total rekod)"
         val issueBody = buildString {
-            appendLine("Assalamualaikum admin `ajid77`, berikut ialah data pengesahan komuniti LaluMana? v2.0 untuk diseragamkan ke dalam `community_alerts_malaysia.json` (letakkan label `approved-alert` untuk auto-merge):")
+            appendLine("Assalamualaikum admin `ajid77`, berikut ialah data pengesahan komuniti LaluMana? v3.5.0 untuk diseragamkan ke dalam `community_alerts_malaysia.json` (letakkan label `approved-alert` untuk auto-merge):")
             appendLine()
             appendLine("```json")
             appendLine(payload.toString(2))

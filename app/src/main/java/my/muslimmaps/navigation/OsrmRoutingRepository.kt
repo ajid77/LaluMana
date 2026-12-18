@@ -322,7 +322,7 @@ class OsrmRoutingRepository(
         connection.connectTimeout = 9_000
         connection.readTimeout = 14_000
         connection.setRequestProperty("Accept", "application/json")
-        connection.setRequestProperty("User-Agent", "LaluMana/2.0.0 Android (OpenStreetMap routing)")
+        connection.setRequestProperty("User-Agent", "LaluMana/3.5.0 Android (OpenStreetMap routing)")
         try {
             val status = connection.responseCode
             if (status !in 200..299) error("Routing service HTTP $status")
@@ -469,7 +469,7 @@ class OsrmRoutingRepository(
         conn.connectTimeout = 8_500
         conn.readTimeout = 11_000
         conn.setRequestProperty("Accept", "application/json")
-        conn.setRequestProperty("User-Agent", "LaluMana/2.0.0 Android")
+        conn.setRequestProperty("User-Agent", "LaluMana/3.5.0 Android")
         try {
             if (conn.responseCode !in 200..299) return emptyList()
             val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }

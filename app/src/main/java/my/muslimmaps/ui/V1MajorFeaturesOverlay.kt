@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.SystemClock
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
@@ -379,7 +380,10 @@ fun ActiveNavBottomTelemetryBar(
 }
 
 /**
- * [4] Dialog Berikon Pengesahan Ketibaan: "Anda telah sampai?"
+ * [4] Kad Kecil & Centre Pengesahan Ketibaan v3.5 (Bukan Skrin Penuh, Berbingkai Pastel):
+ * - Memaparkan "Anda sudah tiba di lokasi" di tengah peta tanpa menutup pandangan peta sekeliling.
+ * - "Belum Lagi": meneruskan kiraan masa, jarak & jejak laluan pemandu.
+ * - "Tamat": mengira keseluruhan perjalanan hingga titik ini, mempelajari corak laluan & membuka Sinopsis.
  */
 @Composable
 fun ArrivalConfirmationOverlayCard(
@@ -387,63 +391,108 @@ fun ArrivalConfirmationOverlayCard(
     onConfirmYes: () -> Unit,
     onNotYet: () -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = onNotYet,
-        icon = {
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = Color(0xFFD1FAE5),
-                border = BorderStroke(2.dp, Color(0xFF059669)),
-                modifier = Modifier.size(64.dp),
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            modifier = Modifier
+                .widthIn(max = 296.dp)
+                .fillMaxWidth(0.86f),
+            shape = RoundedCornerShape(20.dp),
+            color = Color(0xFFFFFDF7),
+            border = BorderStroke(1.8.dp, Color(0xFF334155)),
+            tonalElevation = 8.dp,
+            shadowElevation = 18.dp,
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 15.dp, vertical = 13.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(9.dp),
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Canvas(modifier = Modifier.size(34.dp)) {
-                        val w = size.width
-                        val h = size.height
-                        val st = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                        val checkFlag = Path().apply {
-                            moveTo(w * 0.20f, h * 0.54f)
-                            lineTo(w * 0.42f, h * 0.76f)
-                            lineTo(w * 0.82f, h * 0.26f)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(9.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(11.dp),
+                        color = Color(0xFFE0F2FE),
+                        border = BorderStroke(1.2.dp, Color(0xFF0284C7)),
+                        modifier = Modifier.size(34.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            SynopsisMetricIcon(kind = "FLAG", tint = Color(0xFF0369A1))
                         }
-                        drawPath(checkFlag, Color(0xFF059669), style = st)
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Anda sudah tiba di lokasi",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color(0xFF0F172A),
+                        )
+                        Text(
+                            text = prompt.destinationName,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFF475569),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Surface(
+                        onClick = onNotYet,
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color(0xFFEFF6FF),
+                        border = BorderStroke(1.3.dp, Color(0xFF2563EB)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(38.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = "Belum Lagi",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color(0xFF1E40AF),
+                            )
+                        }
+                    }
+
+                    Button(
+                        onClick = onConfirmYes,
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF334155)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(38.dp),
+                    ) {
+                        Text(
+                            text = "Tamat",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White,
+                        )
                     }
                 }
             }
-        },
-        title = {
-            Text(
-                text = "Anda telah sampai?",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.ExtraBold,
-                softWrap = true,
-            )
-        },
-        text = {
-            Text(
-                text = "Destinasi: ${prompt.destinationName}. Klik 'Ya' untuk menamatkan pemanduan dan melihat Sinopsis Perjalanan penuh anda.",
-                style = MaterialTheme.typography.bodyMedium,
-                softWrap = true,
-            )
-        },
-        confirmButton = {
-            Button(
-                onClick = onConfirmYes,
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF059669)),
-            ) {
-                Text("Ya", fontWeight = FontWeight.Bold, softWrap = true)
-            }
-        },
-        dismissButton = {
-            OutlinedButton(onClick = onNotYet) {
-                Text("Belum", softWrap = true)
-            }
-        },
-    )
+        }
+    }
 }
 
 /**
- * [5] Paparan Besar Sinopsis Perjalanan (Trip Synopsis) Lengkap dengan Ikon Setiap Metrik.
+ * [5] Kad Terapung Kompak Sinopsis Perjalanan v3.5 (Bukan Skrin Penuh, Berbingkai Pastel, Grid 2x2 Berikon,
+ *     Bar Visual Perbandingan Laluan Anda vs Cadangan Route A/B/C & Eksport Emel Infografik PNG + CSV).
  */
 @Composable
 fun TripSynopsisFullModal(
@@ -452,219 +501,264 @@ fun TripSynopsisFullModal(
     onSaveDestinationToFavourites: (() -> Unit)? = null,
     onClose: () -> Unit,
 ) {
+    val localCtx = LocalContext.current
+    val actualMin = (synopsis.totalElapsedSeconds / 60L).coerceAtLeast(1L)
+    val distLabel = formatDistanceFn(synopsis.totalDistanceMeters)
+    val maxDurationSec = remember(synopsis) {
+        maxOf(
+            synopsis.totalElapsedSeconds,
+            synopsis.routeComparisons.maxOfOrNull { it.benchmarkDurationSeconds } ?: synopsis.totalElapsedSeconds,
+        ).coerceAtLeast(60L)
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding()
             .navigationBarsPadding()
-            .padding(14.dp),
+            .padding(horizontal = 18.dp, vertical = 22.dp),
         contentAlignment = Alignment.Center,
     ) {
         Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(26.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(2.dp, Color(0xFF059669)),
-            tonalElevation = 12.dp,
-            shadowElevation = 20.dp,
+            modifier = Modifier
+                .widthIn(max = 450.dp)
+                .fillMaxWidth(0.94f)
+                .heightIn(max = 610.dp),
+            shape = RoundedCornerShape(24.dp),
+            color = Color(0xFFFFFDF7),
+            border = BorderStroke(2.dp, Color(0xFF334155)),
+            tonalElevation = 10.dp,
+            shadowElevation = 22.dp,
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 18.dp, vertical = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                    .padding(horizontal = 16.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(11.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = Color(0xFF065F46),
-                        modifier = Modifier.size(50.dp),
+                        shape = RoundedCornerShape(13.dp),
+                        color = Color(0xFFE0F2FE),
+                        border = BorderStroke(1.2.dp, Color(0xFF0284C7)),
+                        modifier = Modifier.size(42.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            SynopsisMetricIcon(kind = "TROPHY", tint = Color(0xFFFDE68A))
+                            SynopsisMetricIcon(kind = "FLAG", tint = Color(0xFF0369A1))
                         }
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Sinopsis Perjalanan",
-                            style = MaterialTheme.typography.headlineSmall,
+                            style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.ExtraBold,
-                            color = Color(0xFF064E3B),
-                            softWrap = true,
+                            color = Color(0xFF0F172A),
                         )
                         Text(
-                            text = "Alhamdulillah, selamat tiba di ${synopsis.destinationName}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            softWrap = true,
+                            text = "Tiba: ${synopsis.destinationName}",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFF475569),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    if (onSaveDestinationToFavourites != null) {
+                        Surface(
+                            onClick = onSaveDestinationToFavourites,
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color(0xFFFEF3C7),
+                            border = BorderStroke(1.dp, Color(0xFFD97706)),
+                        ) {
+                            Text(
+                                text = "★ Simpan",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFB45309),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                            )
+                        }
+                    }
                 }
-
-                HorizontalDivider()
-
-                SynopsisMetricCard(
-                    iconKind = "DISTANCE",
-                    accentColor = Color(0xFF1D4ED8),
-                    label = "Jumlah Jarak Keseluruhan",
-                    bigValue = formatDistanceFn(synopsis.totalDistanceMeters),
-                )
-
-                SynopsisMetricCard(
-                    iconKind = "MOVING_TIME",
-                    accentColor = Color(0xFF059669),
-                    label = "Tempoh Kenderaan Bergerak (H:mm:ss)",
-                    bigValue = formatHmsDuration(synopsis.movingDurationSeconds),
-                )
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(9.dp),
                 ) {
-                    SynopsisMetricCard(
-                        iconKind = "AVG_SPEED",
-                        accentColor = Color(0xFF0284C7),
-                        label = "Kelajuan Purata",
-                        bigValue = String.format(Locale.US, "%.1f km/j", synopsis.averageSpeedKmh),
+                    CompactPastelMetricTile(
+                        iconKind = "DISTANCE",
+                        bgHex = Color(0xFFE0F2FE),
+                        borderHex = Color(0xFF38BDF8),
+                        iconTint = Color(0xFF0369A1),
+                        bigValue = distLabel,
+                        label = "Jarak",
                         modifier = Modifier.weight(1f),
                     )
-                    SynopsisMetricCard(
-                        iconKind = "MAX_SPEED",
-                        accentColor = Color(0xFFD97706),
-                        label = "Kelajuan Maksima",
-                        bigValue = String.format(Locale.US, "%.1f km/j", synopsis.maxSpeedKmh),
+                    CompactPastelMetricTile(
+                        iconKind = "MOVING_TIME",
+                        bgHex = Color(0xFFFFEDD5),
+                        borderHex = Color(0xFFFB923C),
+                        iconTint = Color(0xFFC2410C),
+                        bigValue = "$actualMin min",
+                        label = "Masa",
                         modifier = Modifier.weight(1f),
                     )
                 }
-
-                val jamAccent = if (synopsis.zeroSpeedStopsOverOneMinCount > 0) Color(0xFFC62828) else Color(0xFF059669)
-                SynopsisMetricCard(
-                    iconKind = "JAM_STOP",
-                    accentColor = jamAccent,
-                    label = "Berhenti 0 KM/Jam (> 1 Minit / Trafik Jam)",
-                    bigValue = "${synopsis.zeroSpeedStopsOverOneMinCount} kali berhenti",
-                    subNote = if (synopsis.zeroSpeedStopsOverOneMinCount == 0) {
-                        "Tiada hentian kesesakan melampau melebihi 1 minit direkodkan."
-                    } else {
-                        "Kekerapan kenderaan berhenti pegun > 1 minit sebelum kembali bergerak."
-                    },
-                )
-
-                val speedAccent = if (synopsis.speedLimitExceedCount > 0) Color(0xFFB71C1C) else Color(0xFF059669)
-                SynopsisMetricCard(
-                    iconKind = "SPEED_LIMIT",
-                    accentColor = speedAccent,
-                    label = "Rekod Melebihi Had Laju Kawasan",
-                    bigValue = if (synopsis.speedLimitExceedCount == 0) "Patuh Had Laju (0 kali)" else "${synopsis.speedLimitExceedCount} kali melebihi had",
-                    subNote = synopsis.worstOverspeedSummary
-                        ?: "Alhamdulillah, pemanduan anda kekal mematuhi had laju kawasan sepanjang perjalanan.",
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(9.dp),
+                ) {
+                    CompactPastelMetricTile(
+                        iconKind = "AVG_SPEED",
+                        bgHex = Color(0xFFECFEFF),
+                        borderHex = Color(0xFF22D3EE),
+                        iconTint = Color(0xFF0E7490),
+                        bigValue = String.format(Locale.US, "%.0f km/j", synopsis.averageSpeedKmh),
+                        label = String.format(Locale.US, "Purata (Maks %.0f)", synopsis.maxSpeedKmh),
+                        modifier = Modifier.weight(1f),
+                    )
+                    val isCleanSpeed = synopsis.speedLimitExceedCount == 0
+                    CompactPastelMetricTile(
+                        iconKind = "SHIELD",
+                        bgHex = if (isCleanSpeed) Color(0xFFF3E8FF) else Color(0xFFFFE4E6),
+                        borderHex = if (isCleanSpeed) Color(0xFFC084FC) else Color(0xFFFB7185),
+                        iconTint = if (isCleanSpeed) Color(0xFF6D28D9) else Color(0xFFBE123C),
+                        bigValue = if (isCleanSpeed) "Patuh Had Laju" else "Had Laju: ${synopsis.speedLimitExceedCount}x",
+                        label = "Jam >1m: ${synopsis.zeroSpeedStopsOverOneMinCount}x • Disiplin",
+                        modifier = Modifier.weight(1f),
+                    )
+                }
 
                 Surface(
                     shape = RoundedCornerShape(16.dp),
-                    color = Color(0xFFFFFBEB),
-                    border = BorderStroke(1.3.dp, Color(0xFFF59E0B)),
+                    color = Color(0xFFF8FAFC),
+                    border = BorderStroke(1.2.dp, Color(0xFFCBD5E1)),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
+                        verticalArrangement = Arrangement.spacedBy(9.dp),
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
                         ) {
-                            SynopsisMetricIcon(kind = "INCIDENT", tint = Color(0xFFB45309))
+                            SynopsisMetricIcon(kind = "BRANCH", tint = Color(0xFF334155))
                             Text(
-                                text = "Ringkasan Insiden Penting Dilaporkan",
+                                text = "Laluan Anda vs Cadangan",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.ExtraBold,
-                                color = Color(0xFF92400E),
-                                softWrap = true,
+                                color = Color(0xFF0F172A),
                             )
                         }
-                        if (synopsis.incidentCountsByTitle.isEmpty()) {
-                            Text(
-                                text = "Tiada laporan insiden (Objek, Hantu, Kemalangan, Banjir, dsb.) ditemui sepanjang laluan perjalanan ini.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = Color(0xFF374151),
-                                softWrap = true,
+
+                        SynopsisRouteComparisonBarRow(
+                            title = synopsis.chosenRouteLabel,
+                            subMetric = "$actualMin min • $distLabel",
+                            badgeText = if (synopsis.patternLearned || synopsis.usedManualCustomPattern) "Corak Dipelajari" else "Dipandu",
+                            badgeBg = Color(0xFFFEF3C7),
+                            badgeFg = Color(0xFFB45309),
+                            barColor = Color(0xFFF59E0B),
+                            progress = (synopsis.totalElapsedSeconds.toFloat() / maxDurationSec.toFloat()).coerceIn(0.15f, 1f),
+                        )
+
+                        synopsis.routeComparisons.take(4).forEach { cmp ->
+                            val bmMin = (cmp.benchmarkDurationSeconds / 60L).coerceAtLeast(1L)
+                            val bmDist = formatDistanceFn(cmp.benchmarkDistanceMeters)
+                            val deltaBadge = TripAnalyticsJournal.formatComparisonDeltaBadge(cmp)
+                            val savedTime = cmp.savedDurationSeconds >= 0L
+                            SynopsisRouteComparisonBarRow(
+                                title = cmp.label,
+                                subMetric = "$bmMin min • $bmDist",
+                                badgeText = deltaBadge,
+                                badgeBg = if (savedTime) Color(0xFFDCFCE7) else Color(0xFFFFEDD5),
+                                badgeFg = if (savedTime) Color(0xFF15803D) else Color(0xFFC2410C),
+                                barColor = Color(0xFF60A5FA),
+                                progress = (cmp.benchmarkDurationSeconds.toFloat() / maxDurationSec.toFloat()).coerceIn(0.15f, 1f),
                             )
-                        } else {
-                            synopsis.incidentCountsByTitle.entries.forEach { (title, cnt) ->
-                                Text(
-                                    text = "- $title: $cnt laporan",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color(0xFF78350F),
-                                    softWrap = true,
-                                )
-                            }
                         }
                     }
                 }
 
-                val localCtx = LocalContext.current
-                if (onSaveDestinationToFavourites != null) {
-                    FilledTonalButton(
-                        onClick = onSaveDestinationToFavourites,
+                if (synopsis.incidentCountsByTitle.isNotEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color(0xFFFFF7ED),
+                        border = BorderStroke(1.dp, Color(0xFFFDBA74)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        val summaryLine = synopsis.incidentCountsByTitle.entries.joinToString(" • ") { "${it.key} (${it.value})" }
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            SynopsisMetricIcon(kind = "INCIDENT", tint = Color(0xFFC2410C))
+                            Text(
+                                text = "Insiden dilalui: $summaryLine",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFF7C2D12),
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(9.dp),
+                ) {
+                    Surface(
+                        onClick = {
+                            TripAnalyticsJournal.launchSingleTripEmailReport(
+                                context = localCtx,
+                                synopsis = synopsis,
+                            )
+                        },
+                        shape = RoundedCornerShape(13.dp),
+                        color = Color(0xFFE0F2FE),
+                        border = BorderStroke(1.3.dp, Color(0xFF0284C7)),
                         modifier = Modifier
-                            .fillMaxWidth()
+                            .weight(1.1f)
+                            .height(44.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            SynopsisMetricIcon(kind = "EMAIL", tint = Color(0xFF0369A1))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Emel Grafik & Data",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color(0xFF075985),
+                                maxLines = 1,
+                            )
+                        }
+                    }
+
+                    Button(
+                        onClick = onClose,
+                        shape = RoundedCornerShape(13.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF334155)),
+                        modifier = Modifier
+                            .weight(0.9f)
                             .height(44.dp),
                     ) {
                         Text(
-                            text = "Simpan '${synopsis.destinationName}' ke Lokasi Kesukaan",
-                            style = MaterialTheme.typography.labelLarge,
+                            text = "Selesai",
+                            style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFFB45309),
-                            softWrap = true,
+                            color = Color.White,
                         )
                     }
-                }
-                OutlinedButton(
-                    onClick = {
-                        val savedEmail = TripAnalyticsJournal.readRecipientEmail(localCtx)
-                        TripAnalyticsJournal.launchEmailReport(
-                            context = localCtx,
-                            recipientEmail = savedEmail,
-                            isMonthly = false,
-                        )
-                    },
-                    border = BorderStroke(1.3.dp, Color(0xFF059669)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(44.dp),
-                ) {
-                    Text(
-                        text = "Emel Ringkasan Kajian Hari Ini (+CSV)",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(0xFF065F46),
-                        softWrap = true,
-                    )
-                }
-
-                CreditsAttributionFooter()
-                IconicStreetQuoteText()
-
-                Button(
-                    onClick = onClose,
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF065F46)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp),
-                ) {
-                    Text(
-                        text = "Selesai & Kembali ke Peta Utama",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        softWrap = true,
-                    )
                 }
             }
         }
@@ -672,58 +766,113 @@ fun TripSynopsisFullModal(
 }
 
 @Composable
-private fun SynopsisMetricCard(
+private fun CompactPastelMetricTile(
     iconKind: String,
-    accentColor: Color,
-    label: String,
+    bgHex: Color,
+    borderHex: Color,
+    iconTint: Color,
     bigValue: String,
-    subNote: String? = null,
+    label: String,
     modifier: Modifier = Modifier,
 ) {
     Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = accentColor.copy(alpha = 0.09f),
-        border = BorderStroke(1.2.dp, accentColor.copy(alpha = 0.45f)),
+        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
+        color = bgHex,
+        border = BorderStroke(1.2.dp, borderHex),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = accentColor,
-                modifier = Modifier.size(38.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    SynopsisMetricIcon(kind = iconKind, tint = Color.White)
-                }
-            }
+            SynopsisMetricIcon(kind = iconKind, tint = iconTint)
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color(0xFF374151),
-                    softWrap = true,
+                    text = bigValue,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color(0xFF0F172A),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = bigValue,
-                    fontSize = 20.sp,
-                    lineHeight = 25.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = accentColor,
-                    softWrap = true,
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFF475569),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                if (!subNote.isNullOrBlank()) {
-                    Text(
-                        text = subNote,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFF4B5563),
-                        softWrap = true,
-                    )
-                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SynopsisRouteComparisonBarRow(
+    title: String,
+    subMetric: String,
+    badgeText: String,
+    badgeBg: Color,
+    badgeFg: Color,
+    barColor: Color,
+    progress: Float,
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = Color(0xFF1E293B),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = badgeBg,
+            ) {
+                Text(
+                    text = badgeText,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = badgeFg,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = subMetric,
+                style = MaterialTheme.typography.labelSmall,
+                color = Color(0xFF64748B),
+                modifier = Modifier.widthIn(min = 92.dp),
+            )
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(8.dp)
+                    .background(Color(0xFFE2E8F0), RoundedCornerShape(4.dp)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(progress.coerceIn(0.12f, 1f))
+                        .fillMaxHeight()
+                        .background(barColor, RoundedCornerShape(4.dp)),
+                )
             }
         }
     }
@@ -731,76 +880,83 @@ private fun SynopsisMetricCard(
 
 @Composable
 private fun SynopsisMetricIcon(kind: String, tint: Color) {
-    Canvas(modifier = Modifier.size(20.dp)) {
+    Canvas(modifier = Modifier.size(19.dp)) {
         val w = size.width
         val h = size.height
-        val st = Stroke(width = 2.1.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val st = Stroke(width = 2.0.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
         when (kind) {
-            "DISTANCE" -> {
-                val road = Path().apply {
-                    moveTo(w * 0.28f, h * 0.88f)
-                    lineTo(w * 0.42f, h * 0.14f)
-                    moveTo(w * 0.72f, h * 0.88f)
-                    lineTo(w * 0.58f, h * 0.14f)
+            "FLAG" -> {
+                drawLine(tint, Offset(w * 0.24f, h * 0.14f), Offset(w * 0.24f, h * 0.88f), strokeWidth = 2.1.dp.toPx(), cap = StrokeCap.Round)
+                val flag = Path().apply {
+                    moveTo(w * 0.24f, h * 0.16f)
+                    lineTo(w * 0.82f, h * 0.30f)
+                    lineTo(w * 0.24f, h * 0.48f)
+                    close()
                 }
-                drawPath(road, tint, style = st)
-                drawLine(tint, Offset(w * 0.5f, h * 0.25f), Offset(w * 0.5f, h * 0.42f), strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
-                drawLine(tint, Offset(w * 0.5f, h * 0.58f), Offset(w * 0.5f, h * 0.78f), strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
+                drawPath(flag, tint, style = st)
+            }
+            "BRANCH" -> {
+                drawLine(tint, Offset(w * 0.28f, h * 0.84f), Offset(w * 0.28f, h * 0.18f), strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
+                val br = Path().apply {
+                    moveTo(w * 0.28f, h * 0.58f)
+                    cubicTo(w * 0.28f, h * 0.40f, w * 0.72f, h * 0.44f, w * 0.72f, h * 0.22f)
+                }
+                drawPath(br, tint, style = st)
+                drawCircle(tint, radius = 2.1.dp.toPx(), center = Offset(w * 0.28f, h * 0.18f))
+                drawCircle(tint, radius = 2.1.dp.toPx(), center = Offset(w * 0.72f, h * 0.20f))
+            }
+            "SHIELD" -> {
+                val sh = Path().apply {
+                    moveTo(w * 0.50f, h * 0.12f)
+                    lineTo(w * 0.84f, h * 0.24f)
+                    lineTo(w * 0.78f, h * 0.60f)
+                    lineTo(w * 0.50f, h * 0.88f)
+                    lineTo(w * 0.22f, h * 0.60f)
+                    lineTo(w * 0.16f, h * 0.24f)
+                    close()
+                }
+                drawPath(sh, tint, style = st)
+                drawLine(tint, Offset(w * 0.36f, h * 0.50f), Offset(w * 0.46f, h * 0.60f), strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.46f, h * 0.60f), Offset(w * 0.66f, h * 0.38f), strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
+            }
+            "EMAIL" -> {
+                val env = Path().apply {
+                    moveTo(w * 0.12f, h * 0.24f)
+                    lineTo(w * 0.88f, h * 0.24f)
+                    lineTo(w * 0.88f, h * 0.76f)
+                    lineTo(w * 0.12f, h * 0.76f)
+                    close()
+                }
+                drawPath(env, tint, style = st)
+                drawLine(tint, Offset(w * 0.14f, h * 0.26f), Offset(w * 0.50f, h * 0.54f), strokeWidth = 1.9.dp.toPx(), cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.86f, h * 0.26f), Offset(w * 0.50f, h * 0.54f), strokeWidth = 1.9.dp.toPx(), cap = StrokeCap.Round)
+            }
+            "DISTANCE" -> {
+                drawCircle(tint, radius = w * 0.16f, center = Offset(w * 0.28f, h * 0.72f), style = st)
+                drawCircle(tint, radius = w * 0.16f, center = Offset(w * 0.72f, h * 0.28f), style = st)
+                val curve = Path().apply {
+                    moveTo(w * 0.42f, h * 0.70f)
+                    cubicTo(w * 0.62f, h * 0.70f, w * 0.38f, h * 0.30f, w * 0.56f, h * 0.30f)
+                }
+                drawPath(curve, tint, style = st)
             }
             "MOVING_TIME" -> {
-                drawCircle(tint, radius = w * 0.40f, style = st)
-                drawLine(tint, Offset(w * 0.5f, h * 0.5f), Offset(w * 0.5f, h * 0.25f), strokeWidth = 2.1.dp.toPx(), cap = StrokeCap.Round)
-                drawLine(tint, Offset(w * 0.5f, h * 0.5f), Offset(w * 0.72f, h * 0.60f), strokeWidth = 2.1.dp.toPx(), cap = StrokeCap.Round)
+                drawCircle(tint, radius = w * 0.38f, style = st)
+                drawLine(tint, Offset(w * 0.5f, h * 0.5f), Offset(w * 0.5f, h * 0.26f), strokeWidth = 2.0.dp.toPx(), cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.5f, h * 0.5f), Offset(w * 0.70f, h * 0.58f), strokeWidth = 2.0.dp.toPx(), cap = StrokeCap.Round)
             }
             "AVG_SPEED" -> {
                 drawArc(tint, startAngle = 150f, sweepAngle = 240f, useCenter = false, style = st)
-                drawLine(tint, Offset(w * 0.5f, h * 0.58f), Offset(w * 0.72f, h * 0.34f), strokeWidth = 2.3.dp.toPx(), cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.5f, h * 0.58f), Offset(w * 0.72f, h * 0.34f), strokeWidth = 2.2.dp.toPx(), cap = StrokeCap.Round)
             }
-            "MAX_SPEED" -> {
-                val bolt = Path().apply {
-                    moveTo(w * 0.56f, h * 0.10f)
-                    lineTo(w * 0.24f, h * 0.54f)
-                    lineTo(w * 0.52f, h * 0.54f)
-                    lineTo(w * 0.42f, h * 0.90f)
-                    lineTo(w * 0.76f, h * 0.44f)
-                    lineTo(w * 0.50f, h * 0.44f)
-                    close()
-                }
-                drawPath(bolt, tint, style = st)
-            }
-            "SPEED_LIMIT" -> {
-                drawCircle(tint, radius = w * 0.41f, style = st)
-                drawLine(tint, Offset(w * 0.30f, h * 0.65f), Offset(w * 0.70f, h * 0.35f), strokeWidth = 2.2.dp.toPx(), cap = StrokeCap.Round)
-            }
-            "JAM_STOP" -> {
-                val oct = Path().apply {
-                    moveTo(w * 0.34f, h * 0.12f)
-                    lineTo(w * 0.66f, h * 0.12f)
-                    lineTo(w * 0.88f, h * 0.34f)
-                    lineTo(w * 0.88f, h * 0.66f)
-                    lineTo(w * 0.66f, h * 0.88f)
-                    lineTo(w * 0.34f, h * 0.88f)
-                    lineTo(w * 0.12f, h * 0.66f)
-                    lineTo(w * 0.12f, h * 0.34f)
-                    close()
-                }
-                drawPath(oct, tint, style = st)
-                drawLine(tint, Offset(w * 0.30f, h * 0.50f), Offset(w * 0.70f, h * 0.50f), strokeWidth = 2.4.dp.toPx(), cap = StrokeCap.Round)
-            }
-            "INCIDENT" -> {
+            else -> {
                 val tri = Path().apply {
-                    moveTo(w * 0.50f, h * 0.12f)
-                    lineTo(w * 0.90f, h * 0.86f)
-                    lineTo(w * 0.10f, h * 0.86f)
+                    moveTo(w * 0.50f, h * 0.14f)
+                    lineTo(w * 0.88f, h * 0.86f)
+                    lineTo(w * 0.12f, h * 0.86f)
                     close()
                 }
                 drawPath(tri, tint, style = st)
-                drawLine(tint, Offset(w * 0.50f, h * 0.38f), Offset(w * 0.50f, h * 0.62f), strokeWidth = 2.2.dp.toPx(), cap = StrokeCap.Round)
-                drawCircle(tint, radius = 1.5.dp.toPx(), center = Offset(w * 0.50f, h * 0.74f))
-            }
-            else -> {
-                drawCircle(tint, radius = w * 0.36f, style = st)
-                drawCircle(color = tint, radius = w * 0.14f)
             }
         }
     }

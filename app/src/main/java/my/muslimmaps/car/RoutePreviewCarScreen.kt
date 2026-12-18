@@ -313,6 +313,7 @@ internal class RoutePreviewCarScreen(
             origin = origin,
             showDoaBanner = playDoa,
             musafirModeId = musafirMode.id,
+            candidateRoutes = combinedRoutes.ifEmpty { baseDirectRoutes },
         )
         runCatching {
             ContextCompat.startForegroundService(

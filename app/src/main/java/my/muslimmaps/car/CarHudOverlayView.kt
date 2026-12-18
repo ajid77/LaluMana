@@ -69,6 +69,11 @@ internal class CarHudOverlayView(
     private val jamTitleText = TextView(context)
     private val jamDetailText = TextView(context)
 
+    private val arrivalCenterCard = LinearLayout(context)
+    private val arrivalCenterTitleText = TextView(context)
+    private val arrivalCenterDestText = TextView(context)
+    private val arrivalCenterHintText = TextView(context)
+
     private var currentPrayerModel: LivePrayerOverlayModel? = null
     private var currentSnapshot: GuidanceSnapshot = GuidanceSnapshot()
     private var currentLocationPoint: RoutePoint? = null
@@ -346,6 +351,53 @@ internal class CarHudOverlayView(
             jamAlertCard,
             LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER),
         )
+
+        // 6. Kad Kecil & Centre Ketibaan ("Anda sudah tiba di lokasi") Berbingkai Pastel
+        arrivalCenterCard.apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = pillBg(
+                fillColor = Color.argb(246, 255, 253, 247), // #FFFDF7 Warm Cream Pastel
+                strokeColor = Color.rgb(51, 65, 85),        // #334155 Crisp Slate Frame
+                radiusPx = dpF(16f),
+                strokePx = dp(2),
+            )
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+
+            arrivalCenterTitleText.apply {
+                text = "Anda sudah tiba di lokasi"
+                setTextColor(Color.rgb(15, 23, 42))
+                setTextSize(TypedValue.COMPLEX_UNIT_PX, dpF(12.5f))
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                maxLines = 1
+            }
+            arrivalCenterDestText.apply {
+                setTextColor(Color.rgb(71, 85, 105))
+                setTextSize(TypedValue.COMPLEX_UNIT_PX, dpF(11f))
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                maxWidth = dp(235)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            arrivalCenterHintText.apply {
+                text = "▶ Belum Lagi (Teruskan)   •   ✕ Tamat (Sinopsis)"
+                setTextColor(Color.rgb(3, 105, 161))
+                setTextSize(TypedValue.COMPLEX_UNIT_PX, dpF(10f))
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                setPadding(dp(8), dp(4), dp(8), dp(2))
+            }
+            addView(arrivalCenterTitleText)
+            addView(arrivalCenterDestText)
+            addView(arrivalCenterHintText)
+            visibility = GONE
+        }
+        safeAreaContainer.addView(
+            arrivalCenterCard,
+            LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER),
+        )
     }
 
     fun startSensors() {
@@ -460,6 +512,14 @@ internal class CarHudOverlayView(
             jamAlertCard.visibility = VISIBLE
         } else {
             jamAlertCard.visibility = GONE
+        }
+
+        val arrivalPrompt = snapshot.arrivalConfirmationPrompt
+        if (snapshot.active && arrivalPrompt != null && jam == null) {
+            arrivalCenterDestText.text = arrivalPrompt.destinationName
+            arrivalCenterCard.visibility = VISIBLE
+        } else {
+            arrivalCenterCard.visibility = GONE
         }
     }
 

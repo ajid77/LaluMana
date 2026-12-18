@@ -208,7 +208,7 @@ object GoogleHybridSearchEngine {
             connectTimeout = 6_500
             readTimeout = 7_500
             setRequestProperty("Accept", "application/json")
-            setRequestProperty("User-Agent", "LaluMana/3.1.1 Android")
+            setRequestProperty("User-Agent", "LaluMana/3.5.0 Android")
         }
         return try {
             if (conn.responseCode !in 200..299) return emptyList()

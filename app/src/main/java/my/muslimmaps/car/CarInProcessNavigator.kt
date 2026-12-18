@@ -17,6 +17,7 @@ import my.muslimmaps.navigation.DoaKenderaanManager
 import my.muslimmaps.navigation.GeoMath
 import my.muslimmaps.LaluManaAppHolder
 import my.muslimmaps.navigation.GuidanceState
+import my.muslimmaps.navigation.NavigationTrackingService
 import my.muslimmaps.navigation.HabitualRouteManager
 import my.muslimmaps.navigation.UnplottedRoadLearner
 import my.muslimmaps.safety.MalaysiaSafetyAlertRepository
@@ -81,6 +82,7 @@ internal object CarInProcessNavigator {
         worstDelta = 0.0
         pitstopVisited = false
         promptedSafetyIds.clear()
+        NavigationTrackingService.resetLiveTelemetryMirror(nowEl)
     }
 
     fun playDoaFromCarContext(context: Context) {
@@ -174,7 +176,8 @@ internal object CarInProcessNavigator {
         val turnedAway = headingDiv >= 50.0 && (crossTrack >= 10.0 || speedKmh >= 14.0f)
         val offThreshold = if (route.isHabitualRoutineRoute) 75.0 else if (speedKmh > 65f) 36.0 else 26.0
 
-        if (accuracyOk && (turnedAway || crossTrack > offThreshold)) {
+        val inBelumLagiZone = NavigationTrackingService.liveBelumLagiActive && GeoMath.distanceMeters(rawHere, route.destination) <= 380.0
+        if (accuracyOk && !inBelumLagiZone && (turnedAway || crossTrack > offThreshold)) {
             if (offRouteCount == 0) offRouteFirstMs = nowEl
             offRouteCount++
             val confirmed = (offRouteCount >= 2 && (nowEl - offRouteFirstMs) >= 1_400L) || crossTrack > 55.0
@@ -284,7 +287,22 @@ internal object CarInProcessNavigator {
             )
         )
 
-        if (GeoMath.distanceMeters(rawHere, route.destination) < 42.0 && cur.arrivalConfirmationPrompt == null) {
+        NavigationTrackingService.syncLiveTelemetryMirror(
+            startMs = startElapsedMs,
+            lastPt = lastPt,
+            distMeters = totalDistM,
+            movMs = movingMs,
+            maxKmh = maxKmh,
+            jamStops = jamStopsCount + (if (stopQualified) 1 else 0),
+            overCount = overspeedCount,
+            worstOver = worstSummary,
+        )
+
+        val arrRadius = if (NavigationTrackingService.liveBelumLagiActive) 55.0 else 42.0
+        if (GeoMath.distanceMeters(rawHere, route.destination) < arrRadius &&
+            cur.arrivalConfirmationPrompt == null &&
+            nowEl >= NavigationTrackingService.liveSnoozedUntilElapsedMs
+        ) {
             val elSec = ((nowEl - startElapsedMs) / 1000L).coerceAtLeast(1L)
             val movSec = (movingMs / 1000L).coerceAtLeast(1L)
             val dist = if (totalDistM >= 30.0) totalDistM else route.distanceMeters
@@ -292,18 +310,29 @@ internal object CarInProcessNavigator {
             GuidanceState.promptArrivalConfirmation(
                 ArrivalConfirmationPrompt(
                     destinationName = route.destinationName,
-                    preparedSynopsis = TripSynopsisReport(
-                        destinationName = route.destinationName,
-                        totalDistanceMeters = dist,
-                        movingDurationSeconds = movSec,
-                        totalElapsedSeconds = elSec,
-                        averageSpeedKmh = avg,
-                        maxSpeedKmh = maxOf(maxKmh, avg),
-                        zeroSpeedStopsOverOneMinCount = jamStopsCount,
-                        speedLimitExceedCount = overspeedCount,
-                        worstOverspeedSummary = worstSummary,
-                        incidentCountsByTitle = emptyMap(),
-                    ),
+                    preparedSynopsis = run {
+                        val cmp = HabitualRouteManager.evaluateSynopsisRouteComparison(
+                            route = route,
+                            actualDurationSeconds = elSec,
+                            actualDistanceMeters = dist,
+                        )
+                        TripSynopsisReport(
+                            destinationName = route.destinationName,
+                            totalDistanceMeters = dist,
+                            movingDurationSeconds = movSec,
+                            totalElapsedSeconds = elSec,
+                            averageSpeedKmh = avg,
+                            maxSpeedKmh = maxOf(maxKmh, avg),
+                            zeroSpeedStopsOverOneMinCount = jamStopsCount,
+                            speedLimitExceedCount = overspeedCount,
+                            worstOverspeedSummary = worstSummary,
+                            incidentCountsByTitle = emptyMap(),
+                            usedManualCustomPattern = cmp.first,
+                            patternLearned = cmp.first || route.isHabitualRoutineRoute,
+                            chosenRouteLabel = cmp.second,
+                            routeComparisons = cmp.third,
+                        )
+                    },
                 )
             )
         }
@@ -347,6 +376,7 @@ internal object CarInProcessNavigator {
                         origin = here,
                         showDoaBanner = GuidanceState.snapshot.doaBannerActive,
                         keepRerouteNotice = null,
+                        isMidDriveReroute = true,
                     )
                     GuidanceState.setSilentRerouteBanner("Laluan dikira semula")
                     delay(3_500L)

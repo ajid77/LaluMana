@@ -85,7 +85,7 @@ fun OpenMapPanel(
     carBraking: Boolean = false,
     gpsSignalLost: Boolean = false,
     liveTrafficEnabled: Boolean = true,
-    mapTheme: MapVisualTheme = MapVisualTheme.VELA_DAY,
+    mapTheme: MapVisualTheme = MapVisualTheme.AUTO_DAY_NIGHT,
     carProjectionActive: Boolean = false,
     recenterTrigger: Int = 0,
     onCameraDetachedChange: ((Boolean) -> Unit)? = null,
@@ -459,7 +459,9 @@ fun OpenMapPanel(
                 true
             }
 
-            configureOpenMapStyle(ready, mapTheme)
+            val refPt = navigationLocation ?: currentLocation?.let { RoutePoint(it.latitude, it.longitude) }
+            val initNight = NightVisibilityHelper.resolveIsNightForLocation(context, refPt, GuidanceState.snapshot.uiDarkMode)
+            configureOpenMapStyle(ready, mapTheme.resolveEffectiveTheme(initNight))
             latestMapReady(ready)
         }
         onDispose {
@@ -472,11 +474,26 @@ fun OpenMapPanel(
 
     AndroidView(modifier = modifier, factory = { mapView })
 
-    // Tukar tema peta OpenStreetMap secara langsung apabila pengguna menukar tema
-    LaunchedEffect(map, mapTheme) {
+    var autoClockTick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(mapTheme) {
+        if (mapTheme == MapVisualTheme.AUTO_DAY_NIGHT) {
+            while (true) {
+                delay(45_000L)
+                autoClockTick++
+            }
+        }
+    }
+
+    val effectiveMapTheme = remember(mapTheme, autoClockTick, currentLocation?.latitude, navigationLocation?.latitude) {
+        val refPt = navigationLocation ?: currentLocation?.let { RoutePoint(it.latitude, it.longitude) }
+        val nightNow = NightVisibilityHelper.resolveIsNightForLocation(context, refPt, GuidanceState.snapshot.uiDarkMode)
+        mapTheme.resolveEffectiveTheme(nightNow)
+    }
+
+    LaunchedEffect(map, effectiveMapTheme) {
         val ready = map ?: return@LaunchedEffect
-        if (loadedThemeId.isNotEmpty() && loadedThemeId != mapTheme.id) {
-            configureOpenMapStyle(ready, mapTheme)
+        if (loadedThemeId.isNotEmpty() && loadedThemeId != effectiveMapTheme.id) {
+            configureOpenMapStyle(ready, effectiveMapTheme)
         }
     }
 

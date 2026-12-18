@@ -6,6 +6,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.location.Location
@@ -34,6 +35,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import my.muslimmaps.analytics.TripAnalyticsJournal
 import my.muslimmaps.report.CommunityHazardRepository
 import my.muslimmaps.safety.MalaysiaSafetyAlertRepository
 import my.muslimmaps.safety.SafetyVerificationPrompt
@@ -161,6 +163,7 @@ class NavigationTrackingService : Service() {
         encounteredIncidentIds.clear()
         encounteredIncidentCounts.clear()
         arrivalPromptSnoozedUntilElapsedMs = 0L
+        resetLiveTelemetryMirror(nowEl)
     }
 
     private fun handleUtteranceFinished(utteranceId: String?) {
@@ -198,8 +201,9 @@ class NavigationTrackingService : Service() {
             ACTION_STOP_NAVIGATION -> {
                 gpsWatchdogJob?.cancel()
                 gpsSignalLostNotified = false
+                tripInitialized = false
                 UnplottedRoadLearner.flushActiveOffMapTraceIfValid(applicationContext)
-        DoaKenderaanManager.stopActivePlayback()
+                DoaKenderaanManager.stopActivePlayback()
                 GuidanceState.stop()
                 if (carSessionHolding) {
                     updateForegroundNotification("Android Auto disambungkan")
@@ -209,7 +213,10 @@ class NavigationTrackingService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_SNOOZE_ARRIVAL -> {
-                arrivalPromptSnoozedUntilElapsedMs = SystemClock.elapsedRealtime() + 45_000L
+                val untilMs = SystemClock.elapsedRealtime() + BELUM_LAGI_SNOOZE_MS
+                arrivalPromptSnoozedUntilElapsedMs = untilMs
+                liveSnoozedUntilElapsedMs = untilMs
+                liveBelumLagiActive = true
                 GuidanceState.dismissArrivalPromptKeepDriving()
                 return START_NOT_STICKY
             }
@@ -455,6 +462,17 @@ class NavigationTrackingService : Service() {
         }
 
         recordNearbyIncidentsForSynopsis(here, route)
+        syncLiveTelemetryMirror(
+            startMs = tripStartElapsedMs,
+            lastPt = lastTelemetryPoint,
+            distMeters = accumulatedDistanceMeters,
+            movMs = accumulatedMovingMs,
+            maxKmh = maxRecordedSpeedKmh,
+            jamStops = completedTrafficJamStopsCount + (if (currentStopQualifiedOneMin) 1 else 0),
+            overCount = speedLimitExceedCount,
+            worstOver = worstOverspeedSummary,
+            incidents = encounteredIncidentCounts,
+        )
     }
 
     private fun recordNearbyIncidentsForSynopsis(here: RoutePoint, route: RoutePlan) {
@@ -467,7 +485,7 @@ class NavigationTrackingService : Service() {
 
             if (rep.id !in encounteredIncidentIds && (nearDriver || onCorridor)) {
                 encounteredIncidentIds += rep.id
-                val title = rep.hazardType.titleMs
+                val title = rep.displayTitleMs
                 encounteredIncidentCounts[title] = (encounteredIncidentCounts[title] ?: 0) + 1
             }
 
@@ -475,7 +493,7 @@ class NavigationTrackingService : Service() {
                 spokenApproachingHazardIds += rep.id
                 if (!doaInProgress && !pendingDoaRecitation) {
                     speakInstruction(
-                        text = "Caution. ${rep.hazardType.titleMs} reported ahead.",
+                        text = "Caution. ${rep.displayTitleMs} reported ahead.",
                         utteranceId = "nav-hazard-${rep.id}",
                         isAlert = true,
                     )
@@ -500,6 +518,11 @@ class NavigationTrackingService : Service() {
         } else 0.0
         val peakKmh = maxOf(maxRecordedSpeedKmh, avgKmh)
 
+        val cmpEval = HabitualRouteManager.evaluateSynopsisRouteComparison(
+            route = route,
+            actualDurationSeconds = totalElapsedSec,
+            actualDistanceMeters = finalDistanceM,
+        )
         return TripSynopsisReport(
             destinationName = route.destinationName,
             totalDistanceMeters = finalDistanceM,
@@ -511,6 +534,10 @@ class NavigationTrackingService : Service() {
             speedLimitExceedCount = speedLimitExceedCount,
             worstOverspeedSummary = worstOverspeedSummary,
             incidentCountsByTitle = LinkedHashMap(encounteredIncidentCounts),
+            usedManualCustomPattern = cmpEval.first,
+            patternLearned = cmpEval.first || route.isHabitualRoutineRoute,
+            chosenRouteLabel = cmpEval.second,
+            routeComparisons = cmpEval.third,
         )
     }
 
@@ -592,7 +619,8 @@ class NavigationTrackingService : Service() {
         val turnedAwayFromRoute = headingDivergenceDeg >= 50.0 && (crossTrackDist >= 10.0 || speedKmh >= 14.0f)
         val goodFixForReroute = accuracyMeters <= 45f && !gpsSignalLostNotified && (nowElapsed - lastValidGpsElapsedMs < 5_000L)
 
-        if (goodFixForReroute && (turnedAwayFromRoute || crossTrackDist > offRouteThreshold)) {
+        val inBelumLagiDestinationZone = liveBelumLagiActive && GeoMath.distanceMeters(rawHere, route.destination) <= 380.0
+        if (goodFixForReroute && !inBelumLagiDestinationZone && (turnedAwayFromRoute || crossTrackDist > offRouteThreshold)) {
             if (offRouteCount == 0) offRouteFirstElapsedMs = nowElapsed
             offRouteCount++
             val fastConfirmed = (turnedAwayFromRoute && offRouteCount >= 2 && (nowElapsed - offRouteFirstElapsedMs) >= 1_200L) ||
@@ -844,9 +872,11 @@ class NavigationTrackingService : Service() {
             lastSpokenStep = step
         }
 
-        if (GeoMath.distanceMeters(rawHere, route.destination) < 42.0 &&
+        val effectiveSnoozeUntil = maxOf(arrivalPromptSnoozedUntilElapsedMs, liveSnoozedUntilElapsedMs)
+        val arrivalRadiusM = if (liveBelumLagiActive) 55.0 else 42.0
+        if (GeoMath.distanceMeters(rawHere, route.destination) < arrivalRadiusM &&
             GuidanceState.snapshot.arrivalConfirmationPrompt == null &&
-            nowElapsed >= arrivalPromptSnoozedUntilElapsedMs
+            nowElapsed >= effectiveSnoozeUntil
         ) {
             speakInstruction("You have reached ${route.destinationName}. Please confirm arrival.", "nav-arrived-prompt")
             val synopsis = buildCurrentTripSynopsis(route)
@@ -960,6 +990,7 @@ class NavigationTrackingService : Service() {
                         origin = here,
                         showDoaBanner = GuidanceState.snapshot.doaBannerActive,
                         keepRerouteNotice = null,
+                        isMidDriveReroute = true,
                     )
                     GuidanceState.setSilentRerouteBanner("Laluan dikira semula")
                     serviceScope.launch {
@@ -1037,6 +1068,7 @@ class NavigationTrackingService : Service() {
                             origin = here,
                             showDoaBanner = GuidanceState.snapshot.doaBannerActive,
                             keepRerouteNotice = notice,
+                            isMidDriveReroute = true,
                         )
                     }
                 }
@@ -1153,6 +1185,7 @@ class NavigationTrackingService : Service() {
         private const val GPS_LOST_GRACE_MS = 15_000L
         private const val OFF_ROUTE_CONFIRM_MS = 1_600L
         private const val OFF_ROUTE_COOLDOWN_MS = 5_500L
+        private const val BELUM_LAGI_SNOOZE_MS = 90_000L
         const val ACTION_STOP_NAVIGATION = "my.muslimmaps.navigation.STOP"
         const val ACTION_HOLD_FOR_CAR = "my.muslimmaps.navigation.HOLD_FOR_CAR"
         const val ACTION_RELEASE_CAR = "my.muslimmaps.navigation.RELEASE_CAR"
@@ -1161,5 +1194,195 @@ class NavigationTrackingService : Service() {
         const val ACTION_SKIP_DOA = "my.muslimmaps.navigation.SKIP_DOA"
         const val ACTION_CHECK_HAZARD_REROUTE = "my.muslimmaps.navigation.CHECK_HAZARD"
         const val EXTRA_PLAY_DOA = "my.muslimmaps.navigation.EXTRA_PLAY_DOA"
+
+        private val liveLock = Any()
+        @Volatile private var liveStartElapsedMs: Long = 0L
+        @Volatile private var liveLastPoint: RoutePoint? = null
+        @Volatile private var liveDistanceMeters: Double = 0.0
+        @Volatile private var liveMovingMs: Long = 0L
+        @Volatile private var liveMaxSpeedKmh: Double = 0.0
+        @Volatile private var liveJamStopsCount: Int = 0
+        @Volatile private var liveOverspeedCount: Int = 0
+        @Volatile private var liveWorstOverspeedSummary: String? = null
+        private var liveIncidentCounts: Map<String, Int> = emptyMap()
+
+        @Volatile var liveSnoozedUntilElapsedMs: Long = 0L
+            private set
+        @Volatile var liveBelumLagiActive: Boolean = false
+            private set
+
+        internal fun resetLiveTelemetryMirror(nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
+            synchronized(liveLock) {
+                liveStartElapsedMs = nowElapsedMs
+                liveLastPoint = null
+                liveDistanceMeters = 0.0
+                liveMovingMs = 0L
+                liveMaxSpeedKmh = 0.0
+                liveJamStopsCount = 0
+                liveOverspeedCount = 0
+                liveWorstOverspeedSummary = null
+                liveIncidentCounts = emptyMap()
+                liveSnoozedUntilElapsedMs = 0L
+                liveBelumLagiActive = false
+            }
+        }
+
+        internal fun syncLiveTelemetryMirror(
+            startMs: Long,
+            lastPt: RoutePoint?,
+            distMeters: Double,
+            movMs: Long,
+            maxKmh: Double,
+            jamStops: Int,
+            overCount: Int,
+            worstOver: String?,
+            incidents: Map<String, Int> = emptyMap(),
+        ) {
+            synchronized(liveLock) {
+                if (startMs > 0L) liveStartElapsedMs = startMs
+                if (lastPt != null) liveLastPoint = lastPt
+                if (distMeters >= liveDistanceMeters) liveDistanceMeters = distMeters
+                if (movMs >= liveMovingMs) liveMovingMs = movMs
+                if (maxKmh > liveMaxSpeedKmh) liveMaxSpeedKmh = maxKmh
+                if (jamStops >= liveJamStopsCount) liveJamStopsCount = jamStops
+                if (overCount >= liveOverspeedCount) liveOverspeedCount = overCount
+                if (!worstOver.isNullOrBlank()) liveWorstOverspeedSummary = worstOver
+                if (incidents.isNotEmpty()) liveIncidentCounts = LinkedHashMap(incidents)
+            }
+        }
+
+        /**
+         * Pilihan "Belum Lagi": menutup kad ketibaan kecil & meneruskan kiraan masa, jarak dan jejak laluan.
+         */
+        fun snoozeArrivalKeepCounting(context: Context) {
+            val untilMs = SystemClock.elapsedRealtime() + BELUM_LAGI_SNOOZE_MS
+            liveSnoozedUntilElapsedMs = untilMs
+            liveBelumLagiActive = true
+            GuidanceState.dismissArrivalPromptKeepDriving()
+            runCatching {
+                context.applicationContext.startService(
+                    Intent(context.applicationContext, NavigationTrackingService::class.java)
+                        .setAction(ACTION_SNOOZE_ARRIVAL)
+                )
+            }
+        }
+
+        /**
+         * Pilihan "Tamat": mengira keseluruhan perjalanan (termasuk lanjutan selepas "Belum Lagi") tepat hingga
+         * ke titik semasa, menjalankan pembelajaran corak laluan Smart Engine, merekod jurnal & memaparkan Sinopsis.
+         */
+        fun completeActiveJourneyAndBuildSynopsis(
+            context: Context,
+            musafirModeId: String = GuidanceState.snapshot.musafirModeId,
+        ): TripSynopsisReport? {
+            val appCtx = context.applicationContext
+            val curSnap = GuidanceState.snapshot
+            val route = curSnap.route ?: return null
+            val nowEl = SystemClock.elapsedRealtime()
+
+            val startMs: Long
+            var distM: Double
+            val movMs: Long
+            val maxKmh: Double
+            val jamCnt: Int
+            val overCnt: Int
+            val worstOver: String?
+            val incMap: Map<String, Int>
+            val prevPt: RoutePoint?
+
+            synchronized(liveLock) {
+                startMs = liveStartElapsedMs.takeIf { it > 0L }
+                    ?: GuidanceState.lastNavigationStartElapsedMs.takeIf { it > 0L }
+                    ?: nowEl
+                distM = liveDistanceMeters
+                movMs = liveMovingMs
+                maxKmh = liveMaxSpeedKmh
+                jamCnt = liveJamStopsCount
+                overCnt = liveOverspeedCount
+                worstOver = liveWorstOverspeedSummary
+                incMap = LinkedHashMap(liveIncidentCounts)
+                prevPt = liveLastPoint
+            }
+
+            curSnap.currentLocation?.let { endLoc ->
+                if (prevPt != null) {
+                    val tailMeters = GeoMath.distanceMeters(prevPt, endLoc)
+                    if (tailMeters in 0.8..350.0) {
+                        distM += tailMeters
+                    }
+                }
+                HabitualRouteManager.onDriveBreadcrumbFix(endLoc)
+            }
+
+            val totalElapsedSec = ((nowEl - startMs) / 1000L).coerceAtLeast(1L)
+            val finalDistanceM = when {
+                distM >= 30.0 -> distM
+                curSnap.arrivalConfirmationPrompt != null ->
+                    maxOf(distM, curSnap.arrivalConfirmationPrompt.preparedSynopsis.totalDistanceMeters)
+                else -> (route.distanceMeters * curSnap.traveledFraction.coerceIn(0.05f, 1f)).coerceAtLeast(distM)
+            }
+            val movingSec = (movMs / 1000L)
+                .coerceAtLeast(if (finalDistanceM > 25.0) minOf(totalElapsedSec, 1L) else 0L)
+                .let { rawMov ->
+                    if (rawMov <= 1L && totalElapsedSec > 5L && finalDistanceM >= 50.0) totalElapsedSec else rawMov
+                }
+
+            val avgKmh = if (movingSec > 0L) {
+                ((finalDistanceM / 1000.0) / (movingSec.toDouble() / 3600.0)).coerceIn(0.0, 220.0)
+            } else 0.0
+            val peakKmh = maxOf(maxKmh, avgKmh)
+
+            // 1. Nilaikan perbandingan Laluan Anda vs Route A/B/C sebelum jejak breadcrumb dikosongkan
+            val cmpEval = HabitualRouteManager.evaluateSynopsisRouteComparison(
+                route = route,
+                actualDurationSeconds = totalElapsedSec,
+                actualDistanceMeters = finalDistanceM,
+            )
+
+            // 2. Periksa & pelajari corak laluan penuh yang telah diselesaikan pemandu hingga titik "Tamat"
+            val learnedNow = runCatching {
+                HabitualRouteManager.finalizeAndLearnDriveSession(appCtx, route)
+            }.getOrDefault(false)
+            runCatching { UnplottedRoadLearner.flushActiveOffMapTraceIfValid(appCtx) }
+
+            val finalSynopsis = TripSynopsisReport(
+                destinationName = route.destinationName,
+                totalDistanceMeters = finalDistanceM,
+                movingDurationSeconds = movingSec,
+                totalElapsedSeconds = totalElapsedSec,
+                averageSpeedKmh = avgKmh,
+                maxSpeedKmh = peakKmh,
+                zeroSpeedStopsOverOneMinCount = jamCnt,
+                speedLimitExceedCount = overCnt,
+                worstOverspeedSummary = worstOver,
+                incidentCountsByTitle = incMap,
+                usedManualCustomPattern = cmpEval.first,
+                patternLearned = cmpEval.first || route.isHabitualRoutineRoute || learnedNow,
+                chosenRouteLabel = cmpEval.second,
+                routeComparisons = cmpEval.third,
+            )
+
+            runCatching {
+                TripAnalyticsJournal.recordCompletedTrip(
+                    context = appCtx,
+                    synopsis = finalSynopsis,
+                    musafirMode = musafirModeId,
+                )
+            }
+
+            liveBelumLagiActive = false
+            liveSnoozedUntilElapsedMs = 0L
+            GuidanceState.confirmArrivalAndShowSynopsis(finalSynopsis)
+
+            runCatching {
+                appCtx.startService(
+                    Intent(appCtx, NavigationTrackingService::class.java)
+                        .setAction(ACTION_STOP_NAVIGATION)
+                )
+            }.onFailure {
+                runCatching { appCtx.stopService(Intent(appCtx, NavigationTrackingService::class.java)) }
+            }
+            return finalSynopsis
+        }
     }
 }

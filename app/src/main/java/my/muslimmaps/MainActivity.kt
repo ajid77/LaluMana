@@ -18,6 +18,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -138,6 +139,7 @@ import my.muslimmaps.ui.SheetSnapPreset
 import my.muslimmaps.ui.TripSynopsisFullModal
 import my.muslimmaps.report.CommunityHazardRepository
 import my.muslimmaps.report.CommunityRoadReport
+import my.muslimmaps.report.HazardSubOption
 import my.muslimmaps.report.RoadHazardType
 import my.muslimmaps.traffic.GoogleLiveTrafficRepository
 import my.muslimmaps.qibla.QiblaCompassOverlay
@@ -618,6 +620,7 @@ class MainActivity : ComponentActivity() {
                     onUpdateLocalNightBoundaries = { magHm, syuHm ->
                         zoneMaghribHm = magHm
                         zoneSyurukHm = syuHm
+                        NightVisibilityHelper.updateCachedNightBoundaries(magHm, syuHm)
                     },
                     externalTarget = incomingGeoTarget,
                     externalQuery = incomingGeoQuery,
@@ -859,15 +862,8 @@ private fun LaluManaHome(
     var reportMenu by remember { mutableStateOf(false) }
     var droppedReportPoint by remember { mutableStateOf<Pair<Double, Double>?>(null) }
     var now by remember { mutableStateOf(ZonedDateTime.now(MALAYSIA_ZONE)) }
-    LaunchedEffect(isDarkUiActive, guidanceSnapshot.uiDarkMode) {
-        if (guidanceSnapshot.uiDarkMode == AppUiDarkMode.AUTO_NIGHT) {
-            val desiredMap = if (isDarkUiActive) MapVisualTheme.VELA_NIGHT else MapVisualTheme.VELA_DAY
-            if (isDarkUiActive && guidanceSnapshot.mapTheme != MapVisualTheme.VELA_NIGHT) {
-                GuidanceState.setMapTheme(desiredMap, context)
-            } else if (!isDarkUiActive && guidanceSnapshot.mapTheme == MapVisualTheme.VELA_NIGHT) {
-                GuidanceState.setMapTheme(MapVisualTheme.VELA_DAY, context)
-            }
-        }
+    val effectiveMapIsDark = remember(isDarkUiActive, guidanceSnapshot.mapTheme) {
+        guidanceSnapshot.mapTheme.resolveEffectiveTheme(isDarkUiActive).isDark
     }
 
     val topMapPaddingPx = remember(density) { with(density) { 170.dp.toPx().toDouble() } }
@@ -1800,6 +1796,7 @@ private fun LaluManaHome(
             origin = origin,
             showDoaBanner = shouldPlayDoa,
             musafirModeId = musafirMode.id,
+            candidateRoutes = routeAlternatives,
         )
         val serviceIntent = Intent(context, NavigationTrackingService::class.java)
             .putExtra(NavigationTrackingService.EXTRA_PLAY_DOA, shouldPlayDoa)
@@ -1830,8 +1827,8 @@ private fun LaluManaHome(
                     id = it.id,
                     latitude = it.latitude,
                     longitude = it.longitude,
-                    colorHex = it.hazardType.badgeColorHex,
-                    label = it.hazardType.titleMs,
+                    colorHex = it.effectiveBadgeColorHex,
+                    label = it.displayTitleMs,
                 )
             },
             mosquePins = combinedMosquePins,
@@ -2650,37 +2647,94 @@ private fun LaluManaHome(
                 }
             }
 
-            // Dialog pengesahan apabila butang bulat "X" diklik
+            // Kad Kecil & Centre Pengesahan "Belum Lagi" / "Tamat" apabila butang Tamat (X) ditekan
             if (confirmEndNavDialog) {
-                AlertDialog(
-                    onDismissRequest = { confirmEndNavDialog = false },
-                    title = {
-                        Text(
-                            text = "Adakah anda pasti?",
-                            fontWeight = FontWeight.Bold,
-                        )
-                    },
-                    text = {
-                        Text("Tamatkan navigasi ke ${activeRoute.destinationName}?")
-                    },
-                    confirmButton = {
-                        Button(
-                            onClick = {
-                                confirmEndNavDialog = false
-                                GuidanceState.stop()
-                                context.stopService(Intent(context, NavigationTrackingService::class.java))
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD32F2F)),
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 24.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Surface(
+                        modifier = Modifier
+                            .widthIn(max = 296.dp)
+                            .fillMaxWidth(0.86f),
+                        shape = RoundedCornerShape(20.dp),
+                        color = Color(0xFFFFFDF7),
+                        border = BorderStroke(1.8.dp, Color(0xFF334155)),
+                        tonalElevation = 8.dp,
+                        shadowElevation = 18.dp,
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 15.dp, vertical = 13.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(9.dp),
                         ) {
-                            Text("Ya")
+                            Text(
+                                text = "Tamatkan perjalanan di titik ini?",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color(0xFF0F172A),
+                            )
+                            Text(
+                                text = "${activeRoute.destinationName} • Kira Sinopsis & pelajari corak laluan hingga titik semasa.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF475569),
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Surface(
+                                    onClick = {
+                                        confirmEndNavDialog = false
+                                        NavigationTrackingService.snoozeArrivalKeepCounting(context)
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = Color(0xFFEFF6FF),
+                                    border = BorderStroke(1.3.dp, Color(0xFF2563EB)),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(38.dp),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = "Belum Lagi",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = Color(0xFF1E40AF),
+                                        )
+                                    }
+                                }
+                                Button(
+                                    onClick = {
+                                        confirmEndNavDialog = false
+                                        NavigationTrackingService.completeActiveJourneyAndBuildSynopsis(
+                                            context = context,
+                                            musafirModeId = musafirMode.id,
+                                        )
+                                        verifiedUnplottedRoads = UnplottedRoadLearner.loadAllVerifiedCommunityRoads(context)
+                                        favouritePlaces = FavouritePlacesRepository.readAll(context)
+                                        habitualRoutesVersion++
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF334155)),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(38.dp),
+                                ) {
+                                    Text(
+                                        text = "Tamat",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color.White,
+                                    )
+                                }
+                            }
                         }
-                    },
-                    dismissButton = {
-                        OutlinedButton(onClick = { confirmEndNavDialog = false }) {
-                            Text("Batal")
-                        }
-                    },
-                )
+                    }
+                }
             }
         }
 
@@ -3323,7 +3377,7 @@ private fun LaluManaHome(
                                     softWrap = true,
                                 )
                                 Text(
-                                    text = "v3.1.1",
+                                    text = "v3.5.0",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (isDarkUiActive) Color(0xFF34D399) else Color(0xFF059669),
                                     fontWeight = FontWeight.Bold,
@@ -3368,7 +3422,7 @@ private fun LaluManaHome(
             else -> 98.dp
         }
         MapLayerAndRecenterFloatingButtons(
-            mapTheme = guidanceSnapshot.mapTheme,
+            mapTheme = guidanceSnapshot.mapTheme.resolveEffectiveTheme(effectiveMapIsDark),
             isCameraDetached = isMapCameraDetached,
             manualPinModeActive = !navigating && manualPinDropMode,
             onToggleManualPinMode = if (!navigating) {
@@ -3394,7 +3448,7 @@ private fun LaluManaHome(
 
         if (!navigating && !anyResizableSheetOpen) {
             OpenStreetMapBadgePill(
-                isDarkMap = guidanceSnapshot.mapTheme.isDark,
+                isDarkMap = effectiveMapIsDark,
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .navigationBarsPadding()
@@ -3406,7 +3460,7 @@ private fun LaluManaHome(
         if (navigating) {
             val navAlertBottomOffset = if (guidanceSnapshot.mandatoryRerouteNotice != null) 380.dp else 88.dp
             CleanFramelessYellowTriangleAlert(
-                onClick = { reportMenu = true },
+                onClick = { reportMenu = !reportMenu },
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .navigationBarsPadding()
@@ -3414,129 +3468,147 @@ private fun LaluManaHome(
             )
         }
 
-        // [OVERLAY 2] DIALOG PELAPORAN PENGGUNA JALANAN (8 Kategori Tersusun Ikut Keutamaan + Ikon Khas)
+        // [OVERLAY 2] 6 BAR PIL KATEGORI AMARAN TERAPUNG BERBINGKAI PASTEL (JAJARAN KANAN + SUB-BAR MELUNCUR)
         if (reportMenu) {
-            AlertDialog(
-                onDismissRequest = { reportMenu = false },
-                title = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Canvas(modifier = Modifier.size(22.dp)) {
-                            val w = size.width
-                            val h = size.height
-                            val tri = Path().apply {
-                                moveTo(w / 2f, h * 0.10f)
-                                lineTo(w * 0.92f, h * 0.88f)
-                                lineTo(w * 0.08f, h * 0.88f)
-                                close()
-                            }
-                            drawPath(tri, color = Color(0xFFFFD600))
-                            drawPath(tri, color = Color(0xFF111827), style = Stroke(width = 2.dp.toPx(), join = StrokeJoin.Round))
-                            drawLine(Color(0xFF111827), Offset(w / 2f, h * 0.36f), Offset(w / 2f, h * 0.62f), strokeWidth = 2.2.dp.toPx(), cap = StrokeCap.Round)
-                            drawCircle(Color(0xFF111827), radius = 1.4.dp.toPx(), center = Offset(w / 2f, h * 0.75f))
-                        }
-                        Text(
-                            text = "Lapor Insiden Jalanan",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
+            var expandedHazard by remember { mutableStateOf<RoadHazardType?>(null) }
+
+            fun submitChosenHazard(hazard: RoadHazardType, subOpt: HazardSubOption? = null) {
+                val pt = guidanceSnapshot.currentLocation?.let { it.latitude to it.longitude }
+                    ?: droppedReportPoint
+                    ?: location?.let { it.latitude to it.longitude }
+                if (pt != null) {
+                    reports = CommunityHazardRepository.submitReport(
+                        context = context,
+                        hazardType = hazard,
+                        latitude = pt.first,
+                        longitude = pt.second,
+                        subOption = subOpt,
+                    )
+                    droppedReportPoint = null
+                    val titleShown = subOpt?.fullTitleMs ?: hazard.titleMs
+                    message = "Laporan '$titleShown' direkodkan"
+                    if (navigating) {
+                        context.startService(
+                            Intent(context, NavigationTrackingService::class.java)
+                                .setAction(NavigationTrackingService.ACTION_CHECK_HAZARD_REROUTE)
                         )
                     }
-                },
-                text = {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                } else {
+                    message = "Menunggu isyarat GPS atau tekan lama pada peta dahulu"
+                }
+                expandedHazard = null
+                reportMenu = false
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
                     ) {
-                        Text(
-                            text = "Disusun mengikut keutamaan keselamatan untuk semua pemandu LaluMana?:",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        RoadHazardType.orderedByPriority.forEach { hazard ->
-                            val badgeCol = Color(android.graphics.Color.parseColor(hazard.badgeColorHex))
-                            Surface(
-                                onClick = {
-                                    val pt = guidanceSnapshot.currentLocation?.let { it.latitude to it.longitude }
-                                        ?: droppedReportPoint
-                                        ?: location?.let { it.latitude to it.longitude }
-                                    if (pt != null) {
-                                        reports = CommunityHazardRepository.submitReport(
-                                            context = context,
-                                            hazardType = hazard,
-                                            latitude = pt.first,
-                                            longitude = pt.second,
-                                        )
-                                        droppedReportPoint = null
-                                        message = "Laporan '${hazard.titleMs}' dikongsi kepada pengguna jalanan"
-                                        if (navigating) {
-                                            context.startService(
-                                                Intent(context, NavigationTrackingService::class.java)
-                                                    .setAction(NavigationTrackingService.ACTION_CHECK_HAZARD_REROUTE)
-                                            )
-                                        }
-                                    } else {
-                                        message = "Menunggu isyarat GPS atau tekan lama pada peta dahulu"
-                                    }
-                                    reportMenu = false
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                color = badgeCol.copy(alpha = 0.11f),
-                                border = BorderStroke(1.3.dp, badgeCol.copy(alpha = 0.65f)),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        expandedHazard = null
+                        reportMenu = false
+                    },
+            ) {
+                val barsBottomOffset = if (guidanceSnapshot.mandatoryRerouteNotice != null) 442.dp else 154.dp
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .navigationBarsPadding()
+                        .padding(end = 16.dp, bottom = barsBottomOffset),
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    RoadHazardType.orderedForMenu.forEach { hazard ->
+                        val bgCol = Color(android.graphics.Color.parseColor(hazard.pastelSurfaceHex))
+                        val borderCol = Color(android.graphics.Color.parseColor(hazard.pastelBorderHex))
+                        val badgeCol = Color(android.graphics.Color.parseColor(hazard.badgeColorHex))
+                        val subs = hazard.subOptions
+                        val isExpanded = expandedHazard == hazard
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            if (isExpanded && subs.isNotEmpty()) {
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = Color(0xFFFFFDF7),
+                                    border = BorderStroke(1.6.dp, borderCol),
+                                    shadowElevation = 10.dp,
                                 ) {
-                                    HazardBadgeIcon(hazard = hazard, tintColor = badgeCol)
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        ) {
-                                            Text(
-                                                text = "${hazard.priorityRank}. ${hazard.titleMs}",
-                                                style = MaterialTheme.typography.titleSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                color = badgeCol,
-                                            )
-                                            if (hazard.requiresMandatoryReroute) {
-                                                Surface(
-                                                    shape = RoundedCornerShape(6.dp),
-                                                    color = badgeCol,
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        subs.forEach { sub ->
+                                            val subCol = Color(android.graphics.Color.parseColor(sub.badgeColorHex))
+                                            Surface(
+                                                onClick = { submitChosenHazard(hazard, sub) },
+                                                shape = RoundedCornerShape(11.dp),
+                                                color = bgCol,
+                                                border = BorderStroke(1.2.dp, subCol.copy(alpha = 0.78f)),
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                                                 ) {
+                                                    HazardSubOptionMiniIcon(sub = sub, tint = subCol)
                                                     Text(
-                                                        text = "KRITIKAL",
-                                                        fontSize = 9.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = Color.White,
-                                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                                        text = sub.shortTitleMs,
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        color = subCol,
                                                     )
                                                 }
                                             }
                                         }
+                                    }
+                                }
+                            }
+
+                            Surface(
+                                onClick = {
+                                    if (subs.isNotEmpty()) {
+                                        expandedHazard = if (isExpanded) null else hazard
+                                    } else {
+                                        submitChosenHazard(hazard, null)
+                                    }
+                                },
+                                shape = RoundedCornerShape(16.dp),
+                                color = bgCol,
+                                border = BorderStroke(1.7.dp, borderCol),
+                                shadowElevation = 9.dp,
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(9.dp),
+                                ) {
+                                    HazardBadgeIcon(hazard = hazard, tintColor = badgeCol)
+                                    Text(
+                                        text = hazard.titleMs,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color(0xFF0F172A),
+                                    )
+                                    if (subs.isNotEmpty()) {
                                         Text(
-                                            text = hazard.subtitleMs,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            text = if (isExpanded) "‹" else "›",
+                                            fontSize = 18.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = borderCol,
                                         )
                                     }
                                 }
                             }
                         }
                     }
-                },
-                confirmButton = {
-                    TextButton(onClick = { reportMenu = false }) {
-                        Text("Batal")
-                    }
-                },
-            )
+                }
+            }
         }
 
         // [OVERLAY 3] AMARAN TANDA SERU MERAH BESAR (!) SELAMA 3 SAAT APABILA TRAFFIC JAM BESAR DI HADAPAN SEMASA CRUISING >= 80 KM/J
@@ -3689,31 +3761,22 @@ private fun LaluManaHome(
             }
         }
 
-        // [OVERLAY 5] PENGESAHAN KETIBAAN BERIKON ("Anda telah sampai?")
+        // [OVERLAY 5] KAD KECIL & CENTRE PENGESAHAN KETIBAAN ("Anda sudah tiba di lokasi": Belum Lagi | Tamat)
         guidanceSnapshot.arrivalConfirmationPrompt?.let { arrivalPrompt ->
             ArrivalConfirmationOverlayCard(
                 prompt = arrivalPrompt,
                 onConfirmYes = {
-                    val finishedPlan = guidanceSnapshot.route
-                    GuidanceState.confirmArrivalAndShowSynopsis()
-                    HabitualRouteManager.finalizeAndLearnDriveSession(context, finishedPlan)
-                    UnplottedRoadLearner.flushActiveOffMapTraceIfValid(context)
+                    NavigationTrackingService.completeActiveJourneyAndBuildSynopsis(
+                        context = context,
+                        musafirModeId = musafirMode.id,
+                    )
                     verifiedUnplottedRoads = UnplottedRoadLearner.loadAllVerifiedCommunityRoads(context)
                     favouritePlaces = FavouritePlacesRepository.readAll(context)
-                    GuidanceState.snapshot.completedTripSynopsis?.let { doneSynopsis ->
-                        TripAnalyticsJournal.recordCompletedTrip(
-                            context = context,
-                            synopsis = doneSynopsis,
-                            musafirMode = musafirMode.id,
-                        )
-                    }
-                    context.stopService(Intent(context, NavigationTrackingService::class.java))
+                    habitualRoutesVersion++
                 },
                 onNotYet = {
-                    context.startService(
-                        Intent(context, NavigationTrackingService::class.java)
-                            .setAction(NavigationTrackingService.ACTION_SNOOZE_ARRIVAL)
-                    )
+                    NavigationTrackingService.snoozeArrivalKeepCounting(context)
+                    message = "Belum Lagi — kiraan laluan diteruskan sehingga anda klik Tamat"
                 },
             )
         }
@@ -4065,77 +4128,45 @@ private fun HazardBadgeIcon(
     tintColor: Color,
 ) {
     Surface(
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(9.dp),
         color = tintColor,
-        modifier = Modifier.size(38.dp),
+        modifier = Modifier.size(30.dp),
     ) {
         Box(contentAlignment = Alignment.Center) {
-            Canvas(modifier = Modifier.size(22.dp)) {
+            Canvas(modifier = Modifier.size(18.dp)) {
                 val w = size.width
                 val h = size.height
-                val st = Stroke(width = 2.1.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                val st = Stroke(width = 2.0.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                 when (hazard) {
-                    RoadHazardType.ROAD_CLOSED -> {
-                        drawCircle(Color.White, radius = w * 0.42f, style = st)
-                        drawLine(
-                            Color.White,
-                            Offset(w * 0.22f, h * 0.5f),
-                            Offset(w * 0.78f, h * 0.5f),
-                            strokeWidth = 2.8.dp.toPx(),
-                            cap = StrokeCap.Round,
-                        )
+                    RoadHazardType.ACCIDENT -> {
+                        drawLine(Color.White, Offset(w * 0.20f, h * 0.22f), Offset(w * 0.80f, h * 0.78f), strokeWidth = 2.3.dp.toPx(), cap = StrokeCap.Round)
+                        drawLine(Color.White, Offset(w * 0.80f, h * 0.22f), Offset(w * 0.20f, h * 0.78f), strokeWidth = 2.3.dp.toPx(), cap = StrokeCap.Round)
+                        drawCircle(Color.White, radius = w * 0.41f, style = st)
                     }
-                    RoadHazardType.LANDSLIDE -> {
-                        val slope = Path().apply {
-                            moveTo(w * 0.10f, h * 0.88f)
-                            lineTo(w * 0.10f, h * 0.18f)
-                            lineTo(w * 0.72f, h * 0.88f)
+                    RoadHazardType.VEHICLE_ON_SHOULDER -> {
+                        val car = Path().apply {
+                            moveTo(w * 0.16f, h * 0.56f)
+                            lineTo(w * 0.26f, h * 0.36f)
+                            lineTo(w * 0.74f, h * 0.36f)
+                            lineTo(w * 0.84f, h * 0.56f)
+                            lineTo(w * 0.84f, h * 0.76f)
+                            lineTo(w * 0.16f, h * 0.76f)
                             close()
                         }
-                        drawPath(slope, Color.White, style = st)
-                        drawCircle(Color.White, radius = 2.2.dp.toPx(), center = Offset(w * 0.68f, h * 0.34f))
-                        drawCircle(Color.White, radius = 2.6.dp.toPx(), center = Offset(w * 0.84f, h * 0.58f))
+                        drawPath(car, Color.White, style = st)
+                        drawLine(Color.White, Offset(w * 0.78f, h * 0.22f), Offset(w * 0.90f, h * 0.12f), strokeWidth = 1.9.dp.toPx(), cap = StrokeCap.Round)
+                        drawLine(Color.White, Offset(w * 0.22f, h * 0.22f), Offset(w * 0.10f, h * 0.12f), strokeWidth = 1.9.dp.toPx(), cap = StrokeCap.Round)
                     }
-                    RoadHazardType.FLOOD -> {
-                        for (rowY in listOf(0.35f, 0.58f, 0.80f)) {
-                            val wave = Path().apply {
-                                moveTo(w * 0.10f, h * rowY)
-                                cubicTo(
-                                    w * 0.30f,
-                                    h * (rowY - 0.14f),
-                                    w * 0.45f,
-                                    h * (rowY + 0.14f),
-                                    w * 0.62f,
-                                    h * rowY,
-                                )
-                                cubicTo(
-                                    w * 0.75f,
-                                    h * (rowY - 0.12f),
-                                    w * 0.85f,
-                                    h * (rowY + 0.10f),
-                                    w * 0.92f,
-                                    h * rowY,
-                                )
-                            }
-                            drawPath(wave, Color.White, style = st)
+                    RoadHazardType.ROAD_HAZARD_OBSTACLE -> {
+                        val tri = Path().apply {
+                            moveTo(w * 0.50f, h * 0.12f)
+                            lineTo(w * 0.88f, h * 0.84f)
+                            lineTo(w * 0.12f, h * 0.84f)
+                            close()
                         }
-                    }
-                    RoadHazardType.ACCIDENT -> {
-                        drawLine(
-                            Color.White,
-                            Offset(w * 0.20f, h * 0.22f),
-                            Offset(w * 0.80f, h * 0.78f),
-                            strokeWidth = 2.5.dp.toPx(),
-                            cap = StrokeCap.Round,
-                        )
-                        drawLine(
-                            Color.White,
-                            Offset(w * 0.80f, h * 0.22f),
-                            Offset(w * 0.20f, h * 0.78f),
-                            strokeWidth = 2.5.dp.toPx(),
-                            cap = StrokeCap.Round,
-                        )
-                        drawCircle(Color.White, radius = w * 0.42f, style = st)
+                        drawPath(tri, Color.White, style = st)
+                        drawLine(Color.White, Offset(w * 0.50f, h * 0.38f), Offset(w * 0.50f, h * 0.60f), strokeWidth = 2.1.dp.toPx(), cap = StrokeCap.Round)
+                        drawCircle(Color.White, radius = 1.4.dp.toPx(), center = Offset(w * 0.50f, h * 0.73f))
                     }
                     RoadHazardType.POLICE_SPEED_TRAP -> {
                         val shield = Path().apply {
@@ -4148,42 +4179,72 @@ private fun HazardBadgeIcon(
                             close()
                         }
                         drawPath(shield, Color.White, style = st)
-                        drawCircle(Color.White, radius = 2.5.dp.toPx(), center = Offset(w * 0.50f, h * 0.48f))
+                        drawCircle(Color.White, radius = 2.3.dp.toPx(), center = Offset(w * 0.50f, h * 0.48f))
                     }
-                    RoadHazardType.OBJECT_ON_ROAD -> {
-                        val box = Path().apply {
-                            moveTo(w * 0.50f, h * 0.15f)
-                            lineTo(w * 0.86f, h * 0.35f)
-                            lineTo(w * 0.86f, h * 0.72f)
-                            lineTo(w * 0.50f, h * 0.90f)
-                            lineTo(w * 0.14f, h * 0.72f)
-                            lineTo(w * 0.14f, h * 0.35f)
-                            close()
-                        }
-                        drawPath(box, Color.White, style = st)
+                    RoadHazardType.ROAD_CLOSED -> {
+                        drawCircle(Color.White, radius = w * 0.41f, style = st)
+                        drawLine(Color.White, Offset(w * 0.22f, h * 0.50f), Offset(w * 0.78f, h * 0.50f), strokeWidth = 2.6.dp.toPx(), cap = StrokeCap.Round)
                     }
-                    RoadHazardType.DEAD_ANIMAL -> {
-                        drawCircle(Color.White, radius = 3.8.dp.toPx(), center = Offset(w * 0.50f, h * 0.62f))
-                        for (cxOff in listOf(0.24f, 0.41f, 0.59f, 0.76f)) {
-                            drawCircle(Color.White, radius = 1.8.dp.toPx(), center = Offset(w * cxOff, h * 0.34f))
+                    RoadHazardType.NATURAL_DISASTER -> {
+                        val slope = Path().apply {
+                            moveTo(w * 0.14f, h * 0.54f)
+                            lineTo(w * 0.36f, h * 0.18f)
+                            lineTo(w * 0.60f, h * 0.54f)
                         }
-                    }
-                    RoadHazardType.GHOST -> {
-                        val ghost = Path().apply {
-                            moveTo(w * 0.20f, h * 0.86f)
-                            lineTo(w * 0.20f, h * 0.44f)
-                            cubicTo(w * 0.20f, h * 0.14f, w * 0.80f, h * 0.14f, w * 0.80f, h * 0.44f)
-                            lineTo(w * 0.80f, h * 0.86f)
-                            lineTo(w * 0.65f, h * 0.74f)
-                            lineTo(w * 0.50f, h * 0.86f)
-                            lineTo(w * 0.35f, h * 0.74f)
-                            close()
+                        drawPath(slope, Color.White, style = st)
+                        for (rowY in listOf(0.68f, 0.84f)) {
+                            val wave = Path().apply {
+                                moveTo(w * 0.12f, h * rowY)
+                                cubicTo(w * 0.32f, h * (rowY - 0.12f), w * 0.52f, h * (rowY + 0.12f), w * 0.88f, h * rowY)
+                            }
+                            drawPath(wave, Color.White, style = st)
                         }
-                        drawPath(ghost, Color.White, style = st)
-                        drawCircle(Color.White, radius = 1.6.dp.toPx(), center = Offset(w * 0.39f, h * 0.45f))
-                        drawCircle(Color.White, radius = 1.6.dp.toPx(), center = Offset(w * 0.61f, h * 0.45f))
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HazardSubOptionMiniIcon(
+    sub: HazardSubOption,
+    tint: Color,
+) {
+    Canvas(modifier = Modifier.size(16.dp)) {
+        val w = size.width
+        val h = size.height
+        val st = Stroke(width = 1.9.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        when (sub) {
+            HazardSubOption.POTHOLE -> {
+                val p = Path().apply {
+                    moveTo(w * 0.10f, h * 0.54f)
+                    lineTo(w * 0.30f, h * 0.78f)
+                    lineTo(w * 0.52f, h * 0.62f)
+                    lineTo(w * 0.72f, h * 0.80f)
+                    lineTo(w * 0.90f, h * 0.54f)
+                }
+                drawPath(p, tint, style = st)
+            }
+            HazardSubOption.OBJECT -> {
+                drawCircle(tint, radius = w * 0.38f, style = st)
+                drawCircle(tint, radius = w * 0.14f, style = st)
+            }
+            HazardSubOption.ANIMAL -> {
+                drawCircle(tint, radius = w * 0.22f, center = Offset(w * 0.50f, h * 0.64f))
+                for (cx in listOf(0.24f, 0.42f, 0.58f, 0.76f)) {
+                    drawCircle(tint, radius = w * 0.09f, center = Offset(w * cx, h * 0.32f))
+                }
+            }
+            HazardSubOption.POLICE_VISIBLE -> {
+                drawArc(tint, startAngle = 195f, sweepAngle = 150f, useCenter = false, style = st)
+                drawArc(tint, startAngle = 15f, sweepAngle = 150f, useCenter = false, style = st)
+                drawCircle(tint, radius = w * 0.15f, center = Offset(w * 0.50f, h * 0.50f))
+            }
+            HazardSubOption.POLICE_HIDDEN -> {
+                drawArc(tint, startAngle = 195f, sweepAngle = 150f, useCenter = false, style = st)
+                drawLine(tint, Offset(w * 0.16f, h * 0.84f), Offset(w * 0.84f, h * 0.16f), strokeWidth = 2.0.dp.toPx(), cap = StrokeCap.Round)
+                drawCircle(tint, radius = w * 0.13f, center = Offset(w * 0.50f, h * 0.50f), style = st)
             }
         }
     }
@@ -5008,7 +5069,7 @@ private fun fetchOverpassElementTags(
     conn.doOutput = true
     conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=utf-8")
     conn.setRequestProperty("Accept", "application/json")
-    conn.setRequestProperty("User-Agent", "LaluMana/3.1.1 Android")
+    conn.setRequestProperty("User-Agent", "LaluMana/3.5.0 Android")
     return try {
         val body = "data=" + URLEncoder.encode(query, Charsets.UTF_8.name())
         conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
@@ -5084,7 +5145,7 @@ private fun requestNominatimJson(url: String): String? {
     conn.readTimeout = 7000
     conn.setRequestProperty("Accept", "application/json")
     conn.setRequestProperty("Accept-Language", "ms,en")
-    conn.setRequestProperty("User-Agent", "LaluMana/3.1.1 Android")
+    conn.setRequestProperty("User-Agent", "LaluMana/3.5.0 Android")
     return try {
         if (conn.responseCode !in 200..299) null
         else conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
@@ -5371,7 +5432,7 @@ private fun queryNominatimUrl(query: String, origin: Location?, boundedLocal: Bo
     connection.readTimeout = 7000
     connection.setRequestProperty("Accept", "application/json")
     connection.setRequestProperty("Accept-Language", "ms,en")
-    connection.setRequestProperty("User-Agent", "LaluMana/3.1.1 Android")
+    connection.setRequestProperty("User-Agent", "LaluMana/3.5.0 Android")
     return try {
         if (connection.responseCode !in 200..299) return emptyList()
         val arr = JSONArray(connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })
@@ -5447,7 +5508,7 @@ private fun queryPhotonSuggestions(query: String, origin: Location?): List<Place
     connection.connectTimeout = 6000
     connection.readTimeout = 6000
     connection.setRequestProperty("Accept", "application/json")
-    connection.setRequestProperty("User-Agent", "LaluMana/3.1.1 Android")
+    connection.setRequestProperty("User-Agent", "LaluMana/3.5.0 Android")
     return try {
         if (connection.responseCode !in 200..299) return emptyList()
         val root = JSONObject(connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })
