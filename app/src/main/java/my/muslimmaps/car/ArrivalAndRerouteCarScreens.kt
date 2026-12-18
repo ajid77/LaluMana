@@ -13,9 +13,12 @@ import androidx.car.app.model.Row
 import androidx.car.app.model.Template
 import my.muslimmaps.analytics.TripAnalyticsJournal
 import my.muslimmaps.navigation.GuidanceState
+import my.muslimmaps.navigation.HabitualRouteManager
 import my.muslimmaps.navigation.MandatoryRerouteNotice
 import my.muslimmaps.navigation.NavigationTrackingService
 import my.muslimmaps.navigation.TripSynopsisReport
+import my.muslimmaps.safety.MalaysiaSafetyAlertPoint
+import my.muslimmaps.safety.MalaysiaSafetyAlertRepository
 import java.util.Locale
 
 internal class ArrivalCarScreen(
@@ -31,13 +34,20 @@ internal class ArrivalCarScreen(
         val yesAction = Action.Builder()
             .setTitle("Ya")
             .setOnClickListener {
-                val synopsis = GuidanceState.confirmArrivalAndBuildSynopsis(carContext)
+                val completedRoute = GuidanceState.snapshot.route
+                val prepared = GuidanceState.snapshot.arrivalConfirmationPrompt?.preparedSynopsis
+                val learnedNow = runCatching {
+                    HabitualRouteManager.finalizeAndLearnDriveSession(carContext, completedRoute)
+                }.getOrDefault(false)
+                val enrichedSynopsis = prepared?.copy(patternLearned = prepared.patternLearned || learnedNow)
+                GuidanceState.confirmArrivalAndShowSynopsis(enrichedSynopsis)
                 runCatching {
                     carContext.startService(
                         Intent(carContext, NavigationTrackingService::class.java)
                             .setAction(NavigationTrackingService.ACTION_STOP_NAVIGATION)
                     )
                 }
+                val synopsis = GuidanceState.snapshot.completedTripSynopsis
                 if (synopsis != null) {
                     runCatching {
                         TripAnalyticsJournal.recordCompletedTrip(
@@ -69,7 +79,7 @@ internal class ArrivalCarScreen(
             }
             .build()
 
-        MessageTemplate.Builder("Destinasi: $destinationName. Sahkan ketibaan untuk sinopsis.")
+        MessageTemplate.Builder("Destinasi: $destinationName. Tekan 'Ya' untuk menamatkan pemanduan dan melihat Sinopsis Perjalanan ringkas anda.")
             .setTitle("Anda telah sampai?")
             .setHeaderAction(Action.BACK)
             .setIcon(CarIconFactory.mosqueIcon)
@@ -89,51 +99,66 @@ internal class TripSynopsisCarScreen(
         screen = this,
         fallbackTitle = "Sinopsis Perjalanan",
     ) {
-        val kmText = String.format(Locale.US, "%.1f km", synopsis.totalDistanceMeters / 1000.0)
-        val minText = "${(synopsis.totalElapsedSeconds / 60L).coerceAtLeast(1L)} min"
-        val avgText = String.format(Locale.US, "%.0f km/j", synopsis.averageSpeedKmh)
+        val safeTotalDist = synopsis.totalDistanceMeters.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+        val distText = if (safeTotalDist >= 1000.0) {
+            String.format(Locale.US, "%.1f km", safeTotalDist / 1000.0)
+        } else {
+            "${safeTotalDist.toInt()} m"
+        }
+        val elMin = (synopsis.totalElapsedSeconds / 60L).coerceAtLeast(1L)
+        val safeAvg = synopsis.averageSpeedKmh.takeIf { it.isFinite() } ?: 0.0
 
-        val compSummary = synopsis.benchmarksCompared.firstOrNull()?.let { first ->
-            "${first.label}: ${first.badgeText}"
-        } ?: synopsis.chosenRouteModeLabel
+        val compareText = if (synopsis.routeComparisons.isEmpty()) {
+            if (synopsis.patternLearned) "Corak laluan pilihan anda telah dipelajari" else "Tiada laluan alternatif direkodkan"
+        } else {
+            synopsis.routeComparisons.take(2).joinToString(" | ") { cmp ->
+                val shortName = cmp.label.take(18)
+                "$shortName: ${TripAnalyticsJournal.formatComparisonDeltaBadge(cmp)}"
+            }
+        }
 
+        val disciplineLine = buildString {
+            if (synopsis.speedLimitExceedCount == 0) append("Patuh Had Laju")
+            else append("Had Laju: ${synopsis.speedLimitExceedCount}x")
+            append(" • Jam >1m: ${synopsis.zeroSpeedStopsOverOneMinCount}x")
+        }
+
+        val patternTag = if (synopsis.patternLearned) " [Corak Dipelajari]" else ""
         val rows = listOf(
             Row.Builder()
-                .setImage(CarIconFactory.mosqueIcon)
-                .setTitle("Tiba: ${synopsis.destinationName}")
-                .addText("$kmText • $minText • Purata $avgText")
+                .setTitle("Tiba: ${synopsis.destinationName.take(28)}")
+                .addText(String.format(Locale.US, "%s • %d min • Purata %.0f km/j", distText, elMin, safeAvg))
+                .setImage(CarIconFactory.arrivalFlagIcon, Row.IMAGE_TYPE_ICON)
                 .build(),
             Row.Builder()
-                .setImage(CarIconFactory.routeBranchIcon)
-                .setTitle(synopsis.chosenRouteModeLabel)
-                .addText(compSummary)
+                .setTitle("${synopsis.chosenRouteLabel.take(26)}$patternTag")
+                .addText(compareText)
+                .setImage(CarIconFactory.routeCompareIcon, Row.IMAGE_TYPE_ICON)
                 .build(),
             Row.Builder()
-                .setImage(CarIconFactory.shieldIcon)
-                .setTitle(synopsis.worstOverspeedSummary ?: "Patuh Had Laju")
-                .addText("Hentian Jam (>1m): ${synopsis.zeroSpeedStopsOverOneMinCount}x")
+                .setTitle("Disiplin & Aliran Trafik")
+                .addText(disciplineLine)
+                .setImage(CarIconFactory.safetyShieldIcon, Row.IMAGE_TYPE_ICON)
                 .build(),
             Row.Builder()
-                .setImage(CarIconFactory.emailIcon)
-                .setTitle("Emel Grafik (.PNG) & Data (.CSV)")
-                .addText("Ketik untuk sedia lampiran kajian")
+                .setTitle("Emel Grafik & Data Kajian")
+                .addText("Ketik untuk buka draf emel Infografik PNG + CSV di telefon")
+                .setImage(CarIconFactory.emailStudyIcon, Row.IMAGE_TYPE_ICON)
                 .setOnClickListener {
-                    val savedEmail = TripAnalyticsJournal.readRecipientEmail(carContext)
-                    TripAnalyticsJournal.launchDualAttachmentEmail(
-                        context = carContext,
-                        recipientEmail = savedEmail,
-                        latestSynopsis = synopsis,
-                        isMonthly = false,
-                    )
-                    runCatching {
-                        CarToast.makeText(carContext, "Draf emel grafik & CSV dibuka", CarToast.LENGTH_SHORT).show()
-                    }
+                    TripAnalyticsJournal.markPendingEmailFromCar(carContext, true)
+                    TripAnalyticsJournal.launchSingleTripEmailReport(carContext, synopsis)
+                        .onSuccess {
+                            CarToast.makeText(carContext, "Draf emel kajian dibuka pada telefon anda.", CarToast.LENGTH_LONG).show()
+                        }
+                        .onFailure {
+                            CarToast.makeText(carContext, "Laporan ditanda untuk emel di telefon.", CarToast.LENGTH_LONG).show()
+                        }
                 }
                 .build(),
         )
 
         val itemList = ItemList.Builder()
-        rows.take(minOf(4, carContext.safeListLimit(6))).forEach { itemList.addItem(it) }
+        rows.take(carContext.safeListLimit(4)).forEach { itemList.addItem(it) }
 
         val doneAction = Action.Builder()
             .setTitle("Selesai")
@@ -171,14 +196,19 @@ internal class RerouteChoiceCarScreen(
             val deltaMin = ((alt.effectiveDurationSeconds - fastestSec) / 60.0).toInt()
             val deltaText = if (deltaMin <= 0) "Terpantas" else "+$deltaMin min"
             val mins = (alt.effectiveDurationSeconds / 60.0).toInt().coerceAtLeast(1)
-            val km = String.format(Locale.US, "%.1f km", alt.distanceMeters / 1000.0)
+            val safeMeters = alt.distanceMeters.takeIf { !it.isNaN() && !it.isInfinite() && it >= 0.0 } ?: 0.0
+            val km = if (safeMeters >= 1000.0) {
+                String.format(Locale.US, "%.1f km", safeMeters / 1000.0)
+            } else {
+                "${safeMeters.toInt()} m"
+            }
+            val road = alt.summaryRoad.takeIf { it.isNotBlank() }?.let { " | $it" }.orEmpty()
             val status = if (isApplied) " [AKTIF]" else ""
 
             listBuilder.addItem(
                 Row.Builder()
-                    .setImage(CarIconFactory.routeBranchIcon)
-                    .setTitle("${alt.routeBadge}$status")
-                    .addText("$mins min • $km ($deltaText)")
+                    .setTitle("${alt.routeBadge}$road$status")
+                    .addText("$mins min | $km ($deltaText)")
                     .setOnClickListener {
                         GuidanceState.selectRerouteAlternative(alt)
                         onDismissed()
@@ -188,8 +218,9 @@ internal class RerouteChoiceCarScreen(
             )
         }
 
+        val keepLabel = if (notice.isAdvisoryOnlyForHabitual) "Kekal Kebiasaan" else "Kekal Laluan"
         val keepAction = Action.Builder()
-            .setTitle("Kekal Laluan")
+            .setTitle(keepLabel)
             .setOnClickListener {
                 GuidanceState.dismissRerouteNotice()
                 onDismissed()
@@ -202,6 +233,49 @@ internal class RerouteChoiceCarScreen(
             .setHeaderAction(Action.BACK)
             .setActionStrip(ActionStrip.Builder().addAction(keepAction).build())
             .setSingleList(listBuilder.build())
+            .build()
+    }
+}
+
+internal class SafetyVerifyCarScreen(
+    carContext: CarContext,
+    private val alert: MalaysiaSafetyAlertPoint,
+    private val onDone: () -> Unit,
+) : Screen(carContext) {
+
+    override fun onGetTemplate(): Template = SafeCarTemplates.safeScreenTemplate(
+        screen = this,
+        fallbackTitle = "Sahkan Data Alert",
+    ) {
+        val yesAction = Action.Builder()
+            .setTitle("Ya, Masih Ada")
+            .setOnClickListener {
+                MalaysiaSafetyAlertRepository.recordVerificationVote(carContext, alert.id, stillActive = true)
+                GuidanceState.dismissSafetyVerification()
+                runCatching { CarToast.makeText(carContext, "Terima kasih! Disahkan aktif.", CarToast.LENGTH_SHORT).show() }
+                onDone()
+                runCatching { screenManager.pop() }
+            }
+            .build()
+
+        val noAction = Action.Builder()
+            .setTitle("Sudah Dibaiki / Tiada")
+            .setOnClickListener {
+                MalaysiaSafetyAlertRepository.recordVerificationVote(carContext, alert.id, stillActive = false)
+                GuidanceState.dismissSafetyVerification()
+                runCatching { CarToast.makeText(carContext, "Rekod dikemas kini.", CarToast.LENGTH_SHORT).show() }
+                onDone()
+                runCatching { screenManager.pop() }
+            }
+            .build()
+
+        val spdText = alert.speedLimitKmh?.let { " (Had $it km/j)" }.orEmpty()
+        MessageTemplate.Builder("${alert.title}$spdText di ${alert.highwayOrRoad}. Adakah lokasi ini masih tepat / aktif?")
+            .setTitle("Pengesahan Komuniti LaluMana?")
+            .setHeaderAction(Action.BACK)
+            .setIcon(CarIconFactory.warningTriangleIcon)
+            .addAction(yesAction)
+            .addAction(noAction)
             .build()
     }
 }

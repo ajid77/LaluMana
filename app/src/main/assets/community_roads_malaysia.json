@@ -1,6 +1,6 @@
 {
-  "version": "3.5.0",
-  "region": "Malaysia",
-  "updatedAt": "2026-12-18",
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-17",
+  "source": "LaluMana? v2.5 Verified Unplotted Community Roads Database",
   "roads": []
 }

@@ -1,152 +1,217 @@
 package my.muslimmaps.report
 
 import android.content.Context
+import my.muslimmaps.navigation.GeoMath
+import my.muslimmaps.navigation.GuidanceState
+import my.muslimmaps.navigation.RoutePoint
+import my.muslimmaps.safety.MalaysiaSafetyAlertRepository
+import my.muslimmaps.safety.SafetyAlertCategory
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 import java.util.UUID
 
-enum class RoadHazardSubType(
+enum class HazardSubOption(
     val id: String,
-    val labelMs: String,
-    val ttlMinutesOverride: Int? = null,
-    val permanentUntilRepaired: Boolean = false,
+    val shortTitleMs: String,
+    val fullTitleMs: String,
+    val badgeColorHex: String,
+    val ttlMinutes: Int,
+    val isPermanentUntilFixed: Boolean = false,
 ) {
-    HOLE(
-        id = "HOLE",
-        labelMs = "Lubang",
-        ttlMinutesOverride = null,
-        permanentUntilRepaired = true,
+    POTHOLE(
+        id = "POTHOLE",
+        shortTitleMs = "Lubang",
+        fullTitleMs = "Jalan Rosak: Lubang / Mendap",
+        badgeColorHex = "#9A3412",
+        ttlMinutes = 720,
+        isPermanentUntilFixed = true,
     ),
     OBJECT(
         id = "OBJECT",
-        labelMs = "Objek",
-        ttlMinutesOverride = 90,
-        permanentUntilRepaired = false,
+        shortTitleMs = "Objek",
+        fullTitleMs = "Halangan: Objek di Jalanan",
+        badgeColorHex = "#C2410C",
+        ttlMinutes = 90,
+        isPermanentUntilFixed = false,
     ),
     ANIMAL(
         id = "ANIMAL",
-        labelMs = "Haiwan",
-        ttlMinutesOverride = 90,
-        permanentUntilRepaired = false,
+        shortTitleMs = "Haiwan",
+        fullTitleMs = "Halangan: Haiwan di Jalanan",
+        badgeColorHex = "#78350F",
+        ttlMinutes = 90,
+        isPermanentUntilFixed = false,
     ),
-    SPEED_TRAP_VISIBLE(
-        id = "SPEED_TRAP_VISIBLE",
-        labelMs = "Nyata",
-        ttlMinutesOverride = 90,
-        permanentUntilRepaired = false,
+    POLICE_VISIBLE(
+        id = "POLICE_VISIBLE",
+        shortTitleMs = "Nyata",
+        fullTitleMs = "Polis Speed Trap (Nyata)",
+        badgeColorHex = "#1D4ED8",
+        ttlMinutes = 90,
+        isPermanentUntilFixed = false,
     ),
-    SPEED_TRAP_HIDDEN(
-        id = "SPEED_TRAP_HIDDEN",
-        labelMs = "Menyorok",
-        ttlMinutesOverride = 90,
-        permanentUntilRepaired = false,
-    ),
+    POLICE_HIDDEN(
+        id = "POLICE_HIDDEN",
+        shortTitleMs = "Menyorok",
+        fullTitleMs = "Polis Speed Trap (Menyorok)",
+        badgeColorHex = "#4338CA",
+        ttlMinutes = 90,
+        isPermanentUntilFixed = false,
+    );
+
+    companion object {
+        fun fromIdOrNull(raw: String?): HazardSubOption? {
+            if (raw.isNullOrBlank()) return null
+            entries.firstOrNull {
+                it.id.equals(raw, ignoreCase = true) ||
+                    it.shortTitleMs.equals(raw, ignoreCase = true) ||
+                    it.fullTitleMs.equals(raw, ignoreCase = true)
+            }?.let { return it }
+            val low = raw.lowercase(Locale.US)
+            return when {
+                "lubang" in low || "pothole" in low || "mendap" in low || "besi" in low -> POTHOLE
+                "haiwan" in low || "animal" in low -> ANIMAL
+                "objek" in low || "object" in low || "tayar" in low -> OBJECT
+                "sorok" in low || "sembunyi" in low || "hidden" in low -> POLICE_HIDDEN
+                "nyata" in low || "visible" in low -> POLICE_VISIBLE
+                else -> null
+            }
+        }
+    }
 }
 
 enum class RoadHazardType(
     val id: String,
     val titleMs: String,
     val subtitleMs: String,
-    val pastelFillHex: Long,
-    val pastelBorderHex: Long,
+    val badgeColorHex: String,
+    val pastelSurfaceHex: String,
+    val pastelBorderHex: String,
     val ttlMinutes: Int,
     val requiresMandatoryReroute: Boolean,
     val menuOrder: Int,
+    val priorityRank: Int,
 ) {
     ACCIDENT(
         id = "ACCIDENT",
         titleMs = "Kemalangan",
-        subtitleMs = "Kemalangan / lorong terhalang",
-        pastelFillHex = 0xFFFFEDD5,
-        pastelBorderHex = 0xFFC2410C,
+        subtitleMs = "Kemalangan kenderaan / lorong terhalang",
+        badgeColorHex = "#D97706",
+        pastelSurfaceHex = "#FFF1E6",
+        pastelBorderHex = "#C2410C",
         ttlMinutes = 120,
         requiresMandatoryReroute = false,
         menuOrder = 1,
+        priorityRank = 3,
     ),
     VEHICLE_ON_SHOULDER(
         id = "VEHICLE_ON_SHOULDER",
         titleMs = "Kenderaan di Bahu Jalan",
         subtitleMs = "Kereta rosak / berhenti di lorong kecemasan",
-        pastelFillHex = 0xFFFEF3C7,
-        pastelBorderHex = 0xFFB45309,
+        badgeColorHex = "#B45309",
+        pastelSurfaceHex = "#FEF3C7",
+        pastelBorderHex = "#B45309",
         ttlMinutes = 60,
         requiresMandatoryReroute = false,
         menuOrder = 2,
+        priorityRank = 4,
     ),
     ROAD_HAZARD_OBSTACLE(
         id = "ROAD_HAZARD_OBSTACLE",
         titleMs = "Jalan Rosak / Halangan",
-        subtitleMs = "Lubang, Objek, Haiwan",
-        pastelFillHex = 0xFFFFF7ED,
-        pastelBorderHex = 0xFF9A3412,
+        subtitleMs = "Lubang (kekal), objek atau haiwan di lorong",
+        badgeColorHex = "#C2410C",
+        pastelSurfaceHex = "#FFF7ED",
+        pastelBorderHex = "#9A3412",
         ttlMinutes = 90,
         requiresMandatoryReroute = false,
         menuOrder = 3,
+        priorityRank = 5,
     ),
     POLICE_SPEED_TRAP(
         id = "POLICE_SPEED_TRAP",
         titleMs = "Polis Speed Trap",
-        subtitleMs = "Nyata & Menyorok",
-        pastelFillHex = 0xFFE0F2FE,
-        pastelBorderHex = 0xFF1D4ED8,
+        subtitleMs = "Nyata (kelihatan jelas) atau Menyorok (terlindung)",
+        badgeColorHex = "#1D4ED8",
+        pastelSurfaceHex = "#EFF6FF",
+        pastelBorderHex = "#1E40AF",
         ttlMinutes = 90,
         requiresMandatoryReroute = false,
         menuOrder = 4,
+        priorityRank = 6,
     ),
     ROAD_CLOSED(
         id = "ROAD_CLOSED",
         titleMs = "Jalan Tutup",
-        subtitleMs = "Laluan ditutup (Jarang berlaku)",
-        pastelFillHex = 0xFFFFE4E6,
-        pastelBorderHex = 0xFFBE123C,
+        subtitleMs = "Laluan ditutup sepenuhnya / lencongan wajib",
+        badgeColorHex = "#B91C1C",
+        pastelSurfaceHex = "#FFE4E6",
+        pastelBorderHex = "#BE123C",
         ttlMinutes = 360,
         requiresMandatoryReroute = true,
         menuOrder = 5,
+        priorityRank = 1,
     ),
     NATURAL_DISASTER(
         id = "NATURAL_DISASTER",
         titleMs = "Bencana Alam",
-        subtitleMs = "Banjir / tanah runtuh (Jarang berlaku)",
-        pastelFillHex = 0xFFE0F7FA,
-        pastelBorderHex = 0xFF0E7490,
+        subtitleMs = "Banjir kilat, tanah runtuh atau pokok tumbang",
+        badgeColorHex = "#0369A1",
+        pastelSurfaceHex = "#E0F2FE",
+        pastelBorderHex = "#0369A1",
         ttlMinutes = 360,
         requiresMandatoryReroute = true,
         menuOrder = 6,
+        priorityRank = 2,
     );
 
-    fun subTypes(): List<RoadHazardSubType> = when (this) {
-        ROAD_HAZARD_OBSTACLE -> listOf(
-            RoadHazardSubType.HOLE,
-            RoadHazardSubType.OBJECT,
-            RoadHazardSubType.ANIMAL,
-        )
-        POLICE_SPEED_TRAP -> listOf(
-            RoadHazardSubType.SPEED_TRAP_VISIBLE,
-            RoadHazardSubType.SPEED_TRAP_HIDDEN,
-        )
-        else -> emptyList()
-    }
+    val subOptions: List<HazardSubOption>
+        get() = when (this) {
+            ROAD_HAZARD_OBSTACLE -> listOf(
+                HazardSubOption.POTHOLE,
+                HazardSubOption.OBJECT,
+                HazardSubOption.ANIMAL,
+            )
+            POLICE_SPEED_TRAP -> listOf(
+                HazardSubOption.POLICE_VISIBLE,
+                HazardSubOption.POLICE_HIDDEN,
+            )
+            else -> emptyList()
+        }
 
     companion object {
         val orderedForMenu: List<RoadHazardType>
             get() = entries.sortedBy { it.menuOrder }
 
-        fun fromRawType(raw: String?): RoadHazardType? {
-            if (raw.isNullOrBlank()) return null
-            val upper = raw.trim().uppercase()
-            if (upper == "GHOST" || upper == "HANTU") return null
-            entries.firstOrNull { it.id.equals(raw, ignoreCase = true) || it.titleMs.equals(raw, ignoreCase = true) }
-                ?.let { return it }
-            val lower = raw.lowercase()
+        val orderedByPriority: List<RoadHazardType>
+            get() = orderedForMenu
+
+        fun isRemovedLegacyType(raw: String?): Boolean {
+            if (raw.isNullOrBlank()) return false
+            val low = raw.lowercase(Locale.US)
+            return "ghost" in low || "hantu" in low
+        }
+
+        fun fromRawType(raw: String?): RoadHazardType {
+            if (raw.isNullOrBlank()) return ROAD_HAZARD_OBSTACLE
+            entries.firstOrNull {
+                it.id.equals(raw, ignoreCase = true) || it.titleMs.equals(raw, ignoreCase = true)
+            }?.let { return it }
+            val lower = raw.lowercase(Locale.US)
             return when {
-                "tutup" in lower || "closed" in lower -> ROAD_CLOSED
-                "banjir" in lower || "runtuh" in lower || "bencana" in lower || "disaster" in lower -> NATURAL_DISASTER
-                "bahu" in lower || "shoulder" in lower -> VEHICLE_ON_SHOULDER
-                "kemalangan" in lower || "accident" in lower -> ACCIDENT
+                "tutup" in lower || "closure" in lower || "road_closed" in lower -> ROAD_CLOSED
+                "bencana" in lower || "runtuh" in lower || "landslide" in lower || "banjir" in lower || "flood" in lower -> NATURAL_DISASTER
+                "kemalangan" in lower || "crash" in lower || "accident" in lower -> ACCIDENT
+                "bahu" in lower || "shoulder" in lower || "berhenti" in lower -> VEHICLE_ON_SHOULDER
                 "polis" in lower || "speed" in lower || "trap" in lower -> POLICE_SPEED_TRAP
-                "lubang" in lower || "besi" in lower || "objek" in lower || "haiwan" in lower || "hazard" in lower -> ROAD_HAZARD_OBSTACLE
                 else -> ROAD_HAZARD_OBSTACLE
             }
+        }
+
+        fun inferLegacySubOption(rawType: String?, rawSub: String?): HazardSubOption? {
+            HazardSubOption.fromIdOrNull(rawSub)?.let { return it }
+            return HazardSubOption.fromIdOrNull(rawType)
         }
     }
 }
@@ -154,70 +219,52 @@ enum class RoadHazardType(
 data class CommunityRoadReport(
     val id: String,
     val hazardType: RoadHazardType,
-    val subType: RoadHazardSubType?,
+    val subOption: HazardSubOption? = null,
     val latitude: Double,
     val longitude: Double,
     val createdAt: Long,
     val expiresAt: Long,
-)
+    val reporterTag: String = "Komuniti LaluMana?",
+) {
+    val displayTitleMs: String
+        get() = subOption?.fullTitleMs ?: hazardType.titleMs
+
+    val effectiveBadgeColorHex: String
+        get() = subOption?.badgeColorHex ?: hazardType.badgeColorHex
+}
 
 object CommunityHazardRepository {
-    private const val PREFS_NAME = "community_traffic_v35"
+    private const val PREFS_NAME = "community_traffic"
     private const val KEY_REPORTS = "reports_json"
-
-    fun submitReport(
-        context: Context,
-        hazardType: RoadHazardType,
-        subType: RoadHazardSubType?,
-        latitude: Double,
-        longitude: Double,
-    ): CommunityRoadReport {
-        val now = System.currentTimeMillis()
-        val ttlMin = subType?.ttlMinutesOverride ?: hazardType.ttlMinutes
-        val expires = if (subType?.permanentUntilRepaired == true) {
-            now + (365L * 24L * 3600_000L)
-        } else {
-            now + (ttlMin * 60_000L)
-        }
-        val fresh = CommunityRoadReport(
-            id = UUID.randomUUID().toString(),
-            hazardType = hazardType,
-            subType = subType,
-            latitude = latitude,
-            longitude = longitude,
-            createdAt = now,
-            expiresAt = expires,
-        )
-        val existing = readActiveReports(context).toMutableList().apply { add(0, fresh) }
-        saveReports(context, existing.take(100))
-        return fresh
-    }
 
     fun readActiveReports(context: Context): List<CommunityRoadReport> {
         val now = System.currentTimeMillis()
-        val raw = context.applicationContext
+        val rawJson = context.applicationContext
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_REPORTS, "[]")
-            .orEmpty()
+            .getString(KEY_REPORTS, "[]") ?: "[]"
+
         return runCatching {
-            val arr = JSONArray(raw)
+            val arr = JSONArray(rawJson)
             buildList {
                 for (i in 0 until arr.length()) {
-                    val o = arr.optJSONObject(i) ?: continue
-                    val exp = o.optLong("expires", 0L)
-                    if (exp <= now) continue
-                    val type = RoadHazardType.fromRawType(o.optString("hazardId")) ?: continue
-                    val subId = o.optString("subTypeId", "")
-                    val sub = RoadHazardSubType.entries.firstOrNull { it.id == subId }
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val expires = obj.optLong("expires", 0L)
+                    if (expires <= now) continue
+                    val typeStr = obj.optString("hazardId").ifBlank { obj.optString("type") }
+                    if (RoadHazardType.isRemovedLegacyType(typeStr)) continue
+                    val subStr = obj.optString("subOptionId")
+                    val resolvedType = RoadHazardType.fromRawType(typeStr)
+                    val resolvedSub = RoadHazardType.inferLegacySubOption(typeStr, subStr)
                     add(
                         CommunityRoadReport(
-                            id = o.optString("id", UUID.randomUUID().toString()),
-                            hazardType = type,
-                            subType = sub,
-                            latitude = o.optDouble("lat", 0.0),
-                            longitude = o.optDouble("lon", 0.0),
-                            createdAt = o.optLong("created", now),
-                            expiresAt = exp,
+                            id = obj.optString("id", UUID.randomUUID().toString()),
+                            hazardType = resolvedType,
+                            subOption = resolvedSub,
+                            latitude = obj.optDouble("lat", 0.0),
+                            longitude = obj.optDouble("lon", 0.0),
+                            createdAt = obj.optLong("created", now),
+                            expiresAt = expires,
+                            reporterTag = obj.optString("reporter", "Komuniti LaluMana?"),
                         )
                     )
                 }
@@ -225,24 +272,80 @@ object CommunityHazardRepository {
         }.getOrDefault(emptyList())
     }
 
-    private fun saveReports(context: Context, reports: List<CommunityRoadReport>) {
-        val arr = JSONArray()
-        for (r in reports) {
-            arr.put(
+    fun submitReport(
+        context: Context,
+        hazardType: RoadHazardType,
+        latitude: Double,
+        longitude: Double,
+        subOption: HazardSubOption? = null,
+    ): List<CommunityRoadReport> {
+        val now = System.currentTimeMillis()
+        val effectiveTtlMinutes = subOption?.ttlMinutes ?: hazardType.ttlMinutes
+        val ttlMs = effectiveTtlMinutes * 60_000L
+
+        if (subOption == HazardSubOption.POTHOLE) {
+            runCatching {
+                val pt = RoutePoint(latitude, longitude)
+                val existingNearby = MalaysiaSafetyAlertRepository.loadAllActiveAlerts(context).any { a ->
+                    a.category == SafetyAlertCategory.POTHOLE &&
+                        GeoMath.distanceMeters(pt, RoutePoint(a.latitude, a.longitude)) <= 65.0
+                }
+                if (!existingNearby) {
+                    val snap = GuidanceState.snapshot
+                    val roadLabel = snap.currentSpeedLimitRoadLabel
+                        .ifBlank { snap.route?.summaryRoad.orEmpty() }
+                        .ifBlank { "Jalan Dilaporkan Pemandu" }
+                    MalaysiaSafetyAlertRepository.addUserSafetyAlert(
+                        context = context,
+                        category = SafetyAlertCategory.POTHOLE,
+                        title = "Jalan Berlubang / Mendap",
+                        roadName = roadLabel,
+                        latitude = latitude,
+                        longitude = longitude,
+                        speedLimitKmh = snap.currentSpeedLimitKmh.takeIf { it > 0 },
+                        bearingDeg = snap.bearingDegrees.toInt(),
+                    )
+                }
+            }
+        }
+
+        val fresh = CommunityRoadReport(
+            id = UUID.randomUUID().toString(),
+            hazardType = hazardType,
+            subOption = subOption,
+            latitude = latitude,
+            longitude = longitude,
+            createdAt = now,
+            expiresAt = now + ttlMs,
+            reporterTag = "Pemandu LaluMana?",
+        )
+        val updated = readActiveReports(context).filter { it.expiresAt > now } + fresh
+        saveReports(context, updated)
+        return updated
+    }
+
+    fun saveReports(context: Context, reports: List<CommunityRoadReport>) {
+        val now = System.currentTimeMillis()
+        val active = reports.filter { it.expiresAt > now }
+        val array = JSONArray()
+        active.forEach { item ->
+            array.put(
                 JSONObject()
-                    .put("id", r.id)
-                    .put("hazardId", r.hazardType.id)
-                    .put("subTypeId", r.subType?.id ?: "")
-                    .put("lat", r.latitude)
-                    .put("lon", r.longitude)
-                    .put("created", r.createdAt)
-                    .put("expires", r.expiresAt)
+                    .put("id", item.id)
+                    .put("hazardId", item.hazardType.id)
+                    .put("subOptionId", item.subOption?.id.orEmpty())
+                    .put("type", item.displayTitleMs)
+                    .put("lat", item.latitude)
+                    .put("lon", item.longitude)
+                    .put("created", item.createdAt)
+                    .put("expires", item.expiresAt)
+                    .put("reporter", item.reporterTag)
             )
         }
         context.applicationContext
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
-            .putString(KEY_REPORTS, arr.toString())
+            .putString(KEY_REPORTS, array.toString())
             .apply()
     }
 }

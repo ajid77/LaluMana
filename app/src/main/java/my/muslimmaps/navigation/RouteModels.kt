@@ -85,6 +85,13 @@ enum class MapVisualTheme(
     val styleUrl: String,
     val isDark: Boolean,
 ) {
+    AUTO_DAY_NIGHT(
+        id = "AUTO_DAY_NIGHT",
+        titleMs = "Auto Siang / Malam (Maghrib - Syuruk)",
+        shortBadge = "Peta: Auto",
+        styleUrl = "https://tiles.openfreemap.org/styles/positron",
+        isDark = false,
+    ),
     VELA_DAY(
         id = "VELA_DAY",
         titleMs = "OSM Cerah (Kontras Vela)",
@@ -107,15 +114,21 @@ enum class MapVisualTheme(
         isDark = false,
     );
 
+    fun resolveEffectiveTheme(isNightNow: Boolean): MapVisualTheme = when (this) {
+        AUTO_DAY_NIGHT -> if (isNightNow) VELA_NIGHT else VELA_DAY
+        else -> this
+    }
+
     fun nextTheme(): MapVisualTheme = when (this) {
+        AUTO_DAY_NIGHT -> VELA_DAY
         VELA_DAY -> VELA_NIGHT
         VELA_NIGHT -> LIBERTY_3D
-        LIBERTY_3D -> VELA_DAY
+        LIBERTY_3D -> AUTO_DAY_NIGHT
     }
 
     companion object {
         fun fromId(id: String?): MapVisualTheme =
-            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: VELA_DAY
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: AUTO_DAY_NIGHT
     }
 }
 
@@ -244,6 +257,24 @@ data class HighSpeedJamAlert(
     val expiresAtElapsedMs: Long,
 )
 
+data class SuggestedRouteBenchmark(
+    val slotCode: String,
+    val summaryLabel: String,
+    val estimatedDurationSeconds: Long,
+    val distanceMeters: Double,
+    val isInitiallySelected: Boolean,
+    val sampledGeometry: List<RoutePoint> = emptyList(),
+)
+
+data class RouteComparisonEntry(
+    val label: String,
+    val benchmarkDurationSeconds: Long,
+    val benchmarkDistanceMeters: Double,
+    val savedDurationSeconds: Long,
+    val deltaDistanceMeters: Double,
+    val matchedDriverPath: Boolean = false,
+)
+
 data class TripSynopsisReport(
     val destinationName: String,
     val totalDistanceMeters: Double,
@@ -255,6 +286,10 @@ data class TripSynopsisReport(
     val speedLimitExceedCount: Int = 0,
     val worstOverspeedSummary: String? = null,
     val incidentCountsByTitle: Map<String, Int>,
+    val usedManualCustomPattern: Boolean = false,
+    val patternLearned: Boolean = false,
+    val chosenRouteLabel: String = "Laluan Dipandu",
+    val routeComparisons: List<RouteComparisonEntry> = emptyList(),
 )
 
 data class ArrivalConfirmationPrompt(
@@ -285,7 +320,7 @@ data class GuidanceSnapshot(
     val traveledFraction: Float = 0f,
     val liveTrafficGrade: LiveTrafficGrade? = null,
     val liveTrafficOverlayOn: Boolean = true,
-    val mapTheme: MapVisualTheme = MapVisualTheme.VELA_DAY,
+    val mapTheme: MapVisualTheme = MapVisualTheme.AUTO_DAY_NIGHT,
     val routeProfile: MalaysiaRouteProfile = MalaysiaRouteProfile.PRACTICAL_FAST,
     val carProjectionSurfaceActive: Boolean = false,
     val audioMode: NavAudioMode = NavAudioMode.FULL,
@@ -298,6 +333,7 @@ data class GuidanceSnapshot(
     val highSpeedJamAlert: HighSpeedJamAlert? = null,
     val gpsSignalLost: Boolean = false,
     val silentRerouteBanner: String? = null,
+    val initialSuggestedBenchmarks: List<SuggestedRouteBenchmark> = emptyList(),
     val arrivalConfirmationPrompt: ArrivalConfirmationPrompt? = null,
     val completedTripSynopsis: TripSynopsisReport? = null,
 )
@@ -348,14 +384,50 @@ object GuidanceState {
         }
     }
 
+    private fun buildBenchmarksFromCandidates(
+        chosenPlan: RoutePlan,
+        candidateRoutes: List<RoutePlan>,
+    ): List<SuggestedRouteBenchmark> {
+        val pool = if (candidateRoutes.isNotEmpty()) candidateRoutes else listOf(chosenPlan)
+        val letters = listOf("A", "B", "C", "D", "E")
+        return pool.take(5).mapIndexed { idx, r ->
+            val slot = "Route ${letters.getOrElse(idx) { "${idx + 1}" }}"
+            val roadShort = r.summaryRoad.trim().ifBlank { r.routeBadge.trim() }
+            val step = (r.geometry.size / 60).coerceAtLeast(1)
+            val sampled = buildList {
+                for (i in r.geometry.indices step step) add(r.geometry[i])
+                r.geometry.lastOrNull()?.let { last ->
+                    if (isEmpty() || last != last()) add(last)
+                }
+            }
+            val selectedMatch = r === chosenPlan || (
+                kotlin.math.abs(r.distanceMeters - chosenPlan.distanceMeters) < 40.0 &&
+                    kotlin.math.abs(r.effectiveDurationSeconds - chosenPlan.effectiveDurationSeconds) < 20.0 &&
+                    r.summaryRoad == chosenPlan.summaryRoad
+                )
+            SuggestedRouteBenchmark(
+                slotCode = slot,
+                summaryLabel = roadShort,
+                estimatedDurationSeconds = r.effectiveDurationSeconds.toLong().coerceAtLeast(30L),
+                distanceMeters = r.distanceMeters.coerceAtLeast(10.0),
+                isInitiallySelected = selectedMatch,
+                sampledGeometry = sampled,
+            )
+        }
+    }
+
     fun start(
         plan: RoutePlan,
         origin: RoutePoint? = snapshot.currentLocation,
         showDoaBanner: Boolean = false,
         musafirModeId: String = snapshot.musafirModeId,
         keepRerouteNotice: MandatoryRerouteNotice? = null,
+        candidateRoutes: List<RoutePlan> = emptyList(),
+        isMidDriveReroute: Boolean = false,
     ) {
-        lastNavigationStartElapsedMs = SystemClock.elapsedRealtime()
+        if (!isMidDriveReroute) {
+            lastNavigationStartElapsedMs = SystemClock.elapsedRealtime()
+        }
         val initialStep = if (plan.steps.size > 1 && plan.steps[0].maneuver.equals("depart", ignoreCase = true)) 1 else 0
         val distToNext = if (origin != null && plan.steps.isNotEmpty()) {
             GeoMath.distanceMeters(origin, plan.steps[initialStep].point).toFloat()
@@ -373,10 +445,21 @@ object GuidanceState {
         }
         val initialRoad = plan.steps.getOrNull(initialStep)?.road.orEmpty()
         val initialSpeedInfo = RoadSpeedLimitRepository.resolveSpeedLimitNonBlocking(origin, initialRoad, initialBearing)
-        HabitualRouteManager.startTrackingDriveSession(
-            origin = origin ?: plan.geometry.firstOrNull(),
-            destination = NavigationDestination(plan.destinationName, plan.destination.latitude, plan.destination.longitude),
-        )
+
+        val lockedBenchmarks = if (isMidDriveReroute && snapshot.initialSuggestedBenchmarks.isNotEmpty()) {
+            snapshot.initialSuggestedBenchmarks
+        } else {
+            buildBenchmarksFromCandidates(plan, candidateRoutes)
+        }
+
+        if (!isMidDriveReroute) {
+            HabitualRouteManager.startTrackingDriveSession(
+                origin = origin ?: plan.geometry.firstOrNull(),
+                destination = NavigationDestination(plan.destinationName, plan.destination.latitude, plan.destination.longitude),
+                initialBenchmarks = lockedBenchmarks,
+            )
+        }
+
         publish(
             GuidanceSnapshot(
                 route = plan,
@@ -412,6 +495,7 @@ object GuidanceState {
                 approachingSafetyAlert = null,
                 safetyVerificationPrompt = null,
                 highSpeedJamAlert = snapshot.highSpeedJamAlert,
+                initialSuggestedBenchmarks = lockedBenchmarks,
                 arrivalConfirmationPrompt = null,
                 completedTripSynopsis = null,
             )
@@ -447,9 +531,9 @@ object GuidanceState {
         publish(cur.copy(arrivalConfirmationPrompt = prompt))
     }
 
-    fun confirmArrivalAndShowSynopsis() {
+    fun confirmArrivalAndShowSynopsis(overrideSynopsis: TripSynopsisReport? = null) {
         val cur = snapshot
-        val synopsis = cur.arrivalConfirmationPrompt?.preparedSynopsis ?: return
+        val synopsis = overrideSynopsis ?: cur.arrivalConfirmationPrompt?.preparedSynopsis ?: return
         DoaKenderaanManager.stopActivePlayback()
         publish(
             GuidanceSnapshot(
@@ -474,6 +558,7 @@ object GuidanceState {
                 approachingSafetyAlert = null,
                 safetyVerificationPrompt = null,
                 highSpeedJamAlert = null,
+                initialSuggestedBenchmarks = emptyList(),
                 arrivalConfirmationPrompt = null,
                 completedTripSynopsis = synopsis,
             )
@@ -507,6 +592,7 @@ object GuidanceState {
             showDoaBanner = false,
             musafirModeId = cur.musafirModeId,
             keepRerouteNotice = null,
+            isMidDriveReroute = true,
         )
     }
 
@@ -567,7 +653,7 @@ object GuidanceState {
     fun initAudioMode(context: Context): NavAudioMode {
         val prefs = context.applicationContext.getSharedPreferences(AUDIO_PREFS, Context.MODE_PRIVATE)
         val saved = prefs.getString(KEY_NAV_AUDIO_MODE, NavAudioMode.FULL.id)
-        val savedTheme = MapVisualTheme.fromId(prefs.getString(KEY_MAP_THEME, MapVisualTheme.VELA_DAY.id))
+        val savedTheme = MapVisualTheme.fromId(prefs.getString(KEY_MAP_THEME, MapVisualTheme.AUTO_DAY_NIGHT.id))
         val savedProfile = MalaysiaRouteProfile.fromId(prefs.getString(KEY_ROUTE_PROFILE, MalaysiaRouteProfile.PRACTICAL_FAST.id))
         val savedDark = AppUiDarkMode.fromId(prefs.getString(KEY_UI_DARK_MODE, AppUiDarkMode.AUTO_NIGHT.id))
         val mode = NavAudioMode.fromId(saved)
@@ -592,7 +678,7 @@ object GuidanceState {
         val syncedMapTheme = when (darkMode) {
             AppUiDarkMode.ALWAYS_DARK -> MapVisualTheme.VELA_NIGHT
             AppUiDarkMode.ALWAYS_LIGHT -> if (snapshot.mapTheme == MapVisualTheme.VELA_NIGHT) MapVisualTheme.VELA_DAY else snapshot.mapTheme
-            AppUiDarkMode.AUTO_NIGHT -> snapshot.mapTheme
+            AppUiDarkMode.AUTO_NIGHT -> MapVisualTheme.AUTO_DAY_NIGHT
         }
         if (syncedMapTheme != snapshot.mapTheme) {
             context?.applicationContext
@@ -690,6 +776,7 @@ object GuidanceState {
                 approachingSafetyAlert = null,
                 safetyVerificationPrompt = null,
                 highSpeedJamAlert = null,
+                initialSuggestedBenchmarks = emptyList(),
                 arrivalConfirmationPrompt = null,
                 completedTripSynopsis = snapshot.completedTripSynopsis,
             )

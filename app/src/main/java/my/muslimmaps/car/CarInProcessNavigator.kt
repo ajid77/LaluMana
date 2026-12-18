@@ -292,18 +292,29 @@ internal object CarInProcessNavigator {
             GuidanceState.promptArrivalConfirmation(
                 ArrivalConfirmationPrompt(
                     destinationName = route.destinationName,
-                    preparedSynopsis = TripSynopsisReport(
-                        destinationName = route.destinationName,
-                        totalDistanceMeters = dist,
-                        movingDurationSeconds = movSec,
-                        totalElapsedSeconds = elSec,
-                        averageSpeedKmh = avg,
-                        maxSpeedKmh = maxOf(maxKmh, avg),
-                        zeroSpeedStopsOverOneMinCount = jamStopsCount,
-                        speedLimitExceedCount = overspeedCount,
-                        worstOverspeedSummary = worstSummary,
-                        incidentCountsByTitle = emptyMap(),
-                    ),
+                    preparedSynopsis = run {
+                        val cmp = HabitualRouteManager.evaluateSynopsisRouteComparison(
+                            route = route,
+                            actualDurationSeconds = elSec,
+                            actualDistanceMeters = dist,
+                        )
+                        TripSynopsisReport(
+                            destinationName = route.destinationName,
+                            totalDistanceMeters = dist,
+                            movingDurationSeconds = movSec,
+                            totalElapsedSeconds = elSec,
+                            averageSpeedKmh = avg,
+                            maxSpeedKmh = maxOf(maxKmh, avg),
+                            zeroSpeedStopsOverOneMinCount = jamStopsCount,
+                            speedLimitExceedCount = overspeedCount,
+                            worstOverspeedSummary = worstSummary,
+                            incidentCountsByTitle = emptyMap(),
+                            usedManualCustomPattern = cmp.first,
+                            patternLearned = cmp.first || route.isHabitualRoutineRoute,
+                            chosenRouteLabel = cmp.second,
+                            routeComparisons = cmp.third,
+                        )
+                    },
                 )
             )
         }
@@ -347,6 +358,7 @@ internal object CarInProcessNavigator {
                         origin = here,
                         showDoaBanner = GuidanceState.snapshot.doaBannerActive,
                         keepRerouteNotice = null,
+                        isMidDriveReroute = true,
                     )
                     GuidanceState.setSilentRerouteBanner("Laluan dikira semula")
                     delay(3_500L)

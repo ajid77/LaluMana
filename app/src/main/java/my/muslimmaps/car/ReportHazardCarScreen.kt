@@ -12,30 +12,66 @@ import androidx.car.app.model.Template
 import my.muslimmaps.navigation.GuidanceState
 import my.muslimmaps.navigation.NavigationTrackingService
 import my.muslimmaps.report.CommunityHazardRepository
+import my.muslimmaps.report.HazardSubOption
 import my.muslimmaps.report.RoadHazardType
 
-/**
- * Skrin Pelaporan Insiden Jalanan (Segi Tiga Kuning Alert) untuk Android Auto,
- * disusun mengikut keutamaan keselamatan pemandu LaluMana?.
- */
 internal class ReportHazardCarScreen(
     carContext: CarContext,
     private val mapRenderer: CarMapRenderer,
+    private val parentCategoryForSubMenu: RoadHazardType? = null,
 ) : Screen(carContext) {
 
-    override fun onGetTemplate(): Template = SafeCarTemplates.safeScreenTemplate(this, "Lapor Insiden Jalanan") {
-        val maxItems = carContext.safeListLimit(6)
-        val hazards = RoadHazardType.orderedByPriority.take(maxItems)
-
+    override fun onGetTemplate(): Template = SafeCarTemplates.safeScreenTemplate(
+        this,
+        parentCategoryForSubMenu?.titleMs ?: "Lapor Insiden Jalanan",
+    ) {
         val listBuilder = ItemList.Builder()
+
+        if (parentCategoryForSubMenu != null && parentCategoryForSubMenu.subOptions.isNotEmpty()) {
+            for (sub in parentCategoryForSubMenu.subOptions) {
+                val note = if (sub.isPermanentUntilFixed) {
+                    "Kekal di peta sehingga disahkan sudah dibaiki"
+                } else {
+                    "Aktif selama ${sub.ttlMinutes} minit untuk pemandu sekitar"
+                }
+                listBuilder.addItem(
+                    Row.Builder()
+                        .setTitle(sub.fullTitleMs)
+                        .addText(note)
+                        .setImage(CarIconFactory.subOptionBadgeIcon(sub), Row.IMAGE_TYPE_ICON)
+                        .setOnClickListener { submitHazard(parentCategoryForSubMenu, sub) }
+                        .build()
+                )
+            }
+            return@safeScreenTemplate ListTemplate.Builder()
+                .setTitle(parentCategoryForSubMenu.titleMs)
+                .setHeaderAction(Action.BACK)
+                .setSingleList(listBuilder.build())
+                .build()
+        }
+
+        val maxItems = carContext.safeListLimit(6)
+        val hazards = RoadHazardType.orderedForMenu.take(maxItems)
+
         for (hazard in hazards) {
-            val criticalSuffix = if (hazard.requiresMandatoryReroute) " [KRITIKAL]" else ""
+            val hasSub = hazard.subOptions.isNotEmpty()
+            val suffix = when {
+                hazard.requiresMandatoryReroute -> " [KRITIKAL]"
+                hasSub -> " ›"
+                else -> ""
+            }
             listBuilder.addItem(
                 Row.Builder()
-                    .setTitle("${hazard.priorityRank}. ${hazard.titleMs}$criticalSuffix")
+                    .setTitle("${hazard.titleMs}$suffix")
                     .addText(hazard.subtitleMs)
                     .setImage(CarIconFactory.hazardBadgeIcon(hazard), Row.IMAGE_TYPE_ICON)
-                    .setOnClickListener { submitHazard(hazard) }
+                    .setOnClickListener {
+                        if (hasSub) {
+                            screenManager.push(ReportHazardCarScreen(carContext, mapRenderer, hazard))
+                        } else {
+                            submitHazard(hazard, null)
+                        }
+                    }
                     .build()
             )
         }
@@ -47,7 +83,7 @@ internal class ReportHazardCarScreen(
             .build()
     }
 
-    private fun submitHazard(hazard: RoadHazardType) {
+    private fun submitHazard(hazard: RoadHazardType, subOption: HazardSubOption?) {
         val pt = GuidanceState.snapshot.currentLocation ?: mapRenderer.resolveLiveOrFallbackLocation()
         if (pt == null) {
             CarToast.makeText(carContext, "Menunggu isyarat GPS untuk merekod lokasi laporan.", CarToast.LENGTH_LONG).show()
@@ -58,6 +94,7 @@ internal class ReportHazardCarScreen(
             hazardType = hazard,
             latitude = pt.latitude,
             longitude = pt.longitude,
+            subOption = subOption,
         )
         mapRenderer.refreshHazardPins()
         if (GuidanceState.snapshot.active) {
@@ -68,11 +105,15 @@ internal class ReportHazardCarScreen(
                 )
             }
         }
+        val label = subOption?.fullTitleMs ?: hazard.titleMs
         CarToast.makeText(
             carContext,
-            "Laporan '${hazard.titleMs}' dikongsi kepada pengguna jalanan",
+            "Laporan '$label' direkodkan",
             CarToast.LENGTH_LONG,
         ).show()
-        screenManager.pop()
+        if (parentCategoryForSubMenu != null) {
+            runCatching { screenManager.pop() }
+        }
+        runCatching { screenManager.pop() }
     }
 }

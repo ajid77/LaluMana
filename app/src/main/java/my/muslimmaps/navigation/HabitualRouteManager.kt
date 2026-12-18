@@ -7,7 +7,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.time.DayOfWeek
 import java.time.ZonedDateTime
-import java.util.UUID
+import kotlin.math.abs
 
 data class SavedHabitualCorridor(
     val corridorId: String,
@@ -15,67 +15,54 @@ data class SavedHabitualCorridor(
     val originAnchor: RoutePoint,
     val destinationAnchor: RoutePoint,
     val timeBucket: String,
-    val dayTypeBucket: String,
     val viaWaypoints: List<RoutePoint>,
     val summaryRoad: String,
     val driveCount: Int,
     val lockedByDriver: Boolean,
-    val isManualDriverPattern: Boolean,
+    val isManualCustomPattern: Boolean = false,
     val updatedAtMs: Long,
 ) {
     val isQualifiedHabitual: Boolean
-        get() = lockedByDriver || isManualDriverPattern || driveCount >= 2
+        get() = lockedByDriver || driveCount >= 2 || isManualCustomPattern
 }
 
 object HabitualRouteManager {
     const val PREFS_NAME = "lalumana_habitual_routes"
-    private const val KEY_CORRIDORS = "habitual_corridors_v35_json"
+    private const val KEY_CORRIDORS = "habitual_corridors_json"
     private const val MAX_CORRIDORS = 120
-    private const val ANCHOR_MATCH_METERS = 750.0
-    private const val DETOUR_DEVIATION_METERS = 180.0
+    private const val ANCHOR_MATCH_METERS = 650.0
+    private const val MANUAL_DETOUR_THRESHOLD_METERS = 180.0
 
     @Volatile
     private var activeSessionOrigin: RoutePoint? = null
     @Volatile
     private var activeSessionDest: NavigationDestination? = null
     @Volatile
-    private var suggestedBaselinePolylines: List<List<RoutePoint>> = emptyList()
-    @Volatile
-    private var manualDeviationFixes: Int = 0
-    @Volatile
-    private var totalFixes: Int = 0
+    private var activeSessionBenchmarks: List<SuggestedRouteBenchmark> = emptyList()
     private val activeBreadcrumbs = ArrayList<RoutePoint>()
 
-    fun currentTimeBucket(now: ZonedDateTime = ZonedDateTime.now(PrayerScheduleHelper.MALAYSIA_ZONE)): String {
-        val h = now.hour
+    fun currentTimeBucket(): String {
+        val now = ZonedDateTime.now(PrayerScheduleHelper.MALAYSIA_ZONE)
+        val isWeekend = now.dayOfWeek == DayOfWeek.SATURDAY || now.dayOfWeek == DayOfWeek.SUNDAY
+        val hour = now.hour
         return when {
-            h in 5..10 -> "PAGI_PUNCAK"
-            h in 11..15 -> "TENGAH_HARI"
-            h in 16..20 -> "PETANG_PUNCAK"
+            isWeekend -> "HUJUNG_MINGGU"
+            hour in 5..10 -> "PAGI"
+            hour in 11..15 -> "TENGAH_HARI"
+            hour in 16..20 -> "PETANG"
             else -> "MALAM"
-        }
-    }
-
-    fun currentDayTypeBucket(now: ZonedDateTime = ZonedDateTime.now(PrayerScheduleHelper.MALAYSIA_ZONE)): String {
-        return when (now.dayOfWeek) {
-            DayOfWeek.SATURDAY, DayOfWeek.SUNDAY -> "HUJUNG_MINGGU"
-            else -> "HARI_BEKERJA"
         }
     }
 
     fun startTrackingDriveSession(
         origin: RoutePoint?,
         destination: NavigationDestination,
-        suggestedBaselineRoutes: List<RoutePlan> = emptyList(),
+        initialBenchmarks: List<SuggestedRouteBenchmark> = emptyList(),
     ) {
         synchronized(activeBreadcrumbs) {
             activeSessionOrigin = origin
             activeSessionDest = destination
-            suggestedBaselinePolylines = suggestedBaselineRoutes.mapNotNull { plan ->
-                plan.geometry.takeIf { it.size >= 2 }
-            }
-            manualDeviationFixes = 0
-            totalFixes = 0
+            activeSessionBenchmarks = initialBenchmarks
             activeBreadcrumbs.clear()
             if (origin != null) activeBreadcrumbs.add(origin)
         }
@@ -84,78 +71,155 @@ object HabitualRouteManager {
     fun onDriveBreadcrumbFix(point: RoutePoint) {
         synchronized(activeBreadcrumbs) {
             if (activeSessionOrigin == null) activeSessionOrigin = point
-            totalFixes++
-            val baselines = suggestedBaselinePolylines
-            if (baselines.isNotEmpty()) {
-                val minDistToAnySuggested = baselines.minOfOrNull { poly ->
-                    GeoMath.distanceToPolylineMeters(point, poly)
-                } ?: 0.0
-                if (minDistToAnySuggested > DETOUR_DEVIATION_METERS) {
-                    manualDeviationFixes++
-                }
-            }
             val last = activeBreadcrumbs.lastOrNull()
-            if (last == null || GeoMath.distanceMeters(last, point) >= 350.0) {
-                if (activeBreadcrumbs.size < 240) activeBreadcrumbs.add(point)
+            if (last == null || GeoMath.distanceMeters(last, point) >= 240.0) {
+                if (activeBreadcrumbs.size < 260) activeBreadcrumbs.add(point)
             }
         }
     }
 
-    fun finalizeAndLearnDriveSession(
-        context: Context,
-        activeRoute: RoutePlan?,
-        actualDistanceMeters: Double = 0.0,
-        actualElapsedSeconds: Long = 0L,
-        manualDetourDetected: Boolean = false,
+    fun snapshotActiveBreadcrumbs(): List<RoutePoint> =
+        synchronized(activeBreadcrumbs) { activeBreadcrumbs.toList() }
+
+    fun snapshotActiveBenchmarks(): List<SuggestedRouteBenchmark> =
+        activeSessionBenchmarks
+
+    fun detectIntentionalManualDetour(
+        breadcrumbs: List<RoutePoint>,
+        templateGeometry: List<RoutePoint>,
     ): Boolean {
+        if (breadcrumbs.size < 4 || templateGeometry.size < 2) return false
+        var offPoints = 0
+        var consecutive = 0
+        var maxConsecutive = 0
+        for (pt in breadcrumbs) {
+            val dist = GeoMath.snapToPolyline(pt, templateGeometry)?.crossTrackMeters ?: Double.MAX_VALUE
+            if (dist > MANUAL_DETOUR_THRESHOLD_METERS) {
+                offPoints++
+                consecutive++
+                if (consecutive > maxConsecutive) maxConsecutive = consecutive
+            } else {
+                consecutive = 0
+            }
+        }
+        val offRatio = offPoints.toDouble() / breadcrumbs.size.toDouble()
+        return maxConsecutive >= 2 || offRatio >= 0.25
+    }
+
+    fun evaluateSynopsisRouteComparison(
+        route: RoutePlan,
+        actualDurationSeconds: Long,
+        actualDistanceMeters: Double,
+        fallbackBenchmarks: List<SuggestedRouteBenchmark> = GuidanceState.snapshot.initialSuggestedBenchmarks,
+    ): Triple<Boolean, String, List<RouteComparisonEntry>> {
+        val crumbs = snapshotActiveBreadcrumbs()
+        val benchmarks = fallbackBenchmarks.ifEmpty { snapshotActiveBenchmarks() }
+        if (benchmarks.isEmpty()) {
+            val label = route.summaryRoad.takeIf { it.isNotBlank() }?.let { "Laluan Anda ($it)" } ?: "Laluan Dipandu"
+            return Triple(false, label, emptyList())
+        }
+
+        var matchedSlotTitle: String? = null
+        val comparisons = benchmarks.take(4).map { bm ->
+            val matched = if (crumbs.size >= 4 && bm.sampledGeometry.size >= 2) {
+                !detectIntentionalManualDetour(crumbs, bm.sampledGeometry)
+            } else {
+                bm.isInitiallySelected && abs(actualDistanceMeters - bm.distanceMeters) <= 380.0
+            }
+            val fullTitle = if (bm.summaryLabel.isNotBlank()) "${bm.slotCode} (${bm.summaryLabel})" else bm.slotCode
+            if (matched && matchedSlotTitle == null) {
+                matchedSlotTitle = fullTitle
+            }
+            RouteComparisonEntry(
+                label = fullTitle,
+                benchmarkDurationSeconds = bm.estimatedDurationSeconds,
+                benchmarkDistanceMeters = bm.distanceMeters,
+                savedDurationSeconds = bm.estimatedDurationSeconds - actualDurationSeconds,
+                deltaDistanceMeters = actualDistanceMeters - bm.distanceMeters,
+                matchedDriverPath = matched,
+            )
+        }
+
+        val usedManual = matchedSlotTitle == null
+        val chosenLabel = if (usedManual) {
+            val viaRoad = route.summaryRoad.takeIf { it.isNotBlank() }
+            if (viaRoad != null) "Laluan Manual Anda ($viaRoad)" else "Laluan Manual Anda"
+        } else {
+            matchedSlotTitle ?: "Laluan Cadangan"
+        }
+        return Triple(usedManual, chosenLabel, comparisons)
+    }
+
+    fun finalizeAndLearnDriveSession(context: Context, activeRoute: RoutePlan?): Boolean {
         val orig: RoutePoint
         val dest: NavigationDestination
         val crumbs: List<RoutePoint>
-        val devFixes: Int
-        val allFixes: Int
+        val benchmarks: List<SuggestedRouteBenchmark>
         synchronized(activeBreadcrumbs) {
             orig = activeSessionOrigin ?: activeRoute?.geometry?.firstOrNull() ?: return false
             dest = activeSessionDest ?: activeRoute?.let {
                 NavigationDestination(it.destinationName, it.destination.latitude, it.destination.longitude)
             } ?: return false
             crumbs = activeBreadcrumbs.toList()
-            devFixes = manualDeviationFixes
-            allFixes = totalFixes
+            benchmarks = activeSessionBenchmarks
             activeBreadcrumbs.clear()
-            suggestedBaselinePolylines = emptyList()
         }
 
         FavouritePlacesRepository.incrementVisitIfSaved(context, dest.latitude, dest.longitude)
         val isRoutinePlace = FavouritePlacesRepository.isRoutineOrFavouriteDestination(context, dest.latitude, dest.longitude)
-        val existingMatch = findMatchingCorridor(context, orig, RoutePoint(dest.latitude, dest.longitude), includeUnqualified = true)
+        val destPt = RoutePoint(dest.latitude, dest.longitude)
+        val existingMatch = findMatchingCorridor(context, orig, destPt, includeUnqualified = true)
 
-        val ratioDeviation = if (allFixes >= 3) (devFixes.toDouble() / allFixes.toDouble()) >= 0.25 else false
-        val choseManualPattern = manualDetourDetected || devFixes >= 2 || ratioDeviation
+        val isManualCustomDetour = if (crumbs.size >= 4 && benchmarks.isNotEmpty()) {
+            benchmarks.all { bm ->
+                bm.sampledGeometry.size < 2 || detectIntentionalManualDetour(crumbs, bm.sampledGeometry)
+            }
+        } else false
 
-        if (!choseManualPattern && !isRoutinePlace && existingMatch == null && activeRoute?.isHabitualRoutineRoute != true) {
+        if (!isManualCustomDetour && !isRoutinePlace && existingMatch == null && activeRoute?.isHabitualRoutineRoute != true) {
             return false
         }
 
-        val sourcePoly = if (crumbs.size >= 3) crumbs else activeRoute?.geometry.orEmpty()
-        val sampledVia = extractRepresentativeViaWaypoints(orig, RoutePoint(dest.latitude, dest.longitude), sourcePoly)
-        val roadLabel = if (choseManualPattern) {
-            val base = activeRoute?.summaryRoad?.takeIf { it.isNotBlank() } ?: "Corak Jalan Manual"
-            "Manual ($base)"
-        } else {
-            activeRoute?.summaryRoad.orEmpty()
+        val sourcePoly = if (crumbs.size >= 4) crumbs else activeRoute?.geometry.orEmpty()
+        val sampledVia = extractRepresentativeViaWaypoints(orig, destPt, sourcePoly)
+        if (sampledVia.isEmpty() && isManualCustomDetour && GeoMath.distanceMeters(orig, destPt) < 600.0) {
+            return false
         }
 
         upsertCorridor(
             context = context,
             origin = orig,
-            destination = RoutePoint(dest.latitude, dest.longitude),
+            destination = destPt,
             destinationName = dest.name,
             viaWaypoints = sampledVia,
-            summaryRoad = roadLabel,
-            lockExplicitly = activeRoute?.isHabitualRoutineRoute == true,
-            isManualPattern = choseManualPattern,
+            summaryRoad = activeRoute?.summaryRoad.orEmpty(),
+            lockExplicitly = activeRoute?.isHabitualRoutineRoute == true && existingMatch?.lockedByDriver == true,
+            isManualCustom = isManualCustomDetour,
         )
-        return choseManualPattern
+        return true
+    }
+
+    fun lockPlanAsHabitualRoute(context: Context, origin: RoutePoint, plan: RoutePlan): SavedHabitualCorridor {
+        val via = extractRepresentativeViaWaypoints(origin, plan.destination, plan.geometry)
+        return upsertCorridor(
+            context = context,
+            origin = origin,
+            destination = plan.destination,
+            destinationName = plan.destinationName,
+            viaWaypoints = via,
+            summaryRoad = plan.summaryRoad,
+            lockExplicitly = true,
+            isManualCustom = true,
+        )
+    }
+
+    fun clearHabitualForDestination(context: Context, origin: RoutePoint?, destination: RoutePoint) {
+        val filtered = readAll(context).filterNot { c ->
+            val destMatch = GeoMath.distanceMeters(c.destinationAnchor, destination) <= ANCHOR_MATCH_METERS
+            val origMatch = origin == null || GeoMath.distanceMeters(c.originAnchor, origin) <= ANCHOR_MATCH_METERS
+            destMatch && origMatch
+        }
+        saveAll(context, filtered)
     }
 
     fun findMatchingCorridor(
@@ -164,65 +228,80 @@ object HabitualRouteManager {
         destination: RoutePoint,
         includeUnqualified: Boolean = false,
     ): SavedHabitualCorridor? {
-        val now = ZonedDateTime.now(PrayerScheduleHelper.MALAYSIA_ZONE)
-        val timeBucket = currentTimeBucket(now)
-        val dayBucket = currentDayTypeBucket(now)
-
+        val bucketNow = currentTimeBucket()
+        val legacyBucket = if (bucketNow == "PAGI") "PAGI" else "PETANG"
         val candidates = readAll(context).filter { c ->
             (includeUnqualified || c.isQualifiedHabitual) &&
                 GeoMath.distanceMeters(c.originAnchor, origin) <= ANCHOR_MATCH_METERS &&
                 GeoMath.distanceMeters(c.destinationAnchor, destination) <= ANCHOR_MATCH_METERS
         }
         if (candidates.isEmpty()) return null
-
         return candidates.sortedWith(
-            compareByDescending<SavedHabitualCorridor> { it.isManualDriverPattern && it.driveCount >= 1 }
-                .thenByDescending { it.lockedByDriver }
-                .thenByDescending { it.timeBucket == timeBucket && it.dayTypeBucket == dayBucket }
-                .thenByDescending { it.timeBucket == timeBucket }
+            compareByDescending<SavedHabitualCorridor> { it.lockedByDriver }
+                .thenByDescending { it.timeBucket == bucketNow || it.timeBucket == "SEMUA" || it.timeBucket == legacyBucket }
+                .thenByDescending { it.isManualCustomPattern }
                 .thenByDescending { it.driveCount }
                 .thenByDescending { it.updatedAtMs }
         ).firstOrNull()
     }
 
-    fun readAll(context: Context): List<SavedHabitualCorridor> {
-        val raw = context.applicationContext
-            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_CORRIDORS, "[]")
-            .orEmpty()
-        return runCatching {
-            val arr = JSONArray(raw)
-            buildList(arr.length()) {
-                for (i in 0 until arr.length()) {
-                    val o = arr.optJSONObject(i) ?: continue
-                    val orig = RoutePoint(o.optDouble("oLat", 0.0), o.optDouble("oLon", 0.0))
-                    val dst = RoutePoint(o.optDouble("dLat", 0.0), o.optDouble("dLon", 0.0))
-                    val viaArr = o.optJSONArray("via") ?: JSONArray()
-                    val viaList = buildList(viaArr.length()) {
-                        for (j in 0 until viaArr.length()) {
-                            val v = viaArr.optJSONObject(j) ?: continue
-                            add(RoutePoint(v.optDouble("lat", 0.0), v.optDouble("lon", 0.0)))
-                        }
-                    }
-                    add(
-                        SavedHabitualCorridor(
-                            corridorId = o.optString("id", UUID.randomUUID().toString()),
-                            destinationName = o.optString("destName", "Destinasi"),
-                            originAnchor = orig,
-                            destinationAnchor = dst,
-                            timeBucket = o.optString("timeBucket", "SEMUA"),
-                            dayTypeBucket = o.optString("dayBucket", "SEMUA"),
-                            viaWaypoints = viaList,
-                            summaryRoad = o.optString("road", ""),
-                            driveCount = o.optInt("count", 1),
-                            lockedByDriver = o.optBoolean("locked", false),
-                            isManualDriverPattern = o.optBoolean("manualPattern", false),
-                            updatedAtMs = o.optLong("updatedAt", 0L),
-                        )
-                    )
+    fun buildHabitualBypassRoutePlan(
+        corridor: SavedHabitualCorridor,
+        liveOrigin: RoutePoint,
+        destination: NavigationDestination,
+        routingRepo: OsrmRoutingRepository,
+    ): RoutePlan? {
+        val activeVias = corridor.viaWaypoints.filter { wp ->
+            GeoMath.distanceMeters(liveOrigin, wp) > 200.0 &&
+                GeoMath.distanceMeters(wp, RoutePoint(destination.latitude, destination.longitude)) > 200.0
+        }
+        val waypoints = buildList {
+            add(liveOrigin)
+            addAll(activeVias)
+            add(RoutePoint(destination.latitude, destination.longitude))
+        }
+        val raw = routingRepo.routeThroughWaypoints(waypoints, destination.name) ?: return null
+        val modeTag = when {
+            corridor.lockedByDriver -> "Corak Pilihan Anda"
+            corridor.isManualCustomPattern -> "Corak Pilihan Anda (${corridor.driveCount}x)"
+            else -> "Rutin Kebiasaan (${corridor.driveCount}x)"
+        }
+        return raw.copy(
+            routeBadge = modeTag,
+            summaryRoad = corridor.summaryRoad.ifBlank { raw.summaryRoad },
+            isHabitualRoutineRoute = true,
+            habitualCorridorId = corridor.corridorId,
+            habitualViaWaypoints = activeVias,
+            practicalityNote = "Dipelajari daripada corak laluan pilihan pemandu LaluMana?",
+        )
+    }
+
+    fun extractRepresentativeViaWaypoints(
+        origin: RoutePoint,
+        destination: RoutePoint,
+        geometry: List<RoutePoint>,
+    ): List<RoutePoint> {
+        if (geometry.size < 4) return emptyList()
+        var totalLen = 0.0
+        for (i in 1 until geometry.size) totalLen += GeoMath.distanceMeters(geometry[i - 1], geometry[i])
+        if (totalLen < 750.0) return emptyList()
+
+        val targetFractions = if (totalLen < 3_500.0) listOf(0.50) else listOf(0.25, 0.50, 0.75)
+        val out = ArrayList<RoutePoint>(targetFractions.size)
+        var acc = 0.0
+        var fIdx = 0
+        for (i in 1 until geometry.size) {
+            if (fIdx >= targetFractions.size) break
+            acc += GeoMath.distanceMeters(geometry[i - 1], geometry[i])
+            if (acc / totalLen >= targetFractions[fIdx]) {
+                val cand = geometry[i]
+                if (GeoMath.distanceMeters(origin, cand) > 220.0 && GeoMath.distanceMeters(cand, destination) > 220.0) {
+                    out.add(cand)
                 }
+                fIdx++
             }
-        }.getOrDefault(emptyList())
+        }
+        return out
     }
 
     private fun upsertCorridor(
@@ -233,83 +312,117 @@ object HabitualRouteManager {
         viaWaypoints: List<RoutePoint>,
         summaryRoad: String,
         lockExplicitly: Boolean,
-        isManualPattern: Boolean,
+        isManualCustom: Boolean = false,
     ): SavedHabitualCorridor {
-        val now = ZonedDateTime.now(PrayerScheduleHelper.MALAYSIA_ZONE)
-        val timeBucket = currentTimeBucket(now)
-        val dayBucket = currentDayTypeBucket(now)
-        val nowMs = System.currentTimeMillis()
-        val existing = readAll(context).toMutableList()
+        val bucket = if (lockExplicitly) "SEMUA" else currentTimeBucket()
+        val all = readAll(context).toMutableList()
+        val now = System.currentTimeMillis()
 
-        val matchIdx = existing.indexOfFirst { c ->
+        val idx = all.indexOfFirst { c ->
             GeoMath.distanceMeters(c.originAnchor, origin) <= ANCHOR_MATCH_METERS &&
                 GeoMath.distanceMeters(c.destinationAnchor, destination) <= ANCHOR_MATCH_METERS &&
-                c.timeBucket == timeBucket
+                (lockExplicitly || c.timeBucket == bucket || c.timeBucket == "SEMUA")
         }
 
-        val item = if (matchIdx >= 0) {
-            val prev = existing[matchIdx]
-            prev.copy(
-                destinationName = destinationName.ifBlank { prev.destinationName },
-                viaWaypoints = if (viaWaypoints.size >= 2) viaWaypoints else prev.viaWaypoints,
-                summaryRoad = summaryRoad.ifBlank { prev.summaryRoad },
-                driveCount = prev.driveCount + 1,
-                lockedByDriver = prev.lockedByDriver || lockExplicitly,
-                isManualDriverPattern = prev.isManualDriverPattern || isManualPattern,
-                dayTypeBucket = dayBucket,
-                updatedAtMs = nowMs,
+        val saved = if (idx >= 0) {
+            val old = all.removeAt(idx)
+            old.copy(
+                destinationName = destinationName.ifBlank { old.destinationName },
+                timeBucket = if (lockExplicitly) "SEMUA" else old.timeBucket,
+                viaWaypoints = if (viaWaypoints.isNotEmpty()) viaWaypoints else old.viaWaypoints,
+                summaryRoad = summaryRoad.ifBlank { old.summaryRoad },
+                driveCount = old.driveCount + 1,
+                lockedByDriver = old.lockedByDriver || lockExplicitly,
+                isManualCustomPattern = old.isManualCustomPattern || isManualCustom,
+                updatedAtMs = now,
             )
         } else {
             SavedHabitualCorridor(
-                corridorId = UUID.randomUUID().toString(),
-                destinationName = destinationName.ifBlank { "Destinasi" },
+                corridorId = "hab_$now",
+                destinationName = destinationName,
                 originAnchor = origin,
                 destinationAnchor = destination,
-                timeBucket = timeBucket,
-                dayTypeBucket = dayBucket,
+                timeBucket = bucket,
                 viaWaypoints = viaWaypoints,
                 summaryRoad = summaryRoad,
-                driveCount = 1,
+                driveCount = if (lockExplicitly) 2 else 1,
                 lockedByDriver = lockExplicitly,
-                isManualDriverPattern = isManualPattern,
-                updatedAtMs = nowMs,
+                isManualCustomPattern = isManualCustom,
+                updatedAtMs = now,
             )
         }
-
-        if (matchIdx >= 0) {
-            existing[matchIdx] = item
-        } else {
-            existing.add(0, item)
-        }
-        val trimmed = existing.sortedByDescending { it.updatedAtMs }.take(MAX_CORRIDORS)
-        saveAll(context, trimmed)
-        return item
+        saveAll(context, (listOf(saved) + all).take(MAX_CORRIDORS))
+        return saved
     }
 
-    private fun extractRepresentativeViaWaypoints(
-        origin: RoutePoint,
-        destination: RoutePoint,
-        poly: List<RoutePoint>,
-    ): List<RoutePoint> {
-        if (poly.size < 4) return emptyList()
-        val inner = poly.subList(1, poly.size - 1)
-        val candidates = listOf(
-            inner.getOrNull(inner.size / 4),
-            inner.getOrNull(inner.size / 2),
-            inner.getOrNull((inner.size * 3) / 4),
-        ).filterNotNull()
-        return candidates.filter { wp ->
-            GeoMath.distanceMeters(wp, origin) > 400.0 && GeoMath.distanceMeters(wp, destination) > 400.0
-        }.distinctBy { "${(it.latitude * 500).toInt()}|${(it.longitude * 500).toInt()}" }
+    fun readAll(context: Context): List<SavedHabitualCorridor> {
+        val raw = context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_CORRIDORS, null)
+            .orEmpty()
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList(arr.length()) {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val oLat = o.optDouble("oLat", Double.NaN)
+                    val oLon = o.optDouble("oLon", Double.NaN)
+                    val dLat = o.optDouble("dLat", Double.NaN)
+                    val dLon = o.optDouble("dLon", Double.NaN)
+                    if (!oLat.isFinite() || !oLon.isFinite() || !dLat.isFinite() || !dLon.isFinite()) continue
+                    val viaArr = o.optJSONArray("vias")
+                    val vias = buildList {
+                        if (viaArr != null) {
+                            for (j in 0 until viaArr.length()) {
+                                val v = viaArr.optJSONObject(j) ?: continue
+                                val vLa = v.optDouble("la", Double.NaN)
+                                val vLo = v.optDouble("lo", Double.NaN)
+                                if (vLa.isFinite() && vLo.isFinite()) add(RoutePoint(vLa, vLo))
+                            }
+                        }
+                    }
+                    add(
+                        SavedHabitualCorridor(
+                            corridorId = o.optString("id", "hab_$i"),
+                            destinationName = o.optString("destName", "Destinasi Rutin"),
+                            originAnchor = RoutePoint(oLat, oLon),
+                            destinationAnchor = RoutePoint(dLat, dLon),
+                            timeBucket = o.optString("bucket", "SEMUA"),
+                            viaWaypoints = vias,
+                            summaryRoad = o.optString("road", ""),
+                            driveCount = o.optInt("count", 1),
+                            lockedByDriver = o.optBoolean("locked", false),
+                            isManualCustomPattern = o.optBoolean("manualCustom", false),
+                            updatedAtMs = o.optLong("updatedMs", 0L),
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun exportJsonArray(context: Context): JSONArray {
+        val raw = context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_CORRIDORS, "[]")
+        return runCatching { JSONArray(raw) }.getOrDefault(JSONArray())
+    }
+
+    fun importJsonArray(context: Context, arr: JSONArray?) {
+        if (arr == null) return
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_CORRIDORS, arr.toString())
+            .apply()
     }
 
     private fun saveAll(context: Context, list: List<SavedHabitualCorridor>) {
         val arr = JSONArray()
         for (c in list) {
             val viaArr = JSONArray()
-            for (v in c.viaWaypoints) {
-                viaArr.put(JSONObject().put("lat", v.latitude).put("lon", v.longitude))
-            }
+            for (v in c.viaWaypoints) viaArr.put(JSONObject().put("la", v.latitude).put("lo", v.longitude))
             arr.put(
                 JSONObject()
                     .put("id", c.corridorId)
@@ -318,14 +431,13 @@ object HabitualRouteManager {
                     .put("oLon", c.originAnchor.longitude)
                     .put("dLat", c.destinationAnchor.latitude)
                     .put("dLon", c.destinationAnchor.longitude)
-                    .put("timeBucket", c.timeBucket)
-                    .put("dayBucket", c.dayTypeBucket)
-                    .put("via", viaArr)
+                    .put("bucket", c.timeBucket)
+                    .put("vias", viaArr)
                     .put("road", c.summaryRoad)
                     .put("count", c.driveCount)
                     .put("locked", c.lockedByDriver)
-                    .put("manualPattern", c.isManualDriverPattern)
-                    .put("updatedAt", c.updatedAtMs)
+                    .put("manualCustom", c.isManualCustomPattern)
+                    .put("updatedMs", c.updatedAtMs)
             )
         }
         context.applicationContext

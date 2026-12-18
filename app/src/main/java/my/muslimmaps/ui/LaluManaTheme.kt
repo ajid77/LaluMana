@@ -1,5 +1,7 @@
 package my.muslimmaps.ui
 
+import android.content.Context
+import android.content.res.Configuration
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
@@ -7,6 +9,8 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import my.muslimmaps.navigation.AppUiDarkMode
+import my.muslimmaps.navigation.RoutePoint
+import my.muslimmaps.prayer.PrayerScheduleHelper
 import org.maplibre.android.maps.Style
 import org.maplibre.android.style.layers.BackgroundLayer
 import org.maplibre.android.style.layers.LineLayer
@@ -61,6 +65,61 @@ private val LaluManaNightDarkColors = darkColorScheme(
 )
 
 object NightVisibilityHelper {
+    @Volatile
+    private var cachedBoundaryKey: String = ""
+    @Volatile
+    private var cachedMaghribHm: Pair<Int, Int>? = null
+    @Volatile
+    private var cachedSyurukHm: Pair<Int, Int>? = null
+    @Volatile
+    private var lastBoundaryResolveMs: Long = 0L
+
+    fun updateCachedNightBoundaries(maghribHm: Pair<Int, Int>?, syurukHm: Pair<Int, Int>?) {
+        if (maghribHm != null) cachedMaghribHm = maghribHm
+        if (syurukHm != null) cachedSyurukHm = syurukHm
+    }
+
+    private fun parseHm(raw: String?): Pair<Int, Int>? {
+        if (raw.isNullOrBlank()) return null
+        val parts = raw.trim().split(":")
+        val h = parts.getOrNull(0)?.toIntOrNull() ?: return null
+        val m = parts.getOrNull(1)?.toIntOrNull() ?: return null
+        return h to m
+    }
+
+    fun resolveIsNightForLocation(
+        context: Context,
+        location: RoutePoint? = null,
+        uiDarkMode: AppUiDarkMode = AppUiDarkMode.AUTO_NIGHT,
+    ): Boolean {
+        val sysNightMask = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        val systemDark = sysNightMask == Configuration.UI_MODE_NIGHT_YES
+        val now = ZonedDateTime.now(PrayerScheduleHelper.MALAYSIA_ZONE)
+
+        if (location != null) {
+            val nowMs = System.currentTimeMillis()
+            val cellKey = String.format(Locale.US, "%s|%.1f,%.1f", now.toLocalDate().toString(), location.latitude, location.longitude)
+            if (cellKey != cachedBoundaryKey && nowMs - lastBoundaryResolveMs > 45_000L) {
+                lastBoundaryResolveMs = nowMs
+                runCatching {
+                    val summary = PrayerScheduleHelper.resolveForCoordinate(context, location.latitude, location.longitude)
+                    if (summary != null) {
+                        parseHm(summary.today.maghrib)?.let { cachedMaghribHm = it }
+                        parseHm(summary.today.syuruk)?.let { cachedSyurukHm = it }
+                        cachedBoundaryKey = cellKey
+                    }
+                }
+            }
+        }
+        return resolveIsDarkNow(
+            mode = uiDarkMode,
+            systemDark = systemDark,
+            now = now,
+            maghribHourMinute = cachedMaghribHm,
+            syurukHourMinute = cachedSyurukHm,
+        )
+    }
+
     fun resolveIsDarkNow(
         mode: AppUiDarkMode,
         systemDark: Boolean,

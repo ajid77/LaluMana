@@ -201,7 +201,7 @@ object UnplottedRoadLearner {
                     connectTimeout = 6_500
                     readTimeout = 7_500
                     setRequestProperty("Accept", "application/json")
-                    setRequestProperty("User-Agent", "LaluMana/3.1.0 Android RoadSync")
+                    setRequestProperty("User-Agent", "LaluMana/3.5.0 Android RoadSync")
                 }
                 try {
                     if (conn.responseCode in 200..299) {
@@ -227,7 +227,7 @@ object UnplottedRoadLearner {
         }
         val roadsArr = serializeRoadsToJsonArray(verifiedLocal)
         val payload = JSONObject()
-            .put("clientVersion", "3.1.0")
+            .put("clientVersion", "3.5.0")
             .put("submittedAtEpochMs", System.currentTimeMillis())
             .put("verifiedRoads", roadsArr)
 

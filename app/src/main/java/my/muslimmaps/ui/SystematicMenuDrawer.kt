@@ -92,13 +92,13 @@ fun MiniThreeLineMenuButton(
         border = BorderStroke(1.4.dp, Color(0xFF059669)),
         tonalElevation = 5.dp,
         shadowElevation = 7.dp,
-        modifier = modifier.size(40.dp),
+        modifier = modifier.size(38.dp),
     ) {
+        val barColor = MaterialTheme.colorScheme.primary
         Box(contentAlignment = Alignment.Center) {
-            Canvas(modifier = Modifier.size(19.dp)) {
+            Canvas(modifier = Modifier.size(18.dp)) {
                 val w = size.width
                 val h = size.height
-                val barColor = Color(0xFF064E3B)
                 val strokePx = 2.3.dp.toPx()
                 drawLine(
                     color = barColor,
@@ -141,7 +141,7 @@ fun SystematicMiniMenuDrawer(
     onToggleLiveTraffic: (Boolean) -> Unit,
     uiDarkMode: AppUiDarkMode = AppUiDarkMode.AUTO_NIGHT,
     onSelectUiDarkMode: (AppUiDarkMode) -> Unit = {},
-    mapTheme: MapVisualTheme = MapVisualTheme.VELA_DAY,
+    mapTheme: MapVisualTheme = MapVisualTheme.AUTO_DAY_NIGHT,
     onSelectMapTheme: (MapVisualTheme) -> Unit = {},
     routeProfile: MalaysiaRouteProfile = MalaysiaRouteProfile.PRACTICAL_FAST,
     onSelectRouteProfile: (MalaysiaRouteProfile) -> Unit = {},
@@ -301,7 +301,7 @@ fun SystematicMiniMenuDrawer(
                                 softWrap = true,
                             )
                             Text(
-                                text = "v3.1.0 | Menu Carian Boleh Tarik, Imsak/Tamat Solat & Mod Malam",
+                                text = "v3.5.0 | Peta Auto Siang/Malam, Bar Amaran Pastel & Kajian Laluan",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color(0xFFA7F3D0),
                                 softWrap = true,
@@ -1454,7 +1454,7 @@ fun SystematicMiniMenuDrawer(
                             },
                         ) {
                             Text(
-                                text = "Emelkan laporan kajian mendalam berserta dataset CSV bagi perjalanan pada hari tersebut atau bulan tersebut.",
+                                text = "Emelkan infografik perbandingan laluan (.PNG) berserta dataset kajian lengkap (.CSV) bagi perjalanan hari atau bulan ini.",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color(0xFF065F46),
                                 softWrap = true,
@@ -1500,7 +1500,7 @@ fun SystematicMiniMenuDrawer(
                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF059669)),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text("Emel Ringkasan Hari Ini (+CSV)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                Text("Emel Grafik & Data Hari Ini (.PNG + .CSV)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                             }
                             FilledTonalButton(
                                 onClick = {
@@ -1510,7 +1510,7 @@ fun SystematicMiniMenuDrawer(
                                 },
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text("Emel Ringkasan Bulan Ini (+CSV)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                Text("Emel Grafik & Data Bulan Ini (.PNG + .CSV)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                             }
                         }
 
@@ -1576,7 +1576,7 @@ fun SystematicMiniMenuDrawer(
                                     softWrap = true,
                                 )
                                 Text(
-                                    text = "Versi: LaluMana? v3.1.0 | Lesen GNU GPLv3",
+                                    text = "Versi: LaluMana? v3.5.0 | Lesen GNU GPLv3",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = Color(0xFF047857),
                                     fontWeight = FontWeight.SemiBold,
@@ -1616,7 +1616,7 @@ fun SystematicMiniMenuDrawer(
                                                         releaseCheckStatus = "Versi baharu ditemui: ${info.tagName}!"
                                                         onFoundGitHubRelease(info)
                                                     } else {
-                                                        releaseCheckStatus = "Anda sudah menggunakan versi terkini (v3.1.0 / GitHub: ${info.tagName})."
+                                                        releaseCheckStatus = "Anda sudah menggunakan versi terkini (v3.5.0 / GitHub: ${info.tagName})."
                                                     }
                                                 }
                                                 .onFailure { err ->
