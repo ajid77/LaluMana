@@ -42,12 +42,12 @@ object RouteTrafficSignalRepository {
     private fun fetchNodes(query: String): List<SignalNode> {
         val conn = (URL("https://overpass-api.de/api/interpreter").openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
-            connectTimeout = 4_500
-            readTimeout = 12_000
+            connectTimeout = 1_500
+            readTimeout = 2_500
             doOutput = true
             setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=utf-8")
             setRequestProperty("Accept", "application/json")
-            setRequestProperty("User-Agent", "LaluMana/3.6.0 RouteSignalEstimate")
+            setRequestProperty("User-Agent", "LaluMana/4.0.0 RouteSignalEstimate")
         }
         return try {
             conn.outputStream.use { it.write(("data=" + URLEncoder.encode(query, "UTF-8")).toByteArray(Charsets.UTF_8)) }

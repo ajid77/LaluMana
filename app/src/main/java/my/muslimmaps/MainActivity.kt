@@ -139,6 +139,7 @@ import my.muslimmaps.ui.SheetSnapPreset
 import my.muslimmaps.ui.TripSynopsisFullModal
 import my.muslimmaps.report.CommunityHazardRepository
 import my.muslimmaps.report.CommunityRoadReport
+import my.muslimmaps.report.SupabaseCommunityReportRepository
 import my.muslimmaps.report.HazardSubOption
 import my.muslimmaps.report.RoadHazardType
 import my.muslimmaps.traffic.GoogleLiveTrafficRepository
@@ -734,6 +735,7 @@ private fun LaluManaHome(
     var selectedZone by remember { mutableStateOf<JakimZone?>(null) }
     var mosqueList by remember { mutableStateOf<List<NearbyPrayerPlace>>(emptyList()) }
     var reports by remember { mutableStateOf<List<CommunityRoadReport>>(CommunityHazardRepository.readActiveReports(context)) }
+    var selectedCommunityReport by remember { mutableStateOf<CommunityRoadReport?>(null) }
     var map by remember { mutableStateOf<MapLibreMap?>(null) }
 
     var destination by remember { mutableStateOf<NavigationDestination?>(null) }
@@ -994,6 +996,14 @@ private fun LaluManaHome(
     }
 
     LaunchedEffect(reports) { CommunityHazardRepository.saveReports(context, reports) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            SupabaseCommunityReportRepository.sync(context).onSuccess {
+                reports = CommunityHazardRepository.readActiveReports(context)
+            }
+            delay(120_000L)
+        }
+    }
     LaunchedEffect(Unit) {
         while (true) {
             delay(60_000)
@@ -1831,6 +1841,7 @@ private fun LaluManaHome(
                     label = it.displayTitleMs,
                 )
             },
+            onTrafficPinClick = { reportId -> selectedCommunityReport = reports.firstOrNull { it.id == reportId } },
             mosquePins = combinedMosquePins,
             selectedDestinationPin = destination,
             routeAlternatives = routeAlternatives,
@@ -1884,6 +1895,54 @@ private fun LaluManaHome(
             },
             onMapReady = { map = it },
         )
+
+        selectedCommunityReport?.let { report ->
+            val ownReport = CommunityHazardRepository.isLocalReport(context, report.id)
+            AlertDialog(
+                onDismissRequest = { selectedCommunityReport = null },
+                title = { Text(report.displayTitleMs) },
+                text = {
+                    Text(
+                        if (ownReport) "Laporan anda. Pemandu lain boleh mengesahkan laporan ini."
+                        else "${report.yesVotes} pemandu mengesahkan laporan ini masih aktif. Adakah anda nampak keadaan ini?"
+                    )
+                },
+                confirmButton = {
+                    if (!ownReport) {
+                        TextButton(onClick = {
+                            scope.launch {
+                                SupabaseCommunityReportRepository.confirm(context, report.id, stillActive = true)
+                                    .onSuccess {
+                                        SupabaseCommunityReportRepository.sync(context)
+                                        reports = CommunityHazardRepository.readActiveReports(context)
+                                        message = "Terima kasih. Pengesahan anda direkodkan."
+                                    }
+                                    .onFailure { message = "Pengesahan gagal. Semak sambungan atau cuba kemudian." }
+                                selectedCommunityReport = null
+                            }
+                        }) { Text("Masih ada") }
+                    }
+                },
+                dismissButton = {
+                    if (!ownReport) {
+                        TextButton(onClick = {
+                            scope.launch {
+                                SupabaseCommunityReportRepository.confirm(context, report.id, stillActive = false)
+                                    .onSuccess {
+                                        SupabaseCommunityReportRepository.sync(context)
+                                        reports = CommunityHazardRepository.readActiveReports(context)
+                                        message = "Maklum balas bahawa laporan telah tiada direkodkan."
+                                    }
+                                    .onFailure { message = "Maklum balas gagal. Semak sambungan atau cuba kemudian." }
+                                selectedCommunityReport = null
+                            }
+                        }) { Text("Sudah tiada") }
+                    } else {
+                        TextButton(onClick = { selectedCommunityReport = null }) { Text("Tutup") }
+                    }
+                },
+            )
+        }
 
         // Blok Atas Responsif (v3.1.1): Baris Header Proporsional + Kotak Carian Satu Lapisan Kemas (tanpa ikon terpotong atau kotak gelembung berganda)
         if (!navigating) {
@@ -3273,12 +3332,27 @@ private fun LaluManaHome(
                                             fontWeight = FontWeight.SemiBold,
                                             color = durColor,
                                         )
+                                        if (option.trafficSpans.isNotEmpty()) {
+                                            Text(
+                                                text = "🟢 Ringan   🟠 Sederhana   🔴 Sesak",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
                                         option.trafficSignalCount?.let { count ->
                                             Text(
                                                 text = "🚦 $count lampu isyarat dipetakan (anggaran OSM)",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
+                                            if (option.trafficSpans.any { it.level >= 2 }) {
+                                                Text(
+                                                    text = "Lingkar merah: lampu berhampiran segmen trafik sesak (bukan punca yang disahkan)",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = Color(0xFFB91C1C),
+                                                    softWrap = true,
+                                                )
+                                            }
                                         }
 
                                         option.practicalityNote?.takeIf { it.isNotBlank() }?.let { pracNote ->
@@ -3384,7 +3458,7 @@ private fun LaluManaHome(
                                     softWrap = true,
                                 )
                                 Text(
-                                    text = "v3.6.0",
+                                    text = "v4.0.0",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (isDarkUiActive) Color(0xFF34D399) else Color(0xFF059669),
                                     fontWeight = FontWeight.Bold,
@@ -3491,6 +3565,11 @@ private fun LaluManaHome(
                         longitude = pt.second,
                         subOption = subOpt,
                     )
+                    scope.launch {
+                        SupabaseCommunityReportRepository.sync(context).onSuccess {
+                            reports = CommunityHazardRepository.readActiveReports(context)
+                        }
+                    }
                     droppedReportPoint = null
                     val titleShown = subOpt?.fullTitleMs ?: hazard.titleMs
                     message = "Laporan '$titleShown' direkodkan"
@@ -5076,7 +5155,7 @@ private fun fetchOverpassElementTags(
     conn.doOutput = true
     conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=utf-8")
     conn.setRequestProperty("Accept", "application/json")
-    conn.setRequestProperty("User-Agent", "LaluMana/3.6.0 Android")
+    conn.setRequestProperty("User-Agent", "LaluMana/4.0.0 Android")
     return try {
         val body = "data=" + URLEncoder.encode(query, Charsets.UTF_8.name())
         conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
@@ -5152,7 +5231,7 @@ private fun requestNominatimJson(url: String): String? {
     conn.readTimeout = 7000
     conn.setRequestProperty("Accept", "application/json")
     conn.setRequestProperty("Accept-Language", "ms,en")
-    conn.setRequestProperty("User-Agent", "LaluMana/3.6.0 Android")
+    conn.setRequestProperty("User-Agent", "LaluMana/4.0.0 Android")
     return try {
         if (conn.responseCode !in 200..299) null
         else conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
@@ -5439,7 +5518,7 @@ private fun queryNominatimUrl(query: String, origin: Location?, boundedLocal: Bo
     connection.readTimeout = 7000
     connection.setRequestProperty("Accept", "application/json")
     connection.setRequestProperty("Accept-Language", "ms,en")
-    connection.setRequestProperty("User-Agent", "LaluMana/3.6.0 Android")
+    connection.setRequestProperty("User-Agent", "LaluMana/4.0.0 Android")
     return try {
         if (connection.responseCode !in 200..299) return emptyList()
         val arr = JSONArray(connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })
@@ -5515,7 +5594,7 @@ private fun queryPhotonSuggestions(query: String, origin: Location?): List<Place
     connection.connectTimeout = 6000
     connection.readTimeout = 6000
     connection.setRequestProperty("Accept", "application/json")
-    connection.setRequestProperty("User-Agent", "LaluMana/3.6.0 Android")
+    connection.setRequestProperty("User-Agent", "LaluMana/4.0.0 Android")
     return try {
         if (connection.responseCode !in 200..299) return emptyList()
         val root = JSONObject(connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })

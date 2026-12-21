@@ -173,7 +173,7 @@ object GoogleLiveTrafficRepository {
 
         val features = ArrayList<Feature>(spans.size)
         for (span in spans) {
-            if (span.level < 2) continue
+            if (span.level < 1) continue
             val sFrac = maxOf(span.startFraction, traveledFraction).coerceIn(0f, 1f)
             val eFrac = span.endFraction.coerceIn(0f, 1f)
             if (eFrac - sFrac < 0.002f) continue
@@ -182,7 +182,12 @@ object GoogleLiveTrafficRepository {
             val endM = eFrac * totalMeters
             val slicePts = slicePolylineByMeters(geometry, cumMeters, startM, endM)
             if (slicePts.size >= 2) {
-                val colorHex = "#DC2626" 
+                val colorHex = when {
+                    span.level <= 1 -> "#22C55E" // Light
+                    span.level == 2 -> "#F59E0B" // Moderate
+                    span.level == 3 -> "#EF4444" // Heavy
+                    else -> "#991B1B" // Very heavy
+                }
                 val line = LineString.fromLngLats(slicePts.map { Point.fromLngLat(it.longitude, it.latitude) })
                 features += Feature.fromGeometry(line).apply {
                     addStringProperty("trafficColor", colorHex)

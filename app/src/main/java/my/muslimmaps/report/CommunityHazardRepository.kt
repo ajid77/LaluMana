@@ -225,6 +225,8 @@ data class CommunityRoadReport(
     val createdAt: Long,
     val expiresAt: Long,
     val reporterTag: String = "Komuniti LaluMana?",
+    val yesVotes: Int = 0,
+    val noVotes: Int = 0,
 ) {
     val displayTitleMs: String
         get() = subOption?.fullTitleMs ?: hazardType.titleMs
@@ -236,6 +238,7 @@ data class CommunityRoadReport(
 object CommunityHazardRepository {
     private const val PREFS_NAME = "community_traffic"
     private const val KEY_REPORTS = "reports_json"
+    private const val KEY_REMOTE_REPORTS = "remote_reports_json"
 
     fun readActiveReports(context: Context): List<CommunityRoadReport> {
         val now = System.currentTimeMillis()
@@ -243,33 +246,70 @@ object CommunityHazardRepository {
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getString(KEY_REPORTS, "[]") ?: "[]"
 
-        return runCatching {
-            val arr = JSONArray(rawJson)
-            buildList {
-                for (i in 0 until arr.length()) {
-                    val obj = arr.optJSONObject(i) ?: continue
-                    val expires = obj.optLong("expires", 0L)
-                    if (expires <= now) continue
-                    val typeStr = obj.optString("hazardId").ifBlank { obj.optString("type") }
-                    if (RoadHazardType.isRemovedLegacyType(typeStr)) continue
-                    val subStr = obj.optString("subOptionId")
-                    val resolvedType = RoadHazardType.fromRawType(typeStr)
-                    val resolvedSub = RoadHazardType.inferLegacySubOption(typeStr, subStr)
-                    add(
-                        CommunityRoadReport(
-                            id = obj.optString("id", UUID.randomUUID().toString()),
-                            hazardType = resolvedType,
-                            subOption = resolvedSub,
-                            latitude = obj.optDouble("lat", 0.0),
-                            longitude = obj.optDouble("lon", 0.0),
-                            createdAt = obj.optLong("created", now),
-                            expiresAt = expires,
-                            reporterTag = obj.optString("reporter", "Komuniti LaluMana?"),
-                        )
-                    )
-                }
+        val byId = LinkedHashMap<String, CommunityRoadReport>()
+        val published = MalaysiaSafetyAlertRepository.loadPublishedCommunityRoadReports(context)
+        val remoteRaw = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_REMOTE_REPORTS, "[]") ?: "[]"
+        listOf(published, runCatching { JSONArray(remoteRaw) }.getOrDefault(JSONArray()), runCatching { JSONArray(rawJson) }.getOrDefault(JSONArray())).forEach { arr ->
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val expires = obj.optLong("expires", 0L)
+                if (expires <= now) continue
+                val typeStr = obj.optString("hazardId").ifBlank { obj.optString("type") }
+                if (RoadHazardType.isRemovedLegacyType(typeStr)) continue
+                val id = obj.optString("id")
+                if (id.isBlank()) continue
+                byId[id] = CommunityRoadReport(
+                    id = id,
+                    hazardType = RoadHazardType.fromRawType(typeStr),
+                    subOption = RoadHazardType.inferLegacySubOption(typeStr, obj.optString("subOptionId")),
+                    latitude = obj.optDouble("lat", 0.0),
+                    longitude = obj.optDouble("lon", 0.0),
+                    createdAt = obj.optLong("created", now),
+                    expiresAt = expires,
+                    reporterTag = obj.optString("reporter", "Komuniti LaluMana?"),
+                    yesVotes = obj.optInt("yesVotes", 0),
+                    noVotes = obj.optInt("noVotes", 0),
+                )
             }
-        }.getOrDefault(emptyList())
+        }
+        return byId.values.toList()
+    }
+
+    fun readLocalReportsForContribution(context: Context): List<JSONObject> {
+        val raw = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_REPORTS, "[]") ?: "[]"
+        val arr = runCatching { JSONArray(raw) }.getOrDefault(JSONArray())
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                if (o.optLong("expires", 0L) > System.currentTimeMillis()) add(JSONObject(o.toString()))
+            }
+        }
+    }
+
+    fun isLocalReport(context: Context, reportId: String): Boolean =
+        readLocalReportsForContribution(context).any { it.optString("id") == reportId }
+
+    fun saveRemoteReports(context: Context, reports: List<CommunityRoadReport>) {
+        val arr = JSONArray()
+        reports.forEach { item ->
+            arr.put(
+                JSONObject()
+                    .put("id", item.id)
+                    .put("hazardId", item.hazardType.id)
+                    .put("subOptionId", item.subOption?.id.orEmpty())
+                    .put("lat", item.latitude)
+                    .put("lon", item.longitude)
+                    .put("created", item.createdAt)
+                    .put("expires", item.expiresAt)
+                    .put("reporter", item.reporterTag)
+                    .put("yesVotes", item.yesVotes)
+                    .put("noVotes", item.noVotes)
+            )
+        }
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_REMOTE_REPORTS, arr.toString()).apply()
     }
 
     fun submitReport(

@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PointF
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.location.Location
@@ -98,6 +99,7 @@ fun OpenMapPanel(
     unplottedRoads: List<LearnedCommunityRoad> = emptyList(),
     manualPinDropMode: Boolean = false,
     onMapTapForPin: ((Double, Double) -> Unit)? = null,
+    onTrafficPinClick: ((String) -> Unit)? = null,
     onSelectRouteOnMap: ((Int) -> Unit)? = null,
     onLongPress: (Double, Double) -> Unit,
     onMapReady: (MapLibreMap) -> Unit,
@@ -117,6 +119,7 @@ fun OpenMapPanel(
     val latestSelectRoute by rememberUpdatedState(onSelectRouteOnMap)
     val latestManualPinMode by rememberUpdatedState(manualPinDropMode)
     val latestTapPinCb by rememberUpdatedState(onMapTapForPin)
+    val latestTrafficPinClick by rememberUpdatedState(onTrafficPinClick)
     val latestDetachedCb by rememberUpdatedState(onCameraDetachedChange)
 
     var map by remember { mutableStateOf<MapLibreMap?>(null) }
@@ -144,7 +147,7 @@ fun OpenMapPanel(
             }
             style.addSource(RasterSource("google-traffic-src", trafficTileSet, 256))
             val googleTrafficLayer = RasterLayer("google-traffic-layer", "google-traffic-src").withProperties(
-                rasterOpacity(if (theme.isDark) 0.76f else 0.66f),
+                rasterOpacity(if (latestNavActive) 0.43f else if (theme.isDark) 0.76f else 0.66f),
                 rasterFadeDuration(800f),
                 visibility(if (latestLiveTraffic) Property.VISIBLE else Property.NONE),
             )
@@ -160,7 +163,8 @@ fun OpenMapPanel(
             style.addImage(PRAYER_STOP_PIN_IMAGE, createPrayerStopPinBitmap())
             style.addImage(MOSQUE_POI_BADGE_IMAGE, createMosquePoiBadgeBitmap())
             style.addImage(YELLOW_CAR_IMAGE, createYellowCarBitmap())
-            style.addImage(TRAFFIC_SIGNAL_IMAGE, createTrafficSignalBitmap())
+            style.addImage(TRAFFIC_SIGNAL_IMAGE, createTrafficSignalBitmap(false))
+            style.addImage(TRAFFIC_SIGNAL_JAM_IMAGE, createTrafficSignalBitmap(true))
 
             repeat(MAX_ROUTES) { index ->
                 val sourceId = "route-$index"
@@ -242,7 +246,7 @@ fun OpenMapPanel(
             style.addSource(GeoJsonSource("selected-route-traffic", FeatureCollection.fromFeatures(emptyArray())))
             style.addLayer(
                 LineLayer("selected-route-traffic-layer", "selected-route-traffic").withProperties(
-                    lineColor("#DC2626"),
+                    lineColor(Expression.toColor(Expression.get("trafficColor"))),
                     lineWidth(fullRoadFillWidth),
                     lineCap(Property.LINE_CAP_ROUND),
                     lineJoin(Property.LINE_JOIN_ROUND),
@@ -291,7 +295,7 @@ fun OpenMapPanel(
             style.addSource(GeoJsonSource("route-traffic-signals", FeatureCollection.fromFeatures(emptyArray())))
             style.addLayer(
                 SymbolLayer("route-traffic-signals-layer", "route-traffic-signals").withProperties(
-                    iconImage(TRAFFIC_SIGNAL_IMAGE),
+                    iconImage(Expression.get("signalIcon")),
                     iconSize(0.72f),
                     iconAllowOverlap(true),
                     iconIgnorePlacement(true),
@@ -439,6 +443,15 @@ fun OpenMapPanel(
             }
 
             ready.addOnMapClickListener { clickedLatLng ->
+                val trafficHit = runCatching {
+                    val screenPoint: PointF = ready.projection.toScreenLocation(clickedLatLng)
+                    ready.queryRenderedFeatures(screenPoint, "traffic-pins-layer").firstOrNull()
+                        ?.getStringProperty("id")
+                }.getOrNull()
+                if (!trafficHit.isNullOrBlank()) {
+                    latestTrafficPinClick?.invoke(trafficHit)
+                    return@addOnMapClickListener true
+                }
                 if (!latestNavActive && latestManualPinMode && latestTapPinCb != null) {
                     latestTapPinCb?.invoke(clickedLatLng.latitude, clickedLatLng.longitude)
                     return@addOnMapClickListener true
@@ -873,7 +886,8 @@ fun OpenMapPanel(
             lineColor(if (isPrayerSelected) "#059669" else "#2563EB"),
         )
         style.getLayer("google-traffic-layer")?.setProperties(
-            visibility(if (liveTrafficEnabled && !navigationActive) Property.VISIBLE else Property.NONE),
+            visibility(if (liveTrafficEnabled) Property.VISIBLE else Property.NONE),
+            rasterOpacity(if (navigationActive) 0.43f else if (mapTheme.isDark) 0.76f else 0.66f),
         )
         val congestionFc = if (liveTrafficEnabled && activePlan != null && activePlan.trafficSpans.isNotEmpty()) {
             GoogleLiveTrafficRepository.buildCongestionFeatureCollection(
@@ -889,7 +903,17 @@ fun OpenMapPanel(
             Feature.fromGeometry(Point.fromLngLat(point.longitude, point.latitude))
         }
         style.getSourceAs<GeoJsonSource>("route-traffic-signals")?.setGeoJson(
-            FeatureCollection.fromFeatures(signalFeatures),
+            FeatureCollection.fromFeatures(signalFeatures.mapIndexed { index, feature ->
+                val signalPoint = activePlan?.trafficSignalPoints?.getOrNull(index)
+                feature.apply {
+                    addStringProperty(
+                        "signalIcon",
+                        if (activePlan != null && signalPoint != null && signalNearHeavyTraffic(signalPoint, activePlan)) {
+                            TRAFFIC_SIGNAL_JAM_IMAGE
+                        } else TRAFFIC_SIGNAL_IMAGE,
+                    )
+                }
+            }),
         )
     }
 }
@@ -923,10 +947,16 @@ private fun createMosquePoiBadgeBitmap(): Bitmap {
     return bmp
 }
 
-private fun createTrafficSignalBitmap(): Bitmap {
+private fun createTrafficSignalBitmap(nearHeavyTraffic: Boolean): Bitmap {
     val size = 64
     val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bmp)
+    if (nearHeavyTraffic) {
+        canvas.drawCircle(32f, 28f, 27f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#B91C1C")
+            style = Paint.Style.FILL
+        })
+    }
     val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; style = Paint.Style.STROKE; strokeWidth = 4f }
     val housing = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#172033"); style = Paint.Style.FILL }
     canvas.drawRoundRect(RectF(14f, 4f, 50f, 52f), 10f, 10f, housing)
@@ -936,6 +966,18 @@ private fun createTrafficSignalBitmap(): Bitmap {
     canvas.drawCircle(32f, 40f, 5.5f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#22C55E") })
     canvas.drawRect(RectF(29f, 51f, 35f, 63f), Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#334155") })
     return bmp
+}
+
+private fun signalNearHeavyTraffic(point: RoutePoint, route: RoutePlan): Boolean {
+    if (route.trafficSpans.none { it.level >= 2 } || route.geometry.size < 2) return false
+    val snap = GeoMath.snapToPolyline(point, route.geometry) ?: return false
+    if (snap.crossTrackMeters > 100.0) return false
+    val totalMeters = route.geometry.zipWithNext().sumOf { (a, b) -> GeoMath.distanceMeters(a, b) }
+    if (totalMeters <= 1.0) return false
+    val routeFraction = ((totalMeters - snap.remainingMeters) / totalMeters).toFloat().coerceIn(0f, 1f)
+    return route.trafficSpans.any { span ->
+        span.level >= 2 && routeFraction >= span.startFraction - 0.004f && routeFraction <= span.endFraction + 0.004f
+    }
 }
 
 private fun createRouteTimePillBitmap(label: String, isSelected: Boolean, isPrayer: Boolean): Bitmap {
@@ -1079,4 +1121,5 @@ private const val DESTINATION_PIN_IMAGE = "destination-drop-pin"
 private const val PRAYER_STOP_PIN_IMAGE = "prayer-stop-mosque-pin"
 private const val MOSQUE_POI_BADGE_IMAGE = "mosque-poi-badge"
 private const val TRAFFIC_SIGNAL_IMAGE = "route-traffic-signal"
+private const val TRAFFIC_SIGNAL_JAM_IMAGE = "route-traffic-signal-near-jam"
 internal const val YELLOW_CAR_IMAGE = "navigation-yellow-car"

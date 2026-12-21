@@ -1,7 +1,7 @@
 # LaluMana?
 
 [![Build LaluMana APK](https://github.com/ajid77/lalumana/actions/workflows/android.yml/badge.svg)](https://github.com/ajid77/lalumana/actions/workflows/android.yml)
-[![Release](https://img.shields.io/badge/Version-v3.6.0-059669.svg)](https://github.com/ajid77/lalumana/releases)
+[![Release](https://img.shields.io/badge/Version-v4.0.0-059669.svg)](https://github.com/ajid77/lalumana/releases)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-green.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Android%20%7C%20Android%20Auto-blue.svg)](#5-sokongan-penuh-android-auto--headunit-reloaded-hur)
 
@@ -11,10 +11,14 @@
 
 ---
 
-## Sorotan Keluaran Utama `v3.6.0` (`versionCode = 360`)
+## Sorotan Keluaran Utama `v4.0.0` (`versionCode = 400`)
 1. **Cadangan Laluan Lebih Peka Lampu Isyarat (`RouteTrafficSignalRepository`):**
    - Profil **Kurang Simpang** mengira lampu isyarat OpenStreetMap yang dipetakan pada setiap laluan calon dan mengambil kira kiraan tersebut semasa menyusun cadangan, hanya apabila data tersedia untuk semua laluan.
    - Laluan terpilih memaparkan ikon lampu isyarat dan jumlah anggaran. Kiraan ini mungkin tidak lengkap jika lampu isyarat belum dipetakan dalam OpenStreetMap.
+2. **Laporan Komuniti Masa Hampir Nyata (Supabase):**
+   - Laporan kemalangan, halangan dan keadaan jalan disegerakkan dengan pangkalan data komuniti dan dipaparkan pada peta.
+   - Pemandu boleh mengesahkan laporan sebagai masih berlaku atau sudah tiada. Laporan sementara luput secara automatik; pengesahan komuniti boleh memanjangkan tempohnya.
+   - Pengesahan menggunakan identiti tanpa nama yang disimpan pada peranti. Polisi pangkalan data menghadkan setiap identiti kepada lima laporan sejam dan satu undian bagi setiap laporan.
 
 ## Sorotan Keluaran `v3.5.0` (`versionCode = 350`)
 1. **Sistem Tema Peta Automatik Siang & Malam (`MapVisualTheme.AUTO_DAY_NIGHT`):**
@@ -73,7 +77,7 @@
 - Kesemua tetapan disusun secara rapi di dalam **Ikon Tiga Line Mini** di penjuru atas kiri kepada 3 kategori utama:
   1. **Tetapan:** *Aktifkan Android Auto*, *Skrin sentiasa ON (On/Off)*, *Gaya Peta OpenStreetMap (Auto Siang/Malam / Cerah / Malam / 3D)*, *Profil Laluan Malaysia*, dan *Trafik Live: ON (lalai ON)*.
   2. **Perjalanan:** *Tetapan Mod Musafir* (Definisi Jarak 2 Marhalah, Jamak Takdim, Jamak Takhir, Qasar), *Kaedah Kekerapan Bacaan Doa*, *Audio Amaran* (*Notifikasi Penuh*, *Amaran sahaja*, *Senyap*), *Kajian & Emel Ringkasan Perjalanan (`.PNG` + `.CSV`)*, serta suis *Ikon "Masjid Berdekatan"*.
-  3. **Perihal aplikasi:** Maklumat *Versi `v3.6.0`*, *Dicipta oleh: ajid77*, semakan kemas kini automatik GitHub, dan inspirasi sumber terbuka *Vela Map*.
+  3. **Perihal aplikasi:** Maklumat *Versi `v4.0.0`*, *Dicipta oleh: ajid77*, semakan kemas kini automatik GitHub, dan inspirasi sumber terbuka *Vela Map*.
 - **Petikan Ikonik Bawah Skrin:** Memaparkan baris motivasi dalam fon kecil & *italic*: *"Ijazah terbaik datangnya dari jalanan"*.
 
 ### 2. Fiqh Musafir Pintar, Laluan Singgah Solat & Doa Memulakan Perjalanan
@@ -94,7 +98,7 @@
 
 ## Muat Turun & Pemasangan APK
 
-1. Buka halaman [**GitHub Releases**](https://github.com/ajid77/lalumana/releases) dan muat turun fail APK daripada keluaran terkini **`v3.6.0`**.
+1. Buka halaman [**GitHub Releases**](https://github.com/ajid77/lalumana/releases) dan muat turun fail APK daripada keluaran terkini **`v4.0.0`**.
 2. Pasang pada peranti Android anda, buka **LaluMana?**, dan benarkan akses **Lokasi (Precise)** serta **Notifikasi**.
 
 ### Bina Sendiri Dari Kod Sumber (Build From Source)
@@ -111,7 +115,7 @@ Fail APK dijana di:
 
 ---
 
-## Struktur Modul Kod Sumber (`v3.6.0`)
+## Struktur Modul Kod Sumber (`v4.0.0`)
 
 - `app/src/main/java/my/muslimmaps/MainActivity.kt` — Skrin utama Jetpack Compose, carian hibrid & cip POI OpenStreetMap, 6 bar pil pelaporan pastel jajaran kanan + sub-bar meluncur, pengikat penanda aras `Route A/B/C`, dan aliran ketibaan `Belum Lagi` / `Tamat`.
 - `app/src/main/java/my/muslimmaps/analytics/TripAnalyticsJournal.kt` — Jurnal perjalanan kajian, pelukis kad infografik resolusi tinggi `.PNG` (`Canvas`), penjana dataset perbandingan laluan `.CSV`, dan penghantar emel dwi-lampiran (`ACTION_SEND_MULTIPLE`).

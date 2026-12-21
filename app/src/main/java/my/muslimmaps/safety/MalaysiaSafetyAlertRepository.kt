@@ -7,6 +7,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import my.muslimmaps.navigation.GeoMath
 import my.muslimmaps.navigation.RoutePoint
+import my.muslimmaps.report.CommunityHazardRepository
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -191,7 +192,7 @@ object MalaysiaSafetyAlertRepository {
                     connectTimeout = 7_000
                     readTimeout = 8_000
                     setRequestProperty("Accept", "application/json")
-                    setRequestProperty("User-Agent", "LaluMana/3.6.0 Android AlertSync")
+                    setRequestProperty("User-Agent", "LaluMana/4.0.0 Android AlertSync")
                 }
                 try {
                     if (conn.responseCode in 200..299) {
@@ -222,6 +223,15 @@ object MalaysiaSafetyAlertRepository {
         filtered.put(JSONObject().put("alertId", alertId).put("stillActive", stillActive).put("votedAtMs", System.currentTimeMillis()))
         prefs.edit().putString(KEY_VOTES, filtered.toString()).apply()
         cachedCombinedAlerts = null
+    }
+
+    /** Returns approved temporary road reports from the last downloaded community database. */
+    fun loadPublishedCommunityRoadReports(context: Context): JSONArray {
+        val remoteFile = File(context.applicationContext.filesDir, REMOTE_SYNC_FILENAME)
+        if (!remoteFile.exists()) return JSONArray()
+        return runCatching {
+            JSONObject(remoteFile.readText(Charsets.UTF_8)).optJSONArray("communityReports") ?: JSONArray()
+        }.getOrDefault(JSONArray())
     }
 
     fun addUserSafetyAlert(
@@ -317,20 +327,24 @@ object MalaysiaSafetyAlertRepository {
         val newAlerts = runCatching { JSONArray(prefs.getString(KEY_USER_ALERTS, "[]")) }.getOrDefault(JSONArray())
         val votes = runCatching { JSONArray(prefs.getString(KEY_VOTES, "[]")) }.getOrDefault(JSONArray())
         val speedOverrides = runCatching { JSONArray(prefs.getString(KEY_SPEED_OVERRIDES, "[]")) }.getOrDefault(JSONArray())
+        val communityReports = JSONArray().apply {
+            CommunityHazardRepository.readLocalReportsForContribution(appCtx).forEach { put(it) }
+        }
 
-        val total = newAlerts.length() + votes.length() + speedOverrides.length()
+        val total = newAlerts.length() + votes.length() + speedOverrides.length() + communityReports.length()
         if (total == 0) error("Tiada rekod pengesahan Ya/Tiada, lokasi Alert baharu, atau pembetulan had laju untuk dihantar lagi.")
 
         val payload = JSONObject()
-            .put("clientVersion", "3.6.0")
+            .put("clientVersion", "4.0.0")
             .put("submittedAtEpochMs", System.currentTimeMillis())
             .put("newAlerts", newAlerts)
             .put("votes", votes)
             .put("speedLimitOverrides", speedOverrides)
+            .put("communityReports", communityReports)
 
         val issueTitle = "[Community Alert Sync] Sumbangan Koordinat AWAS/Ops/Had Laju ($total rekod)"
         val issueBody = buildString {
-            appendLine("Assalamualaikum admin `ajid77`, berikut ialah data pengesahan komuniti LaluMana? v3.6.0 untuk diseragamkan ke dalam `community_alerts_malaysia.json` (letakkan label `approved-alert` untuk auto-merge):")
+            appendLine("Assalamualaikum admin `ajid77`, berikut ialah data pengesahan komuniti LaluMana? v4.0.0 untuk diseragamkan ke dalam `community_alerts_malaysia.json` (letakkan label `approved-alert` untuk auto-merge):")
             appendLine()
             appendLine("```json")
             appendLine(payload.toString(2))

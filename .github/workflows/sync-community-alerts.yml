@@ -28,7 +28,7 @@ jobs:
               exit(0)
           payload = json.loads(m.group(1))
 
-          if payload.get("newAlerts") or payload.get("votes") or payload.get("speedLimitOverrides"):
+          if payload.get("newAlerts") or payload.get("votes") or payload.get("speedLimitOverrides") or payload.get("communityReports"):
               for target in ["community_alerts_malaysia.json", "app/src/main/assets/community_alerts_malaysia.json"]:
                   if not os.path.exists(target):
                       continue
@@ -42,6 +42,25 @@ jobs:
                       if aid in alerts_by_id:
                           k = "yesVotes" if vote.get("stillActive") else "noVotes"
                           alerts_by_id[aid][k] = alerts_by_id[aid].get(k, 0) + 1
+                  now_ms = int(datetime.datetime.now(datetime.timezone.utc).timestamp() * 1000)
+                  reports_by_id = {r["id"]: r for r in db.get("communityReports", []) if r.get("id") and int(r.get("expires", 0)) > now_ms}
+                  for report in payload.get("communityReports", []):
+                      rid = report.get("id")
+                      if rid and int(report.get("expires", 0)) > now_ms:
+                          reports_by_id[rid] = report
+                  report_ttl_minutes = {"ACCIDENT": 120, "VEHICLE_ON_SHOULDER": 60, "ROAD_HAZARD_OBSTACLE": 90, "POLICE_SPEED_TRAP": 90, "ROAD_CLOSED": 360, "NATURAL_DISASTER": 360}
+                  sub_ttl_minutes = {"POTHOLE": 720, "OBJECT": 90, "ANIMAL": 90, "POLICE_VISIBLE": 90, "POLICE_HIDDEN": 90}
+                  for vote in payload.get("votes", []):
+                      rid = vote.get("alertId")
+                      report = reports_by_id.get(rid)
+                      if report:
+                          if vote.get("stillActive"):
+                              minutes = sub_ttl_minutes.get(report.get("subOptionId")) or report_ttl_minutes.get(report.get("hazardId"), 90)
+                              report["expires"] = now_ms + minutes * 60_000
+                              report["lastConfirmed"] = now_ms
+                          else:
+                              report["expires"] = now_ms
+                  db["communityReports"] = list(reports_by_id.values())
                   overrides = db.get("speedLimitOverrides", []) + payload.get("speedLimitOverrides", [])
                   db["alerts"] = list(alerts_by_id.values())
                   db["speedLimitOverrides"] = overrides[-500:]

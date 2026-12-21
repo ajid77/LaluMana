@@ -277,7 +277,7 @@ object RoadSpeedLimitRepository {
             doOutput = true
             setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=utf-8")
             setRequestProperty("Accept", "application/json")
-            setRequestProperty("User-Agent", "LaluMana/3.6.0 Android VerifiedSpeed")
+            setRequestProperty("User-Agent", "LaluMana/4.0.0 Android VerifiedSpeed")
         }
         return try {
             val body = "data=" + URLEncoder.encode(query, "UTF-8")

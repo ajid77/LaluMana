@@ -1,7 +1,19 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+val privateSettings = Properties().apply {
+    val settingsFile = rootProject.file("secrets.properties")
+    if (settingsFile.exists()) settingsFile.inputStream().use { load(it) }
+}
+fun setting(name: String, fallback: String): String =
+    privateSettings.getProperty(name)
+        ?: providers.gradleProperty(name).orNull
+        ?: System.getenv(name)
+        ?: fallback
 
 android {
     namespace = "my.muslimmaps"
@@ -11,8 +23,10 @@ android {
         applicationId = "my.muslimmaps"
         minSdk = 24
         targetSdk = 35
-        versionCode = 360
-        versionName = "3.6.0"
+        versionCode = 400
+        versionName = "4.0.0"
+        buildConfigField("String", "SUPABASE_URL", "\"${setting("SUPABASE_URL", "https://tgynlojavslepppbobfs.supabase.co")}\"")
+        buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", "\"${setting("SUPABASE_PUBLISHABLE_KEY", "sb_publishable_DSxGwX_-hqqejvnctw2GNg_bx4cJcv1")}\"")
     }
 
     buildFeatures {
