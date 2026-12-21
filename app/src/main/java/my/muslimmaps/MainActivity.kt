@@ -3273,6 +3273,13 @@ private fun LaluManaHome(
                                             fontWeight = FontWeight.SemiBold,
                                             color = durColor,
                                         )
+                                        option.trafficSignalCount?.let { count ->
+                                            Text(
+                                                text = "🚦 $count lampu isyarat dipetakan (anggaran OSM)",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
 
                                         option.practicalityNote?.takeIf { it.isNotBlank() }?.let { pracNote ->
                                             Text(
@@ -3377,7 +3384,7 @@ private fun LaluManaHome(
                                     softWrap = true,
                                 )
                                 Text(
-                                    text = "v3.5.0",
+                                    text = "v3.6.0",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (isDarkUiActive) Color(0xFF34D399) else Color(0xFF059669),
                                     fontWeight = FontWeight.Bold,
@@ -5069,7 +5076,7 @@ private fun fetchOverpassElementTags(
     conn.doOutput = true
     conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=utf-8")
     conn.setRequestProperty("Accept", "application/json")
-    conn.setRequestProperty("User-Agent", "LaluMana/3.5.0 Android")
+    conn.setRequestProperty("User-Agent", "LaluMana/3.6.0 Android")
     return try {
         val body = "data=" + URLEncoder.encode(query, Charsets.UTF_8.name())
         conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
@@ -5145,7 +5152,7 @@ private fun requestNominatimJson(url: String): String? {
     conn.readTimeout = 7000
     conn.setRequestProperty("Accept", "application/json")
     conn.setRequestProperty("Accept-Language", "ms,en")
-    conn.setRequestProperty("User-Agent", "LaluMana/3.5.0 Android")
+    conn.setRequestProperty("User-Agent", "LaluMana/3.6.0 Android")
     return try {
         if (conn.responseCode !in 200..299) null
         else conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
@@ -5432,7 +5439,7 @@ private fun queryNominatimUrl(query: String, origin: Location?, boundedLocal: Bo
     connection.readTimeout = 7000
     connection.setRequestProperty("Accept", "application/json")
     connection.setRequestProperty("Accept-Language", "ms,en")
-    connection.setRequestProperty("User-Agent", "LaluMana/3.5.0 Android")
+    connection.setRequestProperty("User-Agent", "LaluMana/3.6.0 Android")
     return try {
         if (connection.responseCode !in 200..299) return emptyList()
         val arr = JSONArray(connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })
@@ -5508,7 +5515,7 @@ private fun queryPhotonSuggestions(query: String, origin: Location?): List<Place
     connection.connectTimeout = 6000
     connection.readTimeout = 6000
     connection.setRequestProperty("Accept", "application/json")
-    connection.setRequestProperty("User-Agent", "LaluMana/3.5.0 Android")
+    connection.setRequestProperty("User-Agent", "LaluMana/3.6.0 Android")
     return try {
         if (connection.responseCode !in 200..299) return emptyList()
         val root = JSONObject(connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })

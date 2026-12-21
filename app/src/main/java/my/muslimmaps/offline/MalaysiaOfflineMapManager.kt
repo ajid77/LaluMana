@@ -349,7 +349,7 @@ object MalaysiaOfflineMapManager {
                     doOutput = true
                     setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=utf-8")
                     setRequestProperty("Accept", "application/json")
-                    setRequestProperty("User-Agent", "LaluMana/3.5.0 Android OfflineSync")
+                    setRequestProperty("User-Agent", "LaluMana/3.6.0 Android OfflineSync")
                 }
                 try {
                     val body = "data=" + URLEncoder.encode(query, "UTF-8")

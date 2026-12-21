@@ -42,6 +42,11 @@ import org.maplibre.android.style.layers.PropertyFactory.iconPitchAlignment
 import org.maplibre.android.style.layers.PropertyFactory.iconRotate
 import org.maplibre.android.style.layers.PropertyFactory.iconRotationAlignment
 import org.maplibre.android.style.layers.PropertyFactory.iconSize
+import org.maplibre.android.style.layers.PropertyFactory.textColor
+import org.maplibre.android.style.layers.PropertyFactory.textField
+import org.maplibre.android.style.layers.PropertyFactory.textHaloColor
+import org.maplibre.android.style.layers.PropertyFactory.textHaloWidth
+import org.maplibre.android.style.layers.PropertyFactory.textSize
 import org.maplibre.android.style.layers.PropertyFactory.lineCap
 import org.maplibre.android.style.layers.PropertyFactory.lineColor
 import org.maplibre.android.style.layers.PropertyFactory.lineDasharray
@@ -155,6 +160,7 @@ fun OpenMapPanel(
             style.addImage(PRAYER_STOP_PIN_IMAGE, createPrayerStopPinBitmap())
             style.addImage(MOSQUE_POI_BADGE_IMAGE, createMosquePoiBadgeBitmap())
             style.addImage(YELLOW_CAR_IMAGE, createYellowCarBitmap())
+            style.addImage(TRAFFIC_SIGNAL_IMAGE, createTrafficSignalBitmap())
 
             repeat(MAX_ROUTES) { index ->
                 val sourceId = "route-$index"
@@ -280,6 +286,15 @@ fun OpenMapPanel(
                     circleRadius(8.5f),
                     circleStrokeColor("#FFD600"),
                     circleStrokeWidth(2.4f),
+                )
+            )
+            style.addSource(GeoJsonSource("route-traffic-signals", FeatureCollection.fromFeatures(emptyArray())))
+            style.addLayer(
+                SymbolLayer("route-traffic-signals-layer", "route-traffic-signals").withProperties(
+                    iconImage(TRAFFIC_SIGNAL_IMAGE),
+                    iconSize(0.72f),
+                    iconAllowOverlap(true),
+                    iconIgnorePlacement(true),
                 )
             )
 
@@ -870,6 +885,12 @@ fun OpenMapPanel(
             FeatureCollection.fromFeatures(emptyArray())
         }
         style.getSourceAs<GeoJsonSource>("selected-route-traffic")?.setGeoJson(congestionFc)
+        val signalFeatures = activePlan?.trafficSignalPoints.orEmpty().map { point ->
+            Feature.fromGeometry(Point.fromLngLat(point.longitude, point.latitude))
+        }
+        style.getSourceAs<GeoJsonSource>("route-traffic-signals")?.setGeoJson(
+            FeatureCollection.fromFeatures(signalFeatures),
+        )
     }
 }
 
@@ -899,6 +920,21 @@ private fun createMosquePoiBadgeBitmap(): Bitmap {
     canvas.drawArc(RectF(cx - 8.5f, cy - 5f, cx + 8.5f, cy + 8f), 180f, 180f, true, fg)
     canvas.drawRect(RectF(cx - 9f, cy + 1f, cx + 9f, cy + 8.5f), fg)
     canvas.drawRect(RectF(cx - 1.2f, cy - 10f, cx + 1.2f, cy - 4f), fg)
+    return bmp
+}
+
+private fun createTrafficSignalBitmap(): Bitmap {
+    val size = 64
+    val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bmp)
+    val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; style = Paint.Style.STROKE; strokeWidth = 4f }
+    val housing = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#172033"); style = Paint.Style.FILL }
+    canvas.drawRoundRect(RectF(14f, 4f, 50f, 52f), 10f, 10f, housing)
+    canvas.drawRoundRect(RectF(14f, 4f, 50f, 52f), 10f, 10f, outline)
+    canvas.drawCircle(32f, 16f, 5.5f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#EF4444") })
+    canvas.drawCircle(32f, 28f, 5.5f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#FACC15") })
+    canvas.drawCircle(32f, 40f, 5.5f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#22C55E") })
+    canvas.drawRect(RectF(29f, 51f, 35f, 63f), Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#334155") })
     return bmp
 }
 
@@ -1042,4 +1078,5 @@ private const val MAX_ROUTES = 4
 private const val DESTINATION_PIN_IMAGE = "destination-drop-pin"
 private const val PRAYER_STOP_PIN_IMAGE = "prayer-stop-mosque-pin"
 private const val MOSQUE_POI_BADGE_IMAGE = "mosque-poi-badge"
+private const val TRAFFIC_SIGNAL_IMAGE = "route-traffic-signal"
 internal const val YELLOW_CAR_IMAGE = "navigation-yellow-car"

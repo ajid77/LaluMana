@@ -1,7 +1,7 @@
 # LaluMana?
 
 [![Build LaluMana APK](https://github.com/ajid77/lalumana/actions/workflows/android.yml/badge.svg)](https://github.com/ajid77/lalumana/actions/workflows/android.yml)
-[![Release](https://img.shields.io/badge/Version-v3.5.0-059669.svg)](https://github.com/ajid77/lalumana/releases)
+[![Release](https://img.shields.io/badge/Version-v3.6.0-059669.svg)](https://github.com/ajid77/lalumana/releases)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-green.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Android%20%7C%20Android%20Auto-blue.svg)](#5-sokongan-penuh-android-auto--headunit-reloaded-hur)
 
@@ -11,7 +11,12 @@
 
 ---
 
-## Sorotan Keluaran Utama `v3.5.0` (`versionCode = 350`)
+## Sorotan Keluaran Utama `v3.6.0` (`versionCode = 360`)
+1. **Cadangan Laluan Lebih Peka Lampu Isyarat (`RouteTrafficSignalRepository`):**
+   - Profil **Kurang Simpang** mengira lampu isyarat OpenStreetMap yang dipetakan pada setiap laluan calon dan mengambil kira kiraan tersebut semasa menyusun cadangan, hanya apabila data tersedia untuk semua laluan.
+   - Laluan terpilih memaparkan ikon lampu isyarat dan jumlah anggaran. Kiraan ini mungkin tidak lengkap jika lampu isyarat belum dipetakan dalam OpenStreetMap.
+
+## Sorotan Keluaran `v3.5.0` (`versionCode = 350`)
 1. **Sistem Tema Peta Automatik Siang & Malam (`MapVisualTheme.AUTO_DAY_NIGHT`):**
    - Menjadi mod lalai baharu yang menukar gaya peta OpenStreetMap secara dinamik antara **OSM Cerah (`Positron`)** pada waktu siang dan **OSM Malam (`Dark`)** sebaik memasuki waktu **Maghrib hingga Syuruk JAKIM** lokasi semasa (atau mengikut mod gelap sistem), diselaraskan serentak pada skrin **Telefon** dan **Android Auto** walaupun skrin telefon berada di dalam poket.
    - Kawalan putaran lapisan peta kini menyokong 4 pilihan: **Auto (Siang/Malam)** ➔ **Cerah** ➔ **Malam** ➔ **3D Klasik (`Liberty`)**.
@@ -68,7 +73,7 @@
 - Kesemua tetapan disusun secara rapi di dalam **Ikon Tiga Line Mini** di penjuru atas kiri kepada 3 kategori utama:
   1. **Tetapan:** *Aktifkan Android Auto*, *Skrin sentiasa ON (On/Off)*, *Gaya Peta OpenStreetMap (Auto Siang/Malam / Cerah / Malam / 3D)*, *Profil Laluan Malaysia*, dan *Trafik Live: ON (lalai ON)*.
   2. **Perjalanan:** *Tetapan Mod Musafir* (Definisi Jarak 2 Marhalah, Jamak Takdim, Jamak Takhir, Qasar), *Kaedah Kekerapan Bacaan Doa*, *Audio Amaran* (*Notifikasi Penuh*, *Amaran sahaja*, *Senyap*), *Kajian & Emel Ringkasan Perjalanan (`.PNG` + `.CSV`)*, serta suis *Ikon "Masjid Berdekatan"*.
-  3. **Perihal aplikasi:** Maklumat *Versi `v3.5.0`*, *Dicipta oleh: ajid77*, semakan kemas kini automatik GitHub, dan inspirasi sumber terbuka *Vela Map*.
+  3. **Perihal aplikasi:** Maklumat *Versi `v3.6.0`*, *Dicipta oleh: ajid77*, semakan kemas kini automatik GitHub, dan inspirasi sumber terbuka *Vela Map*.
 - **Petikan Ikonik Bawah Skrin:** Memaparkan baris motivasi dalam fon kecil & *italic*: *"Ijazah terbaik datangnya dari jalanan"*.
 
 ### 2. Fiqh Musafir Pintar, Laluan Singgah Solat & Doa Memulakan Perjalanan
@@ -89,7 +94,7 @@
 
 ## Muat Turun & Pemasangan APK
 
-1. Buka halaman [**GitHub Releases**](https://github.com/ajid77/lalumana/releases) dan muat turun fail APK daripada keluaran terkini **`v3.5.0`**.
+1. Buka halaman [**GitHub Releases**](https://github.com/ajid77/lalumana/releases) dan muat turun fail APK daripada keluaran terkini **`v3.6.0`**.
 2. Pasang pada peranti Android anda, buka **LaluMana?**, dan benarkan akses **Lokasi (Precise)** serta **Notifikasi**.
 
 ### Bina Sendiri Dari Kod Sumber (Build From Source)
@@ -106,13 +111,13 @@ Fail APK dijana di:
 
 ---
 
-## Struktur Modul Kod Sumber (`v3.5.0`)
+## Struktur Modul Kod Sumber (`v3.6.0`)
 
 - `app/src/main/java/my/muslimmaps/MainActivity.kt` — Skrin utama Jetpack Compose, carian hibrid & cip POI OpenStreetMap, 6 bar pil pelaporan pastel jajaran kanan + sub-bar meluncur, pengikat penanda aras `Route A/B/C`, dan aliran ketibaan `Belum Lagi` / `Tamat`.
 - `app/src/main/java/my/muslimmaps/analytics/TripAnalyticsJournal.kt` — Jurnal perjalanan kajian, pelukis kad infografik resolusi tinggi `.PNG` (`Canvas`), penjana dataset perbandingan laluan `.CSV`, dan penghantar emel dwi-lampiran (`ACTION_SEND_MULTIPLE`).
 - `app/src/main/java/my/muslimmaps/report/CommunityHazardRepository.kt` — Definisi 6 kategori insiden rasmi `v3.5.0`, sub-ikon khusus (`Lubang`, `Objek`, `Haiwan`, `Nyata`, `Menyorok`), dan jambatan penyimpanan kekal bagi laporan `Lubang`.
 - `app/src/main/java/my/muslimmaps/ui/` — `LaluManaTheme.kt` (penyelesai waktu siang/malam Maghrib–Syuruk JAKIM & penggalak peta malam), `SystematicMenuDrawer.kt` (menu tiga garisan), `ResizableMapBottomSheet.kt`, dan `V1MajorFeaturesOverlay.kt` (kad ketibaan kompak, kad sinopsis pastel `2x2` + bar perbandingan laluan, speedometer `HAD LAJU` & butang lapisan peta).
-- `app/src/main/java/my/muslimmaps/navigation/` — `OpenMapPanel.kt` (peta MapLibre dengan penukaran automatik `AUTO_DAY_NIGHT`), `RouteModels.kt` (model `SuggestedRouteBenchmark`, `RouteComparisonEntry` & `GuidanceState`), `HabitualRouteManager.kt` (pembelajaran corak laluan manual pemandu & kiraan perbandingan laluan), `OsrmRoutingRepository.kt`, `RoadSpeedLimitRepository.kt`, `UnplottedRoadLearner.kt`, `YellowCar3DPuck.kt`, `DoaKenderaanManager.kt`, dan `NavigationTrackingService.kt`.
+- `app/src/main/java/my/muslimmaps/navigation/` — `OpenMapPanel.kt` (peta MapLibre dengan penukaran automatik `AUTO_DAY_NIGHT` dan ikon lampu isyarat laluan terpilih), `RouteModels.kt` (model `SuggestedRouteBenchmark`, `RouteComparisonEntry` & `GuidanceState`), `RouteTrafficSignalRepository.kt` (anggaran lampu isyarat OpenStreetMap untuk profil Kurang Simpang), `HabitualRouteManager.kt` (pembelajaran corak laluan manual pemandu & kiraan perbandingan laluan), `OsrmRoutingRepository.kt`, `RoadSpeedLimitRepository.kt`, `UnplottedRoadLearner.kt`, `YellowCar3DPuck.kt`, `DoaKenderaanManager.kt`, dan `NavigationTrackingService.kt`.
 - `app/src/main/java/my/muslimmaps/prayer/` — Algoritma *End-of-Time* `PrayerJourneyPlanner`, pemformat 12 jam `TimeFormat12h`, `MalaysiaAstronomicalPrayerFallback`, `JakimZoneResolver`, dan `JakimPrayerTimesRepository`.
 - `app/src/main/java/my/muslimmaps/car/` — Integrasi penuh Android Auto & HUR (`MuslimMapsCarAppService`, `MuslimMapsCarScreen`, `CarMapRenderer`, `CarHudOverlayView`, `CarInProcessNavigator`, `CarIconFactory`, `ReportHazardCarScreen`, `ArrivalAndRerouteCarScreens`, `RoutePreviewCarScreen`, `SearchDestinationCarScreen`, `NearbyMosquesCarScreen`, `PrayerTimesCarScreen`, `CarSettingsScreen`, `SafeCarTemplates`).
 

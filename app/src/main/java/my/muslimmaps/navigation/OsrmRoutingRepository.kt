@@ -108,11 +108,16 @@ class OsrmRoutingRepository(
             }
         }
 
+        // Only query signal data for this profile; keep ordinary route searches fast and light on Overpass.
+        val signalEnriched = if (profile == MalaysiaRouteProfile.LOW_INTERSECTIONS) {
+            RouteTrafficSignalRepository.enrichRoutes(merged)
+        } else merged
         val trafficEnriched = if (GuidanceState.snapshot.liveTrafficOverlayOn) {
-            GoogleLiveTrafficRepository.enrichRoutesWithLiveTraffic(start, end, merged)
+            GoogleLiveTrafficRepository.enrichRoutesWithLiveTraffic(start, end, signalEnriched)
         } else {
-            merged
+            signalEnriched
         }
+        val haveSignalCoverageForAllRoutes = trafficEnriched.all { it.trafficSignalCount != null }
 
         val minDist = trafficEnriched.minOf { it.distanceMeters }.coerceAtLeast(1.0)
         val minTurns = trafficEnriched.minOf { it.turnCount }
@@ -128,7 +133,9 @@ class OsrmRoutingRepository(
                     (p.estimatedFuelLitres + jamPenaltyL) * 1000.0
                 }
                 MalaysiaRouteProfile.LOW_INTERSECTIONS -> {
-                    (p.turnCount * 180.0) + (p.crossTrafficRightTurnCount * 240.0) + p.effectiveDurationSeconds * 0.35
+                    (p.turnCount * 180.0) + (p.crossTrafficRightTurnCount * 240.0) +
+                        (if (haveSignalCoverageForAllRoutes) (p.trafficSignalCount ?: 0) * 30.0 else 0.0) +
+                        p.effectiveDurationSeconds * 0.35
                 }
                 MalaysiaRouteProfile.SHORTEST_NO_TOLL -> {
                     val tollPenaltyM = if (p.hasToll) 6_500.0 else 0.0
@@ -322,7 +329,7 @@ class OsrmRoutingRepository(
         connection.connectTimeout = 9_000
         connection.readTimeout = 14_000
         connection.setRequestProperty("Accept", "application/json")
-        connection.setRequestProperty("User-Agent", "LaluMana/3.5.0 Android (OpenStreetMap routing)")
+        connection.setRequestProperty("User-Agent", "LaluMana/3.6.0 Android (OpenStreetMap routing)")
         try {
             val status = connection.responseCode
             if (status !in 200..299) error("Routing service HTTP $status")
@@ -469,7 +476,7 @@ class OsrmRoutingRepository(
         conn.connectTimeout = 8_500
         conn.readTimeout = 11_000
         conn.setRequestProperty("Accept", "application/json")
-        conn.setRequestProperty("User-Agent", "LaluMana/3.5.0 Android")
+        conn.setRequestProperty("User-Agent", "LaluMana/3.6.0 Android")
         try {
             if (conn.responseCode !in 200..299) return emptyList()
             val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }

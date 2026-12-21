@@ -293,7 +293,7 @@ object TripAnalyticsJournal {
         val pngUri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", pngFile)
         val csvUri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", csvFile)
 
-        val subject = "LaluMana? v3.5.0 - Sinopsis & Perbandingan Laluan (${synopsis.destinationName})"
+        val subject = "LaluMana? v3.6.0 - Sinopsis & Perbandingan Laluan (${synopsis.destinationName})"
         val body = buildSingleSynopsisEmailText(synopsis, dateSlug)
         openMultiAttachmentEmailChooser(context, cleanEmail, subject, body, arrayListOf(pngUri, csvUri))
         "Draf emel kajian dibuka bersama Infografik PNG & Dataset CSV."
@@ -343,7 +343,7 @@ object TripAnalyticsJournal {
         }
         uris += csvUri
 
-        val subject = "LaluMana? v3.5.0 - Laporan Kajian Perjalanan ${summary.periodLabel}"
+        val subject = "LaluMana? v3.6.0 - Laporan Kajian Perjalanan ${summary.periodLabel}"
         val body = buildEmailTextReport(summary)
         openMultiAttachmentEmailChooser(context, cleanEmail, subject, body, uris)
         "Draf emel kajian (${summary.tripsCount} perjalanan) berserta Grafik PNG & CSV dibuka."
@@ -546,7 +546,7 @@ object TripAnalyticsJournal {
             color = Color.parseColor("#64748B")
             textSize = 24f
         }
-        canvas.drawText("Dijana automatik oleh Smart Route Engine LaluMana? v3.5.0 • github.com/ajid77/LaluMana", 92f, height - 80f, footerP)
+        canvas.drawText("Dijana automatik oleh Smart Route Engine LaluMana? v3.6.0 • github.com/ajid77/LaluMana", 92f, height - 80f, footerP)
 
         FileOutputStream(outFile).use { fos ->
             bmp.compress(Bitmap.CompressFormat.PNG, 100, fos)
@@ -559,7 +559,7 @@ object TripAnalyticsJournal {
         val elMin = (s.totalElapsedSeconds / 60L).coerceAtLeast(1L)
         val movMin = (s.movingDurationSeconds / 60L).coerceAtLeast(1L)
         val sb = StringBuilder()
-        sb.appendLine("SINOPSIS & KAJIAN PERBANDINGAN LALUAN - LALUMANA? v3.5.0")
+        sb.appendLine("SINOPSIS & KAJIAN PERBANDINGAN LALUAN - LALUMANA? v3.6.0")
         sb.appendLine("Tarikh: $dateLabel | Destinasi: ${s.destinationName}")
         sb.appendLine("==========================================================")
         sb.appendLine("• Laluan Dipilih     : ${s.chosenRouteLabel}${if (s.patternLearned) " [Corak Dipelajari]" else ""}")
@@ -592,7 +592,7 @@ object TripAnalyticsJournal {
             return String.format(Locale.US, "%d:%02d:%02d", h, m, rem)
         }
         val sb = StringBuilder()
-        sb.appendLine("LAPORAN KAJIAN PERJALANAN & PERBANDINGAN LALUAN - LALUMANA? v3.5.0")
+        sb.appendLine("LAPORAN KAJIAN PERJALANAN & PERBANDINGAN LALUAN - LALUMANA? v3.6.0")
         sb.appendLine("Tempoh Kajian: ${s.periodLabel}")
         sb.appendLine("==================================================================")
         sb.appendLine("1. RINGKASAN AGREGAT:")

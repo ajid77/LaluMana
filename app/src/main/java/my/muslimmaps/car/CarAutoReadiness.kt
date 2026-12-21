@@ -101,7 +101,7 @@ object CarAutoReadiness {
 
             val sourceApk = File(context.applicationInfo.sourceDir)
             val shareDir = File(context.cacheDir, "share_apk").apply { mkdirs() }
-            val outApk = File(shareDir, "LaluMana-v3.5.0-car.apk")
+            val outApk = File(shareDir, "LaluMana-v3.6.0-car.apk")
             sourceApk.inputStream().use { input ->
                 outApk.outputStream().use { output -> input.copyTo(output) }
             }

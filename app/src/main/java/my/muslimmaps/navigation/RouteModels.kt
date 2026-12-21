@@ -236,6 +236,8 @@ data class RoutePlan(
     val crossTrafficRightTurnCount: Int = 0,
     val estimatedFuelLitres: Double = 0.0,
     val practicalityNote: String? = null,
+    val trafficSignalCount: Int? = null,
+    val trafficSignalPoints: List<RoutePoint> = emptyList(),
 ) {
     val effectiveDurationSeconds: Double
         get() = durationInTrafficSeconds?.takeIf { it > 0.0 } ?: durationSeconds
