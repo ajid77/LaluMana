@@ -41,6 +41,7 @@ import my.muslimmaps.report.CommunityRoadReport
 import my.muslimmaps.safety.MalaysiaSafetyAlertRepository
 import my.muslimmaps.safety.SafetyVerificationPrompt
 import my.muslimmaps.traffic.GoogleLiveTrafficRepository
+import my.muslimmaps.traffic.GoogleRoutesV2Client
 import java.util.Locale
 
 class NavigationTrackingService : Service() {
@@ -67,6 +68,7 @@ class NavigationTrackingService : Service() {
     private var lastRerouteMillis = 0L
     private var lastOffRouteRerouteElapsedMs = 0L
     private var lastTrafficRecheckMillis = 0L
+    private var lastJamDetourSuggestedMillis = 0L
     private var isRecheckingTraffic = false
     private var cachedRouteRef: RoutePlan? = null
     private var stepGeometryIndices: IntArray = IntArray(0)
@@ -867,18 +869,61 @@ class NavigationTrackingService : Service() {
             )
         )
 
+        val trafficRecheckIntervalMs = if (GoogleRoutesV2Client.isConfigured()) 90_000L else 120_000L
         if (old.liveTrafficOverlayOn && !isRerouting && !isRecheckingTraffic &&
-            remainingMeters > 1_500.0 && nowWallMs - lastTrafficRecheckMillis > 120_000L
+            remainingMeters > 1_500.0 && nowWallMs - lastTrafficRecheckMillis > trafficRecheckIntervalMs
         ) {
             isRecheckingTraffic = true
             lastTrafficRecheckMillis = nowWallMs
             serviceScope.launch {
-                val upgraded = withContext(Dispatchers.IO) {
-                    GoogleLiveTrafficRepository.recheckActiveRouteTraffic(rawHere, route)
+                val (upgraded, fasterDetours) = withContext(Dispatchers.IO) {
+                    val up = GoogleLiveTrafficRepository.recheckActiveRouteTraffic(rawHere, route)
+                    val detours = if (
+                        GoogleRoutesV2Client.isConfigured() &&
+                        !route.isPrayerStopRoute &&
+                        (up?.trafficGrade == LiveTrafficGrade.HEAVY || (up?.trafficDelaySeconds ?: 0.0) >= 360.0) &&
+                        nowWallMs - lastJamDetourSuggestedMillis > 300_000L
+                    ) {
+                        runCatching {
+                            GoogleRoutesV2Client.computeTrafficAwareRoutes(
+                                origin = rawHere,
+                                destination = route.destination,
+                                destinationName = route.destinationName,
+                                computeAlternatives = true,
+                            )
+                        }.getOrDefault(emptyList())
+                    } else emptyList()
+                    up to detours
                 }
                 if (upgraded != null && GuidanceState.snapshot.active && GuidanceState.snapshot.route === route) {
                     cachedRouteRef = upgraded
                     GuidanceState.upgradeActiveRouteTraffic(upgraded)
+
+                    val curRemSec = GuidanceState.snapshot.remainingDurationSeconds.toDouble()
+                    val fastestAlt = fasterDetours.minByOrNull { it.effectiveDurationSeconds }
+                    if (fastestAlt != null && curRemSec - fastestAlt.effectiveDurationSeconds >= 360.0 &&
+                        GuidanceState.snapshot.mandatoryRerouteNotice == null
+                    ) {
+                        lastJamDetourSuggestedMillis = nowWallMs
+                        val saveMins = ((curRemSec - fastestAlt.effectiveDurationSeconds) / 60.0).toInt()
+                        GuidanceState.publishAdvisoryRerouteNotice(
+                            MandatoryRerouteNotice(
+                                id = nowWallMs,
+                                reasonTitle = "Kesesakan Teruk Di Hadapan (Jimat ~$saveMins min)",
+                                reasonDetail = "Google Routes mengesan jalan alternatif lebih lancar yang menjimatkan kira-kira $saveMins minit:",
+                                alternativeRoutes = fasterDetours.take(3),
+                                appliedRouteIndex = -1,
+                                isAdvisoryOnlyForHabitual = true,
+                            )
+                        )
+                        if (!doaInProgress) {
+                            speakInstruction(
+                                "Heavy traffic ahead. A faster route saving $saveMins minutes is available.",
+                                "nav-jam-detour",
+                                isAlert = true,
+                            )
+                        }
+                    }
                 }
                 isRecheckingTraffic = false
             }
@@ -994,7 +1039,7 @@ class NavigationTrackingService : Service() {
                     preserveBadge = oldRoute.routeBadge,
                     preserveNote = oldRoute.prayerStopDetail,
                 )
-                if (GuidanceState.snapshot.liveTrafficOverlayOn) {
+                if (GuidanceState.snapshot.liveTrafficOverlayOn && fetched.durationInTrafficSeconds == null) {
                     withContext(Dispatchers.IO) {
                         GoogleLiveTrafficRepository.enrichRoutesWithLiveTraffic(
                             origin = here,

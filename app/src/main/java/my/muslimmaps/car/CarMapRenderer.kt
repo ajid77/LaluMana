@@ -342,7 +342,7 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
             map.setStyle(Style.Builder().fromUri(styleUrl)) { style ->
                 runCatching {
                     val trafficTiles = TileSet("2.2.0", GoogleLiveTrafficRepository.TRAFFIC_TILE_URL).apply {
-                        maxZoom = 16f
+                        maxZoom = 18f
                     }
                     style.addSource(RasterSource(CAR_TRAFFIC_SRC, trafficTiles, 256))
                     val trafficLayer = RasterLayer(CAR_TRAFFIC_LAYER, CAR_TRAFFIC_SRC).withProperties(
@@ -412,7 +412,7 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
                     style.addSource(GeoJsonSource("car-route-traffic-src", FeatureCollection.fromFeatures(emptyArray())))
                     style.addLayer(
                         LineLayer("car-route-traffic-layer", "car-route-traffic-src").withProperties(
-                            lineColor("#DC2626"),
+                            lineColor(Expression.toColor(Expression.get("trafficColor"))),
                             lineWidth(carFullFillW),
                             lineCap(Property.LINE_CAP_ROUND),
                             lineJoin(Property.LINE_JOIN_ROUND)
@@ -786,7 +786,8 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
             val style = map.style ?: return@runOnMain
 
             style.getLayer(CAR_TRAFFIC_LAYER)?.setProperties(
-                visibility(if (state.liveTrafficOverlayOn && !state.active) Property.VISIBLE else Property.NONE)
+                visibility(if (state.liveTrafficOverlayOn) Property.VISIBLE else Property.NONE),
+                rasterOpacity(if (state.active) 0.56f else 0.68f),
             )
 
             val nowMs = System.currentTimeMillis()

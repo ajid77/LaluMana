@@ -360,7 +360,7 @@ internal object CarInProcessNavigator {
                     preserveBadge = oldRoute.routeBadge,
                     preserveNote = oldRoute.prayerStopDetail,
                 )
-                if (GuidanceState.snapshot.liveTrafficOverlayOn) {
+                if (GuidanceState.snapshot.liveTrafficOverlayOn && fetched.durationInTrafficSeconds == null) {
                     withContext(Dispatchers.IO) {
                         GoogleLiveTrafficRepository.enrichRoutesWithLiveTraffic(
                             origin = here,

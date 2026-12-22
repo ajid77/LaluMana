@@ -143,11 +143,11 @@ fun OpenMapPanel(
     fun configureOpenMapStyle(ready: MapLibreMap, theme: MapVisualTheme) {
         ready.setStyle(Style.Builder().fromUri(theme.styleUrl)) { style ->
             val trafficTileSet = TileSet("2.2.0", GoogleLiveTrafficRepository.TRAFFIC_TILE_URL).apply {
-                maxZoom = 16f
+                maxZoom = 18f
             }
             style.addSource(RasterSource("google-traffic-src", trafficTileSet, 256))
             val googleTrafficLayer = RasterLayer("google-traffic-layer", "google-traffic-src").withProperties(
-                rasterOpacity(if (latestNavActive) 0.43f else if (theme.isDark) 0.76f else 0.66f),
+                rasterOpacity(if (latestNavActive) 0.58f else if (theme.isDark) 0.76f else 0.66f),
                 rasterFadeDuration(800f),
                 visibility(if (latestLiveTraffic) Property.VISIBLE else Property.NONE),
             )
@@ -887,7 +887,7 @@ fun OpenMapPanel(
         )
         style.getLayer("google-traffic-layer")?.setProperties(
             visibility(if (liveTrafficEnabled) Property.VISIBLE else Property.NONE),
-            rasterOpacity(if (navigationActive) 0.43f else if (mapTheme.isDark) 0.76f else 0.66f),
+            rasterOpacity(if (navigationActive) 0.58f else if (mapTheme.isDark) 0.76f else 0.66f),
         )
         val congestionFc = if (liveTrafficEnabled && activePlan != null && activePlan.trafficSpans.isNotEmpty()) {
             GoogleLiveTrafficRepository.buildCongestionFeatureCollection(

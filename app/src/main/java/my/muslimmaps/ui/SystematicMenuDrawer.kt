@@ -38,8 +38,10 @@ import my.muslimmaps.offline.DownloadedOfflinePackInfo
 import my.muslimmaps.offline.MalaysiaOfflineMapManager
 import my.muslimmaps.navigation.HabitualRouteManager
 import my.muslimmaps.navigation.MalaysiaRouteProfile
+import my.muslimmaps.navigation.RoutePoint
 import my.muslimmaps.places.FavouritePlacesRepository
 import my.muslimmaps.places.GoogleHybridSearchEngine
+import my.muslimmaps.traffic.GoogleRoutesV2Client
 import my.muslimmaps.places.SearchHistoryRepository
 import my.muslimmaps.safety.MalaysiaSafetyAlertRepository
 import my.muslimmaps.safety.SafetyAlertCategory
@@ -679,13 +681,20 @@ fun SystematicMiniMenuDrawer(
                         }
 
                         SubMenuAccordionItem(
-                            title = "Carian Hibrid Google Maps + OSM",
-                            valueSummary = if (nativeGoogleOn) "Google Geocoder Aktif${if (googleApiKeyDraft.length >= 20) " + Places API" else ""}" else "OSM Sahaja",
+                            title = "Google Routes API v2 (Trafik Live) & Places",
+                            valueSummary = when {
+                                googleApiKeyDraft.trim().length >= 20 -> "Routes API v2 (Elak Jem) + Places Aktif"
+                                nativeGoogleOn -> "Google Geocoder Aktif (Tanpa API Key)"
+                                else -> "OSM + OSRM Sahaja"
+                            },
                             expanded = openGoogleSearchSub,
                             onToggle = { openGoogleSearchSub = !openGoogleSearchSub },
                         ) {
+                            var testingRoutesKey by remember { mutableStateOf(false) }
+                            var routesTestResult by remember { mutableStateOf<String?>(null) }
+
                             Text(
-                                text = "Gabungkan pangkalan data lokasi Google (termasuk pautan Share Google Maps maps.app.goo.gl) bersama pangkalan data Offline OpenStreetMap Malaysia.",
+                                text = "Masukkan kunci Google Cloud (Routes API + Places API) untuk mengaktifkan penghalaan elak jem masa nyata (TRAFFIC_AWARE_OPTIMAL), warna trafik Oren/Merah tepat di atas peta & carian lokasi hibrid.",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color(0xFF065F46),
                                 softWrap = true,
@@ -713,13 +722,55 @@ fun SystematicMiniMenuDrawer(
                                 value = googleApiKeyDraft,
                                 onValueChange = { nextKey ->
                                     googleApiKeyDraft = nextKey
+                                    routesTestResult = null
                                     GoogleHybridSearchEngine.saveGoogleApiKey(context, nextKey)
                                 },
                                 singleLine = true,
-                                label = { Text("Google Places API Key (Pilihan BYOK)", style = MaterialTheme.typography.labelSmall) },
-                                placeholder = { Text("AIzaSy... (Kosongkan jika guna mod percuma)", style = MaterialTheme.typography.labelSmall) },
+                                label = { Text("Google Routes v2 & Places API Key (BYOK)", style = MaterialTheme.typography.labelSmall) },
+                                placeholder = { Text("AIzaSy... (Kosongkan jika guna OSRM percuma)", style = MaterialTheme.typography.labelSmall) },
                                 modifier = Modifier.fillMaxWidth(),
                             )
+                            if (googleApiKeyDraft.trim().length >= 20) {
+                                FilledTonalButton(
+                                    enabled = !testingRoutesKey,
+                                    onClick = {
+                                        testingRoutesKey = true
+                                        routesTestResult = "Menguji sambungan ke Google Routes API v2..."
+                                        val samplePt = currentGpsLocation?.let { RoutePoint(it.latitude, it.longitude) }
+                                        drawerScope.launch {
+                                            val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                                GoogleRoutesV2Client.testApiKeyConnection(googleApiKeyDraft, samplePt)
+                                            }
+                                            routesTestResult = res.fold(
+                                                onSuccess = { msg ->
+                                                    onStatusBannerMessage(msg)
+                                                    msg
+                                                },
+                                                onFailure = { err ->
+                                                    "Ralat API: ${err.localizedMessage ?: "Sila semak tetapan Routes API di Google Cloud"}"
+                                                },
+                                            )
+                                            testingRoutesKey = false
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = if (testingRoutesKey) "Menguji Routes API v2..." else "Uji Sambungan Google Routes API v2",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
+                            routesTestResult?.let { msg ->
+                                Text(
+                                    text = msg,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (msg.startsWith("Berjaya")) Color(0xFF065F46) else Color(0xFFB91C1C),
+                                    softWrap = true,
+                                )
+                            }
                         }
 
                         SubMenuAccordionItem(

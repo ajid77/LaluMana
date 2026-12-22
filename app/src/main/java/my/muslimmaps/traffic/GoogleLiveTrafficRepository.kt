@@ -112,6 +112,56 @@ object GoogleLiveTrafficRepository {
         val waypoints = listOfNotNull(activePlan.prayerStopPoint?.takeIf {
             activePlan.isPrayerStopRoute && GeoMath.distanceMeters(here, it) > 250.0
         })
+
+        // 1. Jika Google Routes API v2 (BYOK) dikonfigurasi, dapatkan trafik rasmi masa nyata terlebih dahulu
+        if (GoogleRoutesV2Client.isConfigured()) {
+            val v2Plans = runCatching {
+                GoogleRoutesV2Client.computeTrafficAwareRoutes(
+                    origin = here,
+                    destination = activePlan.destination,
+                    destinationName = activePlan.destinationName,
+                    intermediates = waypoints,
+                    computeAlternatives = true,
+                    avoidTolls = !activePlan.hasToll && activePlan.routeBadge.contains("Elak Tol", ignoreCase = true),
+                    pitstopMosqueName = activePlan.prayerStopMosqueName,
+                )
+            }.getOrDefault(emptyList())
+
+            if (v2Plans.isNotEmpty()) {
+                val nearestIdx = if (activePlan.geometry.isNotEmpty()) {
+                    activePlan.geometry.indices.minByOrNull { GeoMath.distanceMeters(here, activePlan.geometry[it]) } ?: 0
+                } else 0
+                val aheadSlice = if (nearestIdx < activePlan.geometry.size - 1) {
+                    activePlan.geometry.subList(nearestIdx, activePlan.geometry.size)
+                } else activePlan.geometry
+
+                val bestV2 = v2Plans.minByOrNull { cand ->
+                    averageSampleDistanceMeters(aheadSlice, cand.geometry)
+                }
+                if (bestV2 != null) {
+                    val traveledFrac = if (activePlan.geometry.size > 1) {
+                        (nearestIdx.toFloat() / activePlan.geometry.lastIndex.toFloat()).coerceIn(0f, 0.98f)
+                    } else 0f
+                    val remFrac = (1f - traveledFrac).coerceAtLeast(0.02f)
+                    val liveAheadSec = bestV2.effectiveDurationSeconds
+                    val scaledFullTrafficSec = if (remFrac > 0.05f) liveAheadSec / remFrac.toDouble() else activePlan.effectiveDurationSeconds
+                    val mappedSpans = bestV2.trafficSpans.mapNotNull { sp ->
+                        if (sp.level < 2) return@mapNotNull null
+                        val globalS = (traveledFrac + sp.startFraction * remFrac).coerceIn(0f, 1f)
+                        val globalE = (traveledFrac + sp.endFraction * remFrac).coerceIn(0f, 1f)
+                        if (globalE - globalS < 0.002f) null else TrafficCongestionSpan(globalS, globalE, sp.level)
+                    }
+                    return activePlan.copy(
+                        durationInTrafficSeconds = scaledFullTrafficSec,
+                        trafficDelaySeconds = bestV2.trafficDelaySeconds,
+                        trafficGrade = bestV2.trafficGrade,
+                        trafficSpans = mappedSpans,
+                    )
+                }
+            }
+        }
+
+        // 2. Fallback tanpa API Key
         val candidates = runCatching {
             fetchGoogleTrafficCandidates(here, activePlan.destination, waypoints)
         }.getOrDefault(emptyList())
@@ -173,7 +223,8 @@ object GoogleLiveTrafficRepository {
 
         val features = ArrayList<Feature>(spans.size)
         for (span in spans) {
-            if (span.level < 1) continue
+            // Biarkan trafik lancar (level 1) kekal warna laluan asal (Biru / Zamrud); tindih Oren & Merah untuk sesak sahaja!
+            if (span.level < 2) continue
             val sFrac = maxOf(span.startFraction, traveledFraction).coerceIn(0f, 1f)
             val eFrac = span.endFraction.coerceIn(0f, 1f)
             if (eFrac - sFrac < 0.002f) continue
@@ -183,10 +234,9 @@ object GoogleLiveTrafficRepository {
             val slicePts = slicePolylineByMeters(geometry, cumMeters, startM, endM)
             if (slicePts.size >= 2) {
                 val colorHex = when {
-                    span.level <= 1 -> "#22C55E" // Light
-                    span.level == 2 -> "#F59E0B" // Moderate
-                    span.level == 3 -> "#EF4444" // Heavy
-                    else -> "#991B1B" // Very heavy
+                    span.level == 2 -> "#F97316" // Trafik Perlahan / Sederhana (Oren Terang)
+                    span.level == 3 -> "#DC2626" // Trafik Sesak / Jam (Merah Terang)
+                    else -> "#991B1B"            // Sesak Sangat Teruk (Merah Gelap)
                 }
                 val line = LineString.fromLngLats(slicePts.map { Point.fromLngLat(it.longitude, it.latitude) })
                 features += Feature.fromGeometry(line).apply {
