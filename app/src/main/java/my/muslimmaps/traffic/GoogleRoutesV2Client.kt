@@ -220,7 +220,7 @@ object GoogleRoutesV2Client {
                 false
             } else {
                 val tollInfoPresent = routeObj.optJSONObject("travelAdvisory")?.optJSONObject("tollInfo") != null
-                val roadSuggestsHighway = Regex("\\bE\\d+\\b").containsMatchIn(description) ||
+                val roadSuggestsHighway = Regex("""\bE\d+\b""").containsMatchIn(description) ||
                     steps.any { s ->
                         s.road.startsWith("E") && s.road.drop(1).takeWhile(Char::isDigit).isNotEmpty() ||
                             s.road.contains("Lebuhraya", ignoreCase = true) ||
@@ -368,9 +368,9 @@ object GoogleRoutesV2Client {
                     ?: geometry.first()
                 val navInst = sObj.optJSONObject("navigationInstruction")
                 val rawInstr = navInst?.optString("instructions")
-                    ?.replace("
-", " ")
-                    ?.replace(Regex("\s+"), " ")
+                    ?.replace('\n', ' ')
+                    ?.replace('\r', ' ')
+                    ?.replace(Regex("""\s+"""), " ")
                     ?.trim()
                     .orEmpty()
                 val googleManeuver = navInst?.optString("maneuver").orEmpty()
@@ -451,8 +451,8 @@ object GoogleRoutesV2Client {
     private fun extractRoadNameFromInstruction(instr: String): String {
         if (instr.isBlank()) return ""
         val patterns = listOf(
-            Regex("(?:onto|along|on|toward|towards|via)\s+([^,.]+)", RegexOption.IGNORE_CASE),
-            Regex("Take\s+(?:exit\s+\S+\s+for\s+)?([^,.]+)", RegexOption.IGNORE_CASE),
+            Regex("""(?:onto|along|on|toward|towards|via)\s+([^,.]+)""", RegexOption.IGNORE_CASE),
+            Regex("""Take\s+(?:exit\s+\S+\s+for\s+)?([^,.]+)""", RegexOption.IGNORE_CASE),
         )
         for (pat in patterns) {
             val m = pat.find(instr)

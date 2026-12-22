@@ -11,6 +11,7 @@ import java.net.URLEncoder
 import java.util.Locale
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 import kotlin.math.cos
 
@@ -83,7 +84,7 @@ class OsrmRoutingRepository(
     ): List<RoutePlan> {
         val useGoogleV2 = GoogleRoutesV2Client.isConfigured()
         val executor = Executors.newFixedThreadPool(if (useGoogleV2) 6 else 4)
-        val googleStdFuture = if (useGoogleV2) {
+        val googleStdFuture: Future<List<RoutePlan>>? = if (useGoogleV2) {
             executor.submit(Callable {
                 runCatching {
                     GoogleRoutesV2Client.computeTrafficAwareRoutes(
@@ -96,7 +97,7 @@ class OsrmRoutingRepository(
                 }.getOrDefault(emptyList())
             })
         } else null
-        val googleNoTollFuture = if (useGoogleV2) {
+        val googleNoTollFuture: Future<List<RoutePlan>>? = if (useGoogleV2) {
             executor.submit(Callable {
                 val straightKm = GeoMath.distanceMeters(start, end) / 1000.0
                 if (straightKm >= 4.0 || profile == MalaysiaRouteProfile.SHORTEST_NO_TOLL) {
