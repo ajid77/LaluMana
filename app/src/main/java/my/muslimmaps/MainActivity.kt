@@ -93,6 +93,7 @@ import my.muslimmaps.navigation.AppUiDarkMode
 import my.muslimmaps.navigation.HabitualRouteManager
 import my.muslimmaps.navigation.MapVisualTheme
 import my.muslimmaps.navigation.UnplottedRoadLearner
+import my.muslimmaps.report.SupabaseCommunityRoadRepository
 import my.muslimmaps.navigation.MalaysiaRouteProfile
 import my.muslimmaps.navigation.RoadSpeedLimitRepository
 import my.muslimmaps.places.FavouriteCategory
@@ -1000,6 +1001,18 @@ private fun LaluManaHome(
         while (true) {
             SupabaseCommunityReportRepository.sync(context).onSuccess {
                 reports = CommunityHazardRepository.readActiveReports(context)
+            }
+            SupabaseCommunityRoadRepository.sync(context).onSuccess { sharedRoads ->
+                val merged = LinkedHashMap<String, my.muslimmaps.navigation.LearnedCommunityRoad>()
+                (UnplottedRoadLearner.loadAllVerifiedCommunityRoads(context) + sharedRoads).forEach { road ->
+                    val previous = merged[road.id]
+                    merged[road.id] = when {
+                        previous == null -> road
+                        road.serverId != null -> road
+                        else -> road.copy(serverId = previous.serverId, accessStatus = previous.accessStatus)
+                    }
+                }
+                verifiedUnplottedRoads = merged.values.toList()
             }
             delay(120_000L)
         }

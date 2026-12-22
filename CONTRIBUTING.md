@@ -5,7 +5,7 @@ Terima kasih kerana berminat untuk sama-sama membangunkan **LaluMana?** — apli
 ## Bidang Sumbangan Utama yang Dialu-alukan
 
 1. **Modularisasi Seni Bina Kod (MVVM / Jetpack Compose)**
-   - Memecahkan komponen UI dalam `MainActivity.kt` kepada fail berasingan yang bersih (`ui/search/`, `ui/navigation/`, `ui/prayer/`, `viewmodel/`).
+   - Pecahkan `MainActivity.kt` sedikit demi sedikit mengikut aliran (`ui/search/`, `ui/routes/`, `ui/navigation/`, `ui/reports/`, `viewmodel/`). Elakkan perubahan besar yang mengubah tingkah laku dalam satu PR.
 2. **Enjin Penghalaan & Carian Malaysia**
    - Integrasi Valhalla / OSRM tempatan, panduan lorong (*lane guidance*), had laju jalan, dan sokongan peta luar talian (PMTiles/MBTiles).
 3. **Ciri Khas Pemandu Muslim**
@@ -53,10 +53,11 @@ Terima kasih kerana berminat untuk sama-sama membangunkan **LaluMana?** — apli
 
 - **Pengekodan Fail Sumber Kotlin (`.kt`):** Kekalkan aksara ASCII bersih atau gunakan ikon vektor (`ImageVector` / `Canvas`) bagi mengelakkan isu *mojibake* rentas sistem operasi Windows/Linux/macOS.
 - **Jangan Komit Fail Rahsia / Binaan:** Jangan sekali-kali memasukkan `local.properties`, `*.keystore`, `*.jks`, folder `.gradle/`, atau `build/` ke dalam PR.
+- **Jangan sertakan kelayakan peribadi:** Jangan hantar kunci Google Places, token, atau fail konfigurasi peribadi dalam kod, tangkapan skrin, logcat, atau fail sandaran contoh.
 - **Patuhi Had Pelayan Komuniti:** Jangan letakkan panggilan pukal (*bulk/looping requests*) ke pelayan awam OSM Nominatim, Overpass, atau OSRM demo. Gunakan *cache* dan *debounce* yang disediakan.
 - **Keselamatan Pemandu Android Auto:** Sebarang perubahan pada modul `car/` mestilah mematuhi kekangan templat `androidx.car.app` (cth: `NavigationTemplate` hanya membenarkan maksimum 4 tindakan dan maksimum 1 tajuk teks pada `ActionStrip`).
 
 ### Aliran Kerja PR
 1. Cipta *branch* baharu: `git checkout -b feat/nama-ciri-anda`
-2. Uji binaan tempatan dengan `./gradlew :app:assembleDebug`
-3. Hantar *Pull Request* ke *branch* `main` berserta penerangan ringkas dan tangkapan skrin (jika melibatkan perubahan UI).
+2. Bina APK debug secara tempatan dengan `./gradlew :app:assembleDebug` dan uji perubahan pada peranti atau emulator yang sesuai.
+3. Hantar *Pull Request* ke *branch* `main` berserta penerangan ringkas, langkah semakan, dan tangkapan skrin (jika melibatkan perubahan UI).

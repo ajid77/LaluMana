@@ -22,6 +22,9 @@ object SupabaseCommunityReportRepository {
     val isConfigured: Boolean
         get() = BuildConfig.SUPABASE_URL.isNotBlank() && BuildConfig.SUPABASE_PUBLISHABLE_KEY.isNotBlank()
 
+    internal fun accessToken(context: Context): String = ensureSession(context.applicationContext).accessToken
+    internal fun userId(context: Context): String = ensureSession(context.applicationContext).userId
+
     suspend fun sync(context: Context): Result<List<CommunityRoadReport>> = withContext(Dispatchers.IO) {
         runCatching {
             check(isConfigured) { "Supabase belum dikonfigurasi dalam binaan ini." }

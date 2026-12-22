@@ -22,7 +22,22 @@ data class LearnedCommunityRoad(
     val avgSpeedKmh: Int,
     val isVerified: Boolean,
     val updatedAtMs: Long,
+    val firstObservedAtMs: Long = updatedAtMs,
+    val accessStatus: CommunityRoadAccessStatus = CommunityRoadAccessStatus.UNKNOWN,
+    val serverId: String? = null,
 )
+
+enum class CommunityRoadAccessStatus {
+    UNKNOWN,
+    PRIVATE,
+    ACCESS_REQUIRED,
+    NO_ACCESS;
+
+    companion object {
+        fun fromRaw(raw: String?): CommunityRoadAccessStatus =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: UNKNOWN
+    }
+}
 
 object UnplottedRoadLearner {
     const val PREFS_NAME = "lalumana_unplotted_roads"
@@ -138,6 +153,7 @@ object UnplottedRoadLearner {
                 avgSpeedKmh = avgSpd,
                 isVerified = 1 >= reqPasses,
                 updatedAtMs = now,
+                firstObservedAtMs = now,
             )
             localList.add(0, fresh)
         }
@@ -151,8 +167,6 @@ object UnplottedRoadLearner {
         synchronized(this) {
             cachedVerifiedRoads?.let { return it }
             val appCtx = context.applicationContext
-            val reqPasses = getRequiredPasses(appCtx)
-
             val assetList = runCatching {
                 val raw = appCtx.assets.open(ASSET_FILE).bufferedReader(Charsets.UTF_8).use { it.readText() }
                 parseRoadsJsonArray(JSONObject(raw).optJSONArray("roads"), forceVerified = true)
@@ -165,7 +179,8 @@ object UnplottedRoadLearner {
                 }.getOrDefault(emptyList())
             } else emptyList()
 
-            val localVerified = readLocalLearnedRoads(appCtx).filter { it.isVerified || it.passCount >= reqPasses }
+            // First-drive observations are useful community map segments; repeat count is metadata.
+            val localVerified = readLocalLearnedRoads(appCtx)
 
             val byId = LinkedHashMap<String, LearnedCommunityRoad>()
             for (r in assetList) byId[r.id] = r
@@ -297,6 +312,9 @@ object UnplottedRoadLearner {
                     .put("avgSpeedKmh", r.avgSpeedKmh)
                     .put("verified", r.isVerified)
                     .put("updatedMs", r.updatedAtMs)
+                    .put("firstObservedMs", r.firstObservedAtMs)
+                    .put("accessStatus", r.accessStatus.name)
+                    .put("serverId", r.serverId)
                     .put("coords", ptsArr)
             )
         }
@@ -327,6 +345,9 @@ object UnplottedRoadLearner {
                         avgSpeedKmh = o.optInt("avgSpeedKmh", 35),
                         isVerified = forceVerified || o.optBoolean("verified", false),
                         updatedAtMs = o.optLong("updatedMs", 0L),
+                        firstObservedAtMs = o.optLong("firstObservedMs", o.optLong("updatedMs", 0L)),
+                        accessStatus = CommunityRoadAccessStatus.fromRaw(o.optString("accessStatus")),
+                        serverId = o.optString("serverId").takeIf { it.isNotBlank() },
                     )
                 )
             }

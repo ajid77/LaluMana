@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- Do not copy anonymous Supabase session tokens to device cloud backup. -->
+    <exclude domain="sharedpref" path="supabase_community_reports.xml" />
+</full-backup-content>
