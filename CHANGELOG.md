@@ -1,5 +1,14 @@
 # Nota keluaran
 
+## 4.3.1
+
+- Cadangan destinasi mengikut waktu rutin: Pejabat pada hari bekerja (6:00–9:00 pagi dan 1:30–2:30 petang) dan Rumah pada 4:00–6:00 petang.
+- Amaran komuniti hanya diumumkan atau mencetuskan lencongan apabila arah laporan sepadan dengan aliran laluan; laporan lama tanpa arah kekal disokong.
+- Menambah jenis amaran **Kerja Pembaikan Jalan**.
+- Lokasi dan arah laporan diambil ketika butang segi tiga amaran ditekan, sebelum pemilihan kategori.
+- Paparan versi aplikasi menggunakan nombor versi binaan semasa.
+- Untuk pemasangan Supabase sedia ada, jalankan semula `supabase/community_reports.sql` bagi menambah sokongan arah laporan dan `ROAD_WORKS`.
+
 ## 4.2.0
 
 - Road Learner menyegerakkan segmen jalan yang dipermudahkan melalui Supabase dengan ID klien stabil.

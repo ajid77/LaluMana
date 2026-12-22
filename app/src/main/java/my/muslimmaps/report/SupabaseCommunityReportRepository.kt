@@ -47,13 +47,14 @@ object SupabaseCommunityReportRepository {
                     .put("sub_option_id", report.optString("subOptionId"))
                     .put("latitude", report.optDouble("lat"))
                     .put("longitude", report.optDouble("lon"))
+                    .put("bearing_degrees", report.optDouble("bearingDegrees").takeIf { report.has("bearingDegrees") && it.isFinite() })
                 request(session.accessToken, "POST", "/rest/v1/community_reports?on_conflict=id", row.toString(), "resolution=ignore-duplicates,return=minimal")
             }
             val now = URLEncoder.encode(Instant.now().toString(), Charsets.UTF_8.name())
             val raw = request(
                 session.accessToken,
                 "GET",
-                "/rest/v1/community_reports?select=id,hazard_id,sub_option_id,latitude,longitude,created_at,expires_at,yes_count,no_count&expires_at=gt.$now&order=created_at.desc&limit=1000",
+                "/rest/v1/community_reports?select=id,hazard_id,sub_option_id,latitude,longitude,bearing_degrees,created_at,expires_at,yes_count,no_count&expires_at=gt.$now&order=created_at.desc&limit=1000",
             )
             val rows = JSONArray(raw)
             val reports = buildList {
@@ -74,6 +75,7 @@ object SupabaseCommunityReportRepository {
                             reporterTag = "Laporan komuniti · ${row.optInt("yes_count")} pengesahan",
                             yesVotes = row.optInt("yes_count"),
                             noVotes = row.optInt("no_count"),
+                            bearingDegrees = if (row.isNull("bearing_degrees")) null else row.optDouble("bearing_degrees").toFloat(),
                         )
                     )
                 }

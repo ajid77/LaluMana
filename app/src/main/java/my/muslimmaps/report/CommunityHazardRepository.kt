@@ -164,6 +164,18 @@ enum class RoadHazardType(
         requiresMandatoryReroute = true,
         menuOrder = 6,
         priorityRank = 2,
+    ),
+    ROAD_WORKS(
+        id = "ROAD_WORKS",
+        titleMs = "Kerja Pembaikan Jalan",
+        subtitleMs = "Kerja penyelenggaraan atau pembaikan sedang dijalankan",
+        badgeColorHex = "#7C3AED",
+        pastelSurfaceHex = "#F3E8FF",
+        pastelBorderHex = "#7E22CE",
+        ttlMinutes = 240,
+        requiresMandatoryReroute = false,
+        menuOrder = 7,
+        priorityRank = 7,
     );
 
     val subOptions: List<HazardSubOption>
@@ -202,6 +214,7 @@ enum class RoadHazardType(
             return when {
                 "tutup" in lower || "closure" in lower || "road_closed" in lower -> ROAD_CLOSED
                 "bencana" in lower || "runtuh" in lower || "landslide" in lower || "banjir" in lower || "flood" in lower -> NATURAL_DISASTER
+                "pembaikan" in lower || "road_works" in lower || "road works" in lower -> ROAD_WORKS
                 "kemalangan" in lower || "crash" in lower || "accident" in lower -> ACCIDENT
                 "bahu" in lower || "shoulder" in lower || "berhenti" in lower -> VEHICLE_ON_SHOULDER
                 "polis" in lower || "speed" in lower || "trap" in lower -> POLICE_SPEED_TRAP
@@ -227,6 +240,7 @@ data class CommunityRoadReport(
     val reporterTag: String = "Komuniti LaluMana?",
     val yesVotes: Int = 0,
     val noVotes: Int = 0,
+    val bearingDegrees: Float? = null,
 ) {
     val displayTitleMs: String
         get() = subOption?.fullTitleMs ?: hazardType.titleMs
@@ -270,6 +284,7 @@ object CommunityHazardRepository {
                     reporterTag = obj.optString("reporter", "Komuniti LaluMana?"),
                     yesVotes = obj.optInt("yesVotes", 0),
                     noVotes = obj.optInt("noVotes", 0),
+                    bearingDegrees = if (obj.has("bearingDegrees")) obj.optDouble("bearingDegrees").toFloat() else null,
                 )
             }
         }
@@ -306,6 +321,7 @@ object CommunityHazardRepository {
                     .put("reporter", item.reporterTag)
                     .put("yesVotes", item.yesVotes)
                     .put("noVotes", item.noVotes)
+                    .put("bearingDegrees", item.bearingDegrees)
             )
         }
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -318,6 +334,7 @@ object CommunityHazardRepository {
         latitude: Double,
         longitude: Double,
         subOption: HazardSubOption? = null,
+        bearingDegrees: Float? = null,
     ): List<CommunityRoadReport> {
         val now = System.currentTimeMillis()
         val effectiveTtlMinutes = subOption?.ttlMinutes ?: hazardType.ttlMinutes
@@ -343,7 +360,7 @@ object CommunityHazardRepository {
                         latitude = latitude,
                         longitude = longitude,
                         speedLimitKmh = snap.currentSpeedLimitKmh.takeIf { it > 0 },
-                        bearingDeg = snap.bearingDegrees.toInt(),
+                        bearingDeg = (bearingDegrees ?: snap.bearingDegrees).toInt(),
                     )
                 }
             }
@@ -358,6 +375,7 @@ object CommunityHazardRepository {
             createdAt = now,
             expiresAt = now + ttlMs,
             reporterTag = "Pemandu LaluMana?",
+            bearingDegrees = bearingDegrees?.let { (it + 360f) % 360f },
         )
         val updated = readActiveReports(context).filter { it.expiresAt > now } + fresh
         saveReports(context, updated)

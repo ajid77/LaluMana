@@ -37,6 +37,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import my.muslimmaps.analytics.TripAnalyticsJournal
 import my.muslimmaps.report.CommunityHazardRepository
+import my.muslimmaps.report.CommunityRoadReport
 import my.muslimmaps.safety.MalaysiaSafetyAlertRepository
 import my.muslimmaps.safety.SafetyVerificationPrompt
 import my.muslimmaps.traffic.GoogleLiveTrafficRepository
@@ -489,7 +490,7 @@ class NavigationTrackingService : Service() {
                 encounteredIncidentCounts[title] = (encounteredIncidentCounts[title] ?: 0) + 1
             }
 
-            if (rep.id !in spokenApproachingHazardIds && distFromDriver <= 420.0 && onCorridor) {
+            if (rep.id !in spokenApproachingHazardIds && distFromDriver <= 420.0 && onCorridor && isSameTrafficFlow(rep, route)) {
                 spokenApproachingHazardIds += rep.id
                 if (!doaInProgress && !pendingDoaRecitation) {
                     speakInstruction(
@@ -500,6 +501,27 @@ class NavigationTrackingService : Service() {
                 }
             }
         }
+    }
+
+    /** Reports with a captured heading are announced only to traffic moving with the route. */
+    private fun isSameTrafficFlow(report: CommunityRoadReport, route: RoutePlan): Boolean {
+        val reportedBearing = report.bearingDegrees ?: return true // Older reports have no heading.
+        val geometry = route.geometry
+        if (geometry.size < 2) return false
+        val reportPoint = RoutePoint(report.latitude, report.longitude)
+        val nearest = geometry.indices.minByOrNull { GeoMath.distanceMeters(reportPoint, geometry[it]) } ?: return false
+        val startIndex = nearest.coerceAtMost(geometry.lastIndex - 1)
+        val from = Location("route-bearing").apply {
+            latitude = geometry[startIndex].latitude
+            longitude = geometry[startIndex].longitude
+        }
+        val to = Location("route-bearing").apply {
+            latitude = geometry[startIndex + 1].latitude
+            longitude = geometry[startIndex + 1].longitude
+        }
+        val routeBearing = (from.bearingTo(to) + 360f) % 360f
+        val rawDiff = kotlin.math.abs(routeBearing - reportedBearing)
+        return minOf(rawDiff, 360f - rawDiff) <= 65f
     }
 
     private fun buildCurrentTripSynopsis(route: RoutePlan): TripSynopsisReport {
@@ -922,7 +944,7 @@ class NavigationTrackingService : Service() {
                 hazardPt = hazardPt,
                 radiusMeters = 110.0,
             )
-            if (aheadMeters != null && aheadMeters <= 12_000.0) {
+            if (aheadMeters != null && aheadMeters <= 12_000.0 && isSameTrafficFlow(report, route)) {
                 handledBlockingHazardIds += report.id
                 val distLabel = if (aheadMeters < 1000) "${aheadMeters.toInt()} m" else "%.1f km".format(aheadMeters / 1000.0)
                 val isHabitual = route.isHabitualRoutineRoute

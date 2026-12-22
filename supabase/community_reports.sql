@@ -5,17 +5,30 @@ create table if not exists public.community_reports (
     id uuid primary key default gen_random_uuid(),
     hazard_id text not null check (hazard_id in (
         'ACCIDENT', 'VEHICLE_ON_SHOULDER', 'ROAD_HAZARD_OBSTACLE',
-        'POLICE_SPEED_TRAP', 'ROAD_CLOSED', 'NATURAL_DISASTER'
+        'POLICE_SPEED_TRAP', 'ROAD_CLOSED', 'NATURAL_DISASTER', 'ROAD_WORKS'
     )),
     sub_option_id text not null default '',
     latitude double precision not null check (latitude between -90 and 90),
     longitude double precision not null check (longitude between -180 and 180),
+    bearing_degrees real check (bearing_degrees is null or bearing_degrees between 0 and 360),
     created_at timestamptz not null default now(),
     expires_at timestamptz not null,
     reporter_id uuid not null references auth.users(id),
     yes_count integer not null default 0 check (yes_count >= 0),
     no_count integer not null default 0 check (no_count >= 0)
 );
+
+-- Keep existing installations compatible when applying this script again.
+alter table public.community_reports
+    add column if not exists bearing_degrees real
+    check (bearing_degrees is null or bearing_degrees between 0 and 360);
+alter table public.community_reports
+    drop constraint if exists community_reports_hazard_id_check;
+alter table public.community_reports
+    add constraint community_reports_hazard_id_check check (hazard_id in (
+        'ACCIDENT', 'VEHICLE_ON_SHOULDER', 'ROAD_HAZARD_OBSTACLE',
+        'POLICE_SPEED_TRAP', 'ROAD_CLOSED', 'NATURAL_DISASTER', 'ROAD_WORKS'
+    ));
 
 create index if not exists community_reports_active_idx
     on public.community_reports (expires_at desc);
@@ -104,6 +117,7 @@ begin
              when r.hazard_id = 'ACCIDENT' then interval '2 hours'
              when r.hazard_id = 'VEHICLE_ON_SHOULDER' then interval '1 hour'
              when r.hazard_id in ('ROAD_CLOSED', 'NATURAL_DISASTER') then interval '6 hours'
+             when r.hazard_id = 'ROAD_WORKS' then interval '4 hours'
              else interval '90 minutes'
            end
       into active_yes, active_no, ttl

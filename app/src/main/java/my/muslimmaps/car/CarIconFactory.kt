@@ -171,6 +171,14 @@ internal object CarIconFactory {
                     canvas.drawPath(w, fg)
                 }
             }
+            RoadHazardType.ROAD_WORKS -> {
+                val cone = Path().apply {
+                    moveTo(32f, 15f); lineTo(45f, 46f); lineTo(19f, 46f); close()
+                }
+                canvas.drawPath(cone, fg)
+                canvas.drawLine(24f, 34f, 40f, 34f, fg)
+                canvas.drawLine(17f, 51f, 47f, 51f, fg)
+            }
         }
         CarIcon.Builder(IconCompat.createWithBitmap(bmp)).build()
     }

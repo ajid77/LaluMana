@@ -864,6 +864,8 @@ private fun LaluManaHome(
     }
     var reportMenu by remember { mutableStateOf(false) }
     var droppedReportPoint by remember { mutableStateOf<Pair<Double, Double>?>(null) }
+    var reportAnchorPoint by remember { mutableStateOf<Pair<Double, Double>?>(null) }
+    var reportAnchorBearing by remember { mutableStateOf<Float?>(null) }
     var now by remember { mutableStateOf(ZonedDateTime.now(MALAYSIA_ZONE)) }
     val effectiveMapIsDark = remember(isDarkUiActive, guidanceSnapshot.mapTheme) {
         guidanceSnapshot.mapTheme.resolveEffectiveTheme(isDarkUiActive).isDark
@@ -1271,8 +1273,25 @@ private fun LaluManaHome(
         }
 
         if (trimmed.isEmpty()) {
-            suggestions = emptyList()
-            showSuggestions = false
+            val localNow = java.time.LocalDateTime.now(MALAYSIA_ZONE)
+            val weekday = localNow.dayOfWeek.value in 1..5
+            val minuteOfDay = localNow.hour * 60 + localNow.minute
+            val officeWindow = (minuteOfDay in (6 * 60)..(9 * 60)) || (minuteOfDay in (13 * 60 + 30)..(14 * 60 + 30))
+            val homeWindow = minuteOfDay in (16 * 60)..(18 * 60)
+            val savedTags = QuickTagRepository.readAll(context)
+            val scheduledSlots = buildList {
+                if (weekday && officeWindow) savedTags[QuickTagSlot.OFFICE]?.takeIf { it.isConfigured }?.let { add(it) }
+                if (homeWindow) savedTags[QuickTagSlot.HOME]?.takeIf { it.isConfigured }?.let { add(it) }
+            }
+            suggestions = scheduledSlots.map { saved ->
+                PlaceSuggestion(
+                    id = "schedule_${saved.slot.id}", title = saved.customLabel,
+                    subtitle = if (saved.slot == QuickTagSlot.OFFICE) "Cadangan waktu pejabat · Hari bekerja" else "Cadangan waktu pulang",
+                    latitude = saved.latitude!!, longitude = saved.longitude!!, distanceMeters = null,
+                    isMosque = false, categoryLabel = "Destinasi ikut waktu", fullAddress = saved.addressLine,
+                )
+            }
+            showSuggestions = suggestions.isNotEmpty()
             searchingSuggestions = false
             return@LaunchedEffect
         }
@@ -3471,7 +3490,7 @@ private fun LaluManaHome(
                                     softWrap = true,
                                 )
                                 Text(
-                                    text = "v4.0.0",
+                                    text = "v${BuildConfig.VERSION_NAME}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (isDarkUiActive) Color(0xFF34D399) else Color(0xFF059669),
                                     fontWeight = FontWeight.Bold,
@@ -3554,7 +3573,15 @@ private fun LaluManaHome(
         if (navigating) {
             val navAlertBottomOffset = if (guidanceSnapshot.mandatoryRerouteNotice != null) 380.dp else 88.dp
             CleanFramelessYellowTriangleAlert(
-                onClick = { reportMenu = !reportMenu },
+                onClick = {
+                    val opening = !reportMenu
+                    if (opening) {
+                        reportAnchorPoint = guidanceSnapshot.currentLocation?.let { it.latitude to it.longitude }
+                            ?: location?.let { it.latitude to it.longitude }
+                        reportAnchorBearing = guidanceSnapshot.bearingDegrees.takeIf { it.isFinite() }
+                    }
+                    reportMenu = opening
+                },
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .navigationBarsPadding()
@@ -3567,9 +3594,7 @@ private fun LaluManaHome(
             var expandedHazard by remember { mutableStateOf<RoadHazardType?>(null) }
 
             fun submitChosenHazard(hazard: RoadHazardType, subOpt: HazardSubOption? = null) {
-                val pt = guidanceSnapshot.currentLocation?.let { it.latitude to it.longitude }
-                    ?: droppedReportPoint
-                    ?: location?.let { it.latitude to it.longitude }
+                val pt = reportAnchorPoint ?: droppedReportPoint
                 if (pt != null) {
                     reports = CommunityHazardRepository.submitReport(
                         context = context,
@@ -3577,6 +3602,7 @@ private fun LaluManaHome(
                         latitude = pt.first,
                         longitude = pt.second,
                         subOption = subOpt,
+                        bearingDegrees = reportAnchorBearing,
                     )
                     scope.launch {
                         SupabaseCommunityReportRepository.sync(context).onSuccess {
@@ -3584,6 +3610,8 @@ private fun LaluManaHome(
                         }
                     }
                     droppedReportPoint = null
+                    reportAnchorPoint = null
+                    reportAnchorBearing = null
                     val titleShown = subOpt?.fullTitleMs ?: hazard.titleMs
                     message = "Laporan '$titleShown' direkodkan"
                     if (navigating) {
@@ -4298,6 +4326,16 @@ private fun HazardBadgeIcon(
                             }
                             drawPath(wave, Color.White, style = st)
                         }
+                    }
+                    RoadHazardType.ROAD_WORKS -> {
+                        val cone = Path().apply {
+                            moveTo(w * 0.50f, h * 0.15f)
+                            lineTo(w * 0.78f, h * 0.82f)
+                            lineTo(w * 0.22f, h * 0.82f)
+                            close()
+                        }
+                        drawPath(cone, Color.White, style = st)
+                        drawLine(Color.White, Offset(w * 0.36f, h * 0.60f), Offset(w * 0.64f, h * 0.60f), strokeWidth = 2.dp.toPx())
                     }
                 }
             }

@@ -29,6 +29,7 @@ APK debug berada di `app/build/outputs/apk/debug/app-debug.apk`. Binaan ini untu
 - Android Auto dan HeadUnit Reloaded.
 - Waktu solat JAKIM, kompas kiblat dan perancangan perjalanan musafir.
 - Laporan komuniti untuk kemalangan, halangan dan keadaan jalan.
+- Cadangan destinasi ikut waktu rutin (hari bekerja untuk perjalanan ke pejabat), amaran pembaikan jalan dan laporan amaran dengan lokasi serta arah pemanduan ketika butang amaran ditekan.
 - Tempat kegemaran, tempat rutin dan eksport ringkasan perjalanan.
 - Road Learner berkongsi segmen jalan yang diperhatikan dan tag akses komuniti melalui Supabase apabila pangkalan data road-community dipasang.
 
@@ -44,4 +45,4 @@ Baca [Panduan Menyumbang](CONTRIBUTING.md) dan [Gambaran Seni Bina](docs/ARCHITE
 
 ## Keluaran
 
-Versi semasa: **4.2.0** (`versionCode 420`). Lihat [CHANGELOG](CHANGELOG.md) untuk nota keluaran. Versi aplikasi ditetapkan dalam `app/build.gradle.kts`.
+Versi semasa: **4.3.1** (`versionCode 431`). Lihat [CHANGELOG](CHANGELOG.md) untuk nota keluaran. Versi aplikasi ditetapkan dalam `app/build.gradle.kts`.

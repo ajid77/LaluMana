@@ -1,5 +1,7 @@
 package my.muslimmaps.ui
 
+import my.muslimmaps.BuildConfig
+
 import android.content.Intent
 import android.media.AudioAttributes
 import android.net.Uri
@@ -301,7 +303,7 @@ fun SystematicMiniMenuDrawer(
                                 softWrap = true,
                             )
                             Text(
-                                text = "v4.0.0 | Peta Auto Siang/Malam, Bar Amaran Pastel & Kajian Laluan",
+                                text = "v${BuildConfig.VERSION_NAME} | Peta Auto Siang/Malam, Bar Amaran Pastel & Kajian Laluan",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color(0xFFA7F3D0),
                                 softWrap = true,
@@ -1576,7 +1578,7 @@ fun SystematicMiniMenuDrawer(
                                     softWrap = true,
                                 )
                                 Text(
-                                    text = "Versi: LaluMana? v4.0.0 | Lesen GNU GPLv3",
+                                    text = "Versi: LaluMana? v${BuildConfig.VERSION_NAME} | Lesen GNU GPLv3",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = Color(0xFF047857),
                                     fontWeight = FontWeight.SemiBold,
@@ -1616,7 +1618,7 @@ fun SystematicMiniMenuDrawer(
                                                         releaseCheckStatus = "Versi baharu ditemui: ${info.tagName}!"
                                                         onFoundGitHubRelease(info)
                                                     } else {
-                                                        releaseCheckStatus = "Anda sudah menggunakan versi terkini (v4.0.0 / GitHub: ${info.tagName})."
+                                                        releaseCheckStatus = "Anda sudah menggunakan versi terkini (v${BuildConfig.VERSION_NAME} / GitHub: ${info.tagName})."
                                                     }
                                                 }
                                                 .onFailure { err ->
