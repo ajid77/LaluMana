@@ -876,56 +876,56 @@ class NavigationTrackingService : Service() {
             isRecheckingTraffic = true
             lastTrafficRecheckMillis = nowWallMs
             serviceScope.launch {
-                val (upgraded, fasterDetours) = withContext(Dispatchers.IO) {
-                    val up = GoogleLiveTrafficRepository.recheckActiveRouteTraffic(rawHere, route)
-                    val detours = if (
+                try {
+                    val recheck = withContext(Dispatchers.IO) {
+                        GoogleLiveTrafficRepository.recheckActiveRouteTrafficWithDetours(rawHere, route)
+                    }
+                    val upgraded = recheck?.upgradedPlan
+                    val fasterDetours = if (
+                        recheck != null &&
                         GoogleRoutesV2Client.isConfigured() &&
                         !route.isPrayerStopRoute &&
-                        (up?.trafficGrade == LiveTrafficGrade.HEAVY || (up?.trafficDelaySeconds ?: 0.0) >= 360.0) &&
+                        (upgraded?.trafficGrade == LiveTrafficGrade.HEAVY || (upgraded?.trafficDelaySeconds ?: 0.0) >= 360.0) &&
                         nowWallMs - lastJamDetourSuggestedMillis > 300_000L
                     ) {
-                        runCatching {
-                            GoogleRoutesV2Client.computeTrafficAwareRoutes(
-                                origin = rawHere,
-                                destination = route.destination,
-                                destinationName = route.destinationName,
-                                computeAlternatives = true,
-                            )
-                        }.getOrDefault(emptyList())
-                    } else emptyList()
-                    up to detours
-                }
-                if (upgraded != null && GuidanceState.snapshot.active && GuidanceState.snapshot.route === route) {
-                    cachedRouteRef = upgraded
-                    GuidanceState.upgradeActiveRouteTraffic(upgraded)
+                        recheck.candidateDetours
+                    } else {
+                        emptyList()
+                    }
 
-                    val curRemSec = GuidanceState.snapshot.remainingDurationSeconds.toDouble()
-                    val fastestAlt = fasterDetours.minByOrNull { it.effectiveDurationSeconds }
-                    if (fastestAlt != null && curRemSec - fastestAlt.effectiveDurationSeconds >= 360.0 &&
-                        GuidanceState.snapshot.mandatoryRerouteNotice == null
-                    ) {
-                        lastJamDetourSuggestedMillis = nowWallMs
-                        val saveMins = ((curRemSec - fastestAlt.effectiveDurationSeconds) / 60.0).toInt()
-                        GuidanceState.publishAdvisoryRerouteNotice(
-                            MandatoryRerouteNotice(
-                                id = nowWallMs,
-                                reasonTitle = "Kesesakan Teruk Di Hadapan (Jimat ~$saveMins min)",
-                                reasonDetail = "Google Routes mengesan jalan alternatif lebih lancar yang menjimatkan kira-kira $saveMins minit:",
-                                alternativeRoutes = fasterDetours.take(3),
-                                appliedRouteIndex = -1,
-                                isAdvisoryOnlyForHabitual = true,
+                    if (upgraded != null && GuidanceState.snapshot.active && GuidanceState.snapshot.route === route) {
+                        cachedRouteRef = upgraded
+                        GuidanceState.upgradeActiveRouteTraffic(upgraded)
+
+                        val curRemSec = GuidanceState.snapshot.remainingDurationSeconds.toDouble()
+                        val fastestAlt = fasterDetours.minByOrNull { it.effectiveDurationSeconds }
+                        if (fastestAlt != null && curRemSec - fastestAlt.effectiveDurationSeconds >= 360.0 &&
+                            GuidanceState.snapshot.mandatoryRerouteNotice == null
+                        ) {
+                            lastJamDetourSuggestedMillis = nowWallMs
+                            val saveMins = ((curRemSec - fastestAlt.effectiveDurationSeconds) / 60.0).toInt()
+                            GuidanceState.publishAdvisoryRerouteNotice(
+                                MandatoryRerouteNotice(
+                                    id = nowWallMs,
+                                    reasonTitle = "Kesesakan Teruk Di Hadapan (Jimat ~$saveMins min)",
+                                    reasonDetail = "Google Routes mengesan jalan alternatif lebih lancar yang menjimatkan kira-kira $saveMins minit:",
+                                    alternativeRoutes = fasterDetours.take(3),
+                                    appliedRouteIndex = -1,
+                                    isAdvisoryOnlyForHabitual = true,
+                                )
                             )
-                        )
-                        if (!doaInProgress) {
-                            speakInstruction(
-                                "Heavy traffic ahead. A faster route saving $saveMins minutes is available.",
-                                "nav-jam-detour",
-                                isAlert = true,
-                            )
+                            if (!doaInProgress) {
+                                speakInstruction(
+                                    "Heavy traffic ahead. A faster route saving $saveMins minutes is available.",
+                                    "nav-jam-detour",
+                                    isAlert = true,
+                                )
+                            }
                         }
                     }
+                } finally {
+                    isRecheckingTraffic = false
                 }
-                isRecheckingTraffic = false
             }
         }
 

@@ -1,5 +1,12 @@
 # Nota keluaran
 
+## 4.4.0
+
+- Integrasi **Google Routes API v2 (BYOK)** (`GoogleRoutesV2Client`) menggunakan mod `TRAFFIC_AWARE_OPTIMAL` melalui kunci API dalam menu Tetapan, lengkap dengan butang uji sambungan dan *fallback* automatik ke OSRM serta Valhalla.
+- Paparan jalur kesesakan trafik masa nyata (`SLOW` dan `TRAFFIC_JAM`) di atas laluan aktif pada telefon (`OpenMapPanel`) dan Android Auto (`CarMapRenderer`), serta pelarasan `maxZoom = 18f` untuk lapisan jubin trafik.
+- Semakan semula trafik berkala (setiap 90 saat apabila Routes API v2 aktif) dan cadangan lencongan pantas semasa memandu (`NavigationTrackingService`) menggunakan satu panggilan API tunggal serta kiraan kemajuan `traveledFrac` berasaskan jarak meter terkumpul.
+- Penyelarasan kompilasi Kotlin K2 (`OsrmRoutingRepository`, `GoogleRoutesV2Client`, `SystematicMenuDrawer`, `CarInProcessNavigator`) serta penaikan versi binaan ke `4.4.0` (`versionCode = 440`).
+
 ## 4.3.1
 
 - Cadangan destinasi mengikut waktu rutin: Pejabat pada hari bekerja (6:00–9:00 pagi dan 1:30–2:30 petang) dan Rumah pada 4:00–6:00 petang.

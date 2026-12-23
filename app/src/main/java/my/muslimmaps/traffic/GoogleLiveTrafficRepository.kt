@@ -108,12 +108,52 @@ object GoogleLiveTrafficRepository {
         }
     }
 
-    fun recheckActiveRouteTraffic(here: RoutePoint, activePlan: RoutePlan): RoutePlan? {
+    data class TrafficRecheckResult(
+        val upgradedPlan: RoutePlan,
+        val candidateDetours: List<RoutePlan> = emptyList(),
+    )
+
+    private fun computeMeterBasedProgressFraction(
+        geometry: List<RoutePoint>,
+        nearestIdx: Int,
+    ): Float {
+        if (geometry.size < 2) return 0f
+        val clampedIdx = nearestIdx.coerceIn(0, geometry.lastIndex)
+        var totalMeters = 0.0
+        var traveledMeters = 0.0
+        for (i in 1 until geometry.size) {
+            val seg = GeoMath.distanceMeters(geometry[i - 1], geometry[i])
+            totalMeters += seg
+            if (i <= clampedIdx) {
+                traveledMeters += seg
+            }
+        }
+        if (totalMeters <= 1.0) return 0f
+        return (traveledMeters / totalMeters).toFloat().coerceIn(0f, 0.98f)
+    }
+
+    fun recheckActiveRouteTraffic(here: RoutePoint, activePlan: RoutePlan): RoutePlan? =
+        recheckActiveRouteTrafficWithDetours(here, activePlan)?.upgradedPlan
+
+    fun recheckActiveRouteTrafficWithDetours(
+        here: RoutePoint,
+        activePlan: RoutePlan,
+    ): TrafficRecheckResult? {
         val waypoints = listOfNotNull(activePlan.prayerStopPoint?.takeIf {
             activePlan.isPrayerStopRoute && GeoMath.distanceMeters(here, it) > 250.0
         })
 
-        // 1. Jika Google Routes API v2 (BYOK) dikonfigurasi, dapatkan trafik rasmi masa nyata terlebih dahulu
+        val nearestIdx = if (activePlan.geometry.isNotEmpty()) {
+            activePlan.geometry.indices.minByOrNull { GeoMath.distanceMeters(here, activePlan.geometry[it]) } ?: 0
+        } else 0
+        val aheadSlice = if (nearestIdx < activePlan.geometry.size - 1) {
+            activePlan.geometry.subList(nearestIdx, activePlan.geometry.size)
+        } else activePlan.geometry
+
+        val traveledFrac = computeMeterBasedProgressFraction(activePlan.geometry, nearestIdx)
+        val remFrac = (1f - traveledFrac).coerceAtLeast(0.02f)
+
+        // 1. Jika Google Routes API v2 (BYOK) dikonfigurasi: satu panggilan sahaja untuk trafik aktif + calon lencongan!
         if (GoogleRoutesV2Client.isConfigured()) {
             val v2Plans = runCatching {
                 GoogleRoutesV2Client.computeTrafficAwareRoutes(
@@ -121,41 +161,38 @@ object GoogleLiveTrafficRepository {
                     destination = activePlan.destination,
                     destinationName = activePlan.destinationName,
                     intermediates = waypoints,
-                    computeAlternatives = true,
+                    computeAlternatives = waypoints.isEmpty(),
                     avoidTolls = !activePlan.hasToll && activePlan.routeBadge.contains("Elak Tol", ignoreCase = true),
                     pitstopMosqueName = activePlan.prayerStopMosqueName,
                 )
             }.getOrDefault(emptyList())
 
             if (v2Plans.isNotEmpty()) {
-                val nearestIdx = if (activePlan.geometry.isNotEmpty()) {
-                    activePlan.geometry.indices.minByOrNull { GeoMath.distanceMeters(here, activePlan.geometry[it]) } ?: 0
-                } else 0
-                val aheadSlice = if (nearestIdx < activePlan.geometry.size - 1) {
-                    activePlan.geometry.subList(nearestIdx, activePlan.geometry.size)
-                } else activePlan.geometry
-
                 val bestV2 = v2Plans.minByOrNull { cand ->
                     averageSampleDistanceMeters(aheadSlice, cand.geometry)
                 }
                 if (bestV2 != null) {
-                    val traveledFrac = if (activePlan.geometry.size > 1) {
-                        (nearestIdx.toFloat() / activePlan.geometry.lastIndex.toFloat()).coerceIn(0f, 0.98f)
-                    } else 0f
-                    val remFrac = (1f - traveledFrac).coerceAtLeast(0.02f)
                     val liveAheadSec = bestV2.effectiveDurationSeconds
-                    val scaledFullTrafficSec = if (remFrac > 0.05f) liveAheadSec / remFrac.toDouble() else activePlan.effectiveDurationSeconds
+                    val scaledFullTrafficSec =
+                        if (remFrac > 0.05f) liveAheadSec / remFrac.toDouble() else activePlan.effectiveDurationSeconds
                     val mappedSpans = bestV2.trafficSpans.mapNotNull { sp ->
                         if (sp.level < 2) return@mapNotNull null
                         val globalS = (traveledFrac + sp.startFraction * remFrac).coerceIn(0f, 1f)
                         val globalE = (traveledFrac + sp.endFraction * remFrac).coerceIn(0f, 1f)
                         if (globalE - globalS < 0.002f) null else TrafficCongestionSpan(globalS, globalE, sp.level)
                     }
-                    return activePlan.copy(
+                    val upgraded = activePlan.copy(
                         durationInTrafficSeconds = scaledFullTrafficSec,
                         trafficDelaySeconds = bestV2.trafficDelaySeconds,
                         trafficGrade = bestV2.trafficGrade,
                         trafficSpans = mappedSpans,
+                    )
+                    val otherDetours = v2Plans
+                        .filter { it !== bestV2 }
+                        .sortedBy { it.effectiveDurationSeconds }
+                    return TrafficRecheckResult(
+                        upgradedPlan = upgraded,
+                        candidateDetours = otherDetours,
                     )
                 }
             }
@@ -167,21 +204,9 @@ object GoogleLiveTrafficRepository {
         }.getOrDefault(emptyList())
         if (candidates.isEmpty()) return null
 
-        val nearestIdx = if (activePlan.geometry.isNotEmpty()) {
-            activePlan.geometry.indices.minByOrNull { GeoMath.distanceMeters(here, activePlan.geometry[it]) } ?: 0
-        } else 0
-        val aheadSlice = if (nearestIdx < activePlan.geometry.size - 1) {
-            activePlan.geometry.subList(nearestIdx, activePlan.geometry.size)
-        } else activePlan.geometry
-
         val best = candidates.minByOrNull { cand ->
             averageSampleDistanceMeters(aheadSlice, cand.polyline)
         } ?: return null
-
-        val traveledFrac = if (activePlan.geometry.size > 1) {
-            (nearestIdx.toFloat() / activePlan.geometry.lastIndex.toFloat()).coerceIn(0f, 0.98f)
-        } else 0f
-        val remFrac = (1f - traveledFrac).coerceAtLeast(0.02f)
 
         val liveAheadSec = best.liveDurationInTrafficSeconds ?: return null
         val typicalAheadSec = best.typicalDurationSeconds.coerceAtLeast(1.0)
@@ -198,13 +223,15 @@ object GoogleLiveTrafficRepository {
             if (globalE - globalS < 0.003f) null else TrafficCongestionSpan(globalS, globalE, lvl)
         }
 
-        val scaledFullTrafficSec = if (remFrac > 0.05f) liveAheadSec / remFrac.toDouble() else activePlan.effectiveDurationSeconds
-        return activePlan.copy(
+        val scaledFullTrafficSec =
+            if (remFrac > 0.05f) liveAheadSec / remFrac.toDouble() else activePlan.effectiveDurationSeconds
+        val upgraded = activePlan.copy(
             durationInTrafficSeconds = scaledFullTrafficSec,
             trafficDelaySeconds = delayAhead,
             trafficGrade = grade,
             trafficSpans = mappedSpans,
         )
+        return TrafficRecheckResult(upgradedPlan = upgraded, candidateDetours = emptyList())
     }
 
     fun buildCongestionFeatureCollection(

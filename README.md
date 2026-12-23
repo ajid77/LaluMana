@@ -16,20 +16,9 @@ Muat turun APK daripada [GitHub Releases](https://github.com/ajid77/LaluMana/rel
 Untuk membina APK debug daripada kod sumber, gunakan JDK 17 (atau JDK 21 di CI) dan Android SDK yang diperlukan oleh projek:
 
 ```powershell
-git clone [https://github.com/ajid77/LaluMana.git](https://github.com/ajid77/LaluMana.git)
-cd LaluMana
-.\gradlew.bat :app:assembleDebug --no-daemon
-
-## Bermula
-
-Muat turun APK daripada [GitHub Releases](https://github.com/ajid77/LaluMana/releases). Berikan akses lokasi apabila diperlukan untuk mencari tempat dan menavigasi. Semak [Dasar Privasi](PRIVACY.md) untuk mengetahui penggunaan data lokasi, carian dan laporan komuniti.
-
-Untuk membina APK debug daripada kod sumber, gunakan JDK 21 dan Android SDK yang diperlukan oleh projek:
-
-```powershell
 git clone https://github.com/ajid77/LaluMana.git
 cd LaluMana
-.\gradlew.bat :app:assembleDebug
+.\gradlew.bat :app:assembleDebug --no-daemon
 ```
 
 APK debug berada di `app/build/outputs/apk/debug/app-debug.apk`. Binaan ini untuk pembangunan dan ujian; ia bukan pakej keluaran bertandatangan untuk edaran stabil.
@@ -37,6 +26,8 @@ APK debug berada di `app/build/outputs/apk/debug/app-debug.apk`. Binaan ini untu
 ## Fungsi utama
 
 - Peta MapLibre berasaskan OpenStreetMap dan pilihan laluan untuk pemanduan di Malaysia.
+- Penghalaan peka-trafik **Google Routes API v2 (BYOK)** (`TRAFFIC_AWARE_OPTIMAL`) melalui kunci API di menu Tetapan, lengkap dengan butang uji sambungan dan *fallback* automatik ke OSRM dan Valhalla.
+- Lapisan trafik masa nyata dengan jalur `SLOW` dan `TRAFFIC_JAM` pada telefon dan Android Auto (`maxZoom = 18f`), semakan semula trafik berkala serta cadangan lencongan semasa memandu.
 - Android Auto dan HeadUnit Reloaded.
 - Waktu solat JAKIM, kompas kiblat dan perancangan perjalanan musafir.
 - Laporan komuniti untuk kemalangan, halangan dan keadaan jalan.
@@ -56,4 +47,4 @@ Baca [Panduan Menyumbang](CONTRIBUTING.md) dan [Gambaran Seni Bina](docs/ARCHITE
 
 ## Keluaran
 
-Versi semasa: **4.3.1** (`versionCode 431`). Lihat [CHANGELOG](CHANGELOG.md) untuk nota keluaran. Versi aplikasi ditetapkan dalam `app/build.gradle.kts`.
+Versi semasa: **4.4.0** (`versionCode 440`). Lihat [CHANGELOG](CHANGELOG.md) untuk nota keluaran. Versi aplikasi ditetapkan dalam `app/build.gradle.kts`.
