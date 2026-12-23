@@ -9,17 +9,6 @@
 
 [Lihat paparan Android Auto](docs/images/lalumana-android-auto-layout.png).
 
-# LaluMana?
-
-[![Build](https://github.com/ajid77/lalumana/actions/workflows/android.yml/badge.svg)](https://github.com/ajid77/LaluMana/actions)
-[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-green.svg)](LICENSE)
-
-**Navigasi untuk perjalanan di Malaysia, dengan sokongan Android Auto dan alat perjalanan Muslim.** LaluMana? menggunakan MapLibre dan data OpenStreetMap, serta menyediakan carian tempat, pilihan laluan, laporan jalan komuniti, waktu solat JAKIM dan alat perjalanan musafir.
-
-![Paparan LaluMana? pada telefon](docs/images/lalumana-phone-layout.png)
-
-[Lihat paparan Android Auto](docs/images/lalumana-android-auto-layout.png).
-
 ## Bermula
 
 Muat turun APK daripada [GitHub Releases](https://github.com/ajid77/LaluMana/releases). Berikan akses lokasi apabila diperlukan untuk mencari tempat dan menavigasi. Semak [Dasar Privasi](PRIVACY.md) untuk mengetahui penggunaan data lokasi, carian dan laporan komuniti.
