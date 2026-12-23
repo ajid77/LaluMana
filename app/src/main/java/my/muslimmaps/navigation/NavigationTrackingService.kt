@@ -478,21 +478,76 @@ class NavigationTrackingService : Service() {
         )
     }
 
+    private data class AheadHazardMatch(
+        val aheadMeters: Double,
+        val crossTrackMeters: Double,
+        val routeSegmentBearing: Float,
+    )
+
+    /**
+     * Projek titik laporan ke poligaris laluan aktif dan sahkan:
+     * 1) Jarak melintang (cross-track) <= maxCrossTrackMeters (elak jalan sebelah / service road),
+     * 2) Kedudukan sepanjang laluan berada DI HADAPAN pemandu (bukan sudah dilepasi),
+     * 3) Beza sudut arah laporan <= 45 darjah (laporan tanpa arah sah kecuali Bencana Alam tidak mencetuskan suara/lencongan).
+     */
+    private fun matchHazardAheadOnActiveCorridor(
+        here: RoutePoint,
+        route: RoutePlan,
+        report: CommunityRoadReport,
+        hintGeomIdx: Int = lastMatchedSegmentIndex,
+        maxCrossTrackMeters: Double = 20.0,
+    ): AheadHazardMatch? {
+        val geometry = route.geometry
+        if (geometry.size < 2) return null
+
+        val driverSnap = GeoMath.snapToPolyline(here, geometry, hintGeomIdx) ?: return null
+        val reportPt = RoutePoint(report.latitude, report.longitude)
+        val hazardSnap = GeoMath.snapToPolyline(reportPt, geometry, driverSnap.segmentIndex) ?: return null
+
+        if (hazardSnap.crossTrackMeters > maxCrossTrackMeters) return null
+
+        val aheadMeters = driverSnap.remainingMeters - hazardSnap.remainingMeters
+        if (aheadMeters < 12.0) return null
+
+        val reportedBearing = report.bearingDegrees
+        if (reportedBearing != null && reportedBearing.isFinite()) {
+            val delta = kotlin.math.abs(
+                GeoMath.shortestSignedAngleDelta(
+                    hazardSnap.segmentBearingDegrees.toDouble(),
+                    reportedBearing.toDouble(),
+                )
+            )
+            if (delta > 45.0) return null
+        } else if (report.hazardType != my.muslimmaps.report.RoadHazardType.NATURAL_DISASTER) {
+            return null
+        }
+
+        return AheadHazardMatch(
+            aheadMeters = aheadMeters,
+            crossTrackMeters = hazardSnap.crossTrackMeters,
+            routeSegmentBearing = hazardSnap.segmentBearingDegrees,
+        )
+    }
+
     private fun recordNearbyIncidentsForSynopsis(here: RoutePoint, route: RoutePlan) {
         val activeReports = CommunityHazardRepository.readActiveReports(applicationContext)
         for (rep in activeReports) {
-            val repPt = RoutePoint(rep.latitude, rep.longitude)
-            val distFromDriver = GeoMath.distanceMeters(here, repPt)
-            val nearDriver = distFromDriver <= 500.0
-            val onCorridor = GeoMath.polylinePassesNear(route.geometry, 0, repPt, 250.0) != null
+            val maxCrossTrack = if (rep.hazardType == my.muslimmaps.report.RoadHazardType.NATURAL_DISASTER) 35.0 else 20.0
+            val match = matchHazardAheadOnActiveCorridor(
+                here = here,
+                route = route,
+                report = rep,
+                hintGeomIdx = lastMatchedSegmentIndex,
+                maxCrossTrackMeters = maxCrossTrack,
+            ) ?: continue
 
-            if (rep.id !in encounteredIncidentIds && (nearDriver || onCorridor)) {
+            if (rep.id !in encounteredIncidentIds && match.aheadMeters <= 500.0) {
                 encounteredIncidentIds += rep.id
                 val title = rep.displayTitleMs
                 encounteredIncidentCounts[title] = (encounteredIncidentCounts[title] ?: 0) + 1
             }
 
-            if (rep.id !in spokenApproachingHazardIds && distFromDriver <= 420.0 && onCorridor && isSameTrafficFlow(rep, route)) {
+            if (rep.id !in spokenApproachingHazardIds && match.aheadMeters <= 420.0) {
                 spokenApproachingHazardIds += rep.id
                 if (!doaInProgress && !pendingDoaRecitation) {
                     speakInstruction(
@@ -503,27 +558,6 @@ class NavigationTrackingService : Service() {
                 }
             }
         }
-    }
-
-    /** Reports with a captured heading are announced only to traffic moving with the route. */
-    private fun isSameTrafficFlow(report: CommunityRoadReport, route: RoutePlan): Boolean {
-        val reportedBearing = report.bearingDegrees ?: return true // Older reports have no heading.
-        val geometry = route.geometry
-        if (geometry.size < 2) return false
-        val reportPoint = RoutePoint(report.latitude, report.longitude)
-        val nearest = geometry.indices.minByOrNull { GeoMath.distanceMeters(reportPoint, geometry[it]) } ?: return false
-        val startIndex = nearest.coerceAtMost(geometry.lastIndex - 1)
-        val from = Location("route-bearing").apply {
-            latitude = geometry[startIndex].latitude
-            longitude = geometry[startIndex].longitude
-        }
-        val to = Location("route-bearing").apply {
-            latitude = geometry[startIndex + 1].latitude
-            longitude = geometry[startIndex + 1].longitude
-        }
-        val routeBearing = (from.bearingTo(to) + 360f) % 360f
-        val rawDiff = kotlin.math.abs(routeBearing - reportedBearing)
-        return minOf(rawDiff, 360f - rawDiff) <= 65f
     }
 
     private fun buildCurrentTripSynopsis(route: RoutePlan): TripSynopsisReport {
@@ -983,13 +1017,16 @@ class NavigationTrackingService : Service() {
 
         for (report in blocking) {
             val hazardPt = RoutePoint(report.latitude, report.longitude)
-            val aheadMeters = GeoMath.polylinePassesNear(
-                geometry = route.geometry,
-                fromIndex = nearestGeomIdx,
-                hazardPt = hazardPt,
-                radiusMeters = 110.0,
+            val maxCrossTrack = if (report.hazardType == my.muslimmaps.report.RoadHazardType.NATURAL_DISASTER) 35.0 else 22.0
+            val match = matchHazardAheadOnActiveCorridor(
+                here = here,
+                route = route,
+                report = report,
+                hintGeomIdx = nearestGeomIdx,
+                maxCrossTrackMeters = maxCrossTrack,
             )
-            if (aheadMeters != null && aheadMeters <= 12_000.0 && isSameTrafficFlow(report, route)) {
+            val aheadMeters = match?.aheadMeters
+            if (aheadMeters != null && aheadMeters <= 12_000.0) {
                 handledBlockingHazardIds += report.id
                 val distLabel = if (aheadMeters < 1000) "${aheadMeters.toInt()} m" else "%.1f km".format(aheadMeters / 1000.0)
                 val isHabitual = route.isHabitualRoutineRoute

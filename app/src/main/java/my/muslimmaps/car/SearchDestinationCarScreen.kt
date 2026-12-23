@@ -16,7 +16,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import my.muslimmaps.mosque.NearbyPrayerPlace
@@ -266,28 +265,32 @@ internal class SearchDestinationCarScreen(
                 currentQuery = trimmed
                 searchJob?.cancel()
                 refreshHistoryMatches(trimmed)
-                if (trimmed.length < 2) {
+                if (trimmed.isEmpty()) {
                     hasSubmittedFullQuery = false
                     isSearching = false
+                    searchResults = emptyList()
                     invalidate()
-                } else {
-                    hasSubmittedFullQuery = true
-                    searchJob = scope.launch {
-                        delay(320)
-                        executeFullSubmittedSearch(trimmed)
-                    }
                 }
             }
 
             override fun onSearchSubmitted(searchText: String) {
-                currentQuery = searchText.trim()
+                val trimmed = searchText.trim()
+                currentQuery = trimmed
+                searchJob?.cancel()
+                if (trimmed.isBlank()) {
+                    hasSubmittedFullQuery = false
+                    isSearching = false
+                    searchResults = emptyList()
+                    invalidate()
+                    return
+                }
                 hasSubmittedFullQuery = true
-                executeFullSubmittedSearch(currentQuery)
+                executeFullSubmittedSearch(trimmed)
             }
         })
             .setHeaderAction(Action.BACK)
             .setSearchHint("Taip penuh lokasi & tekan Cari...")
-            .setShowKeyboardByDefault(false)
+            .setShowKeyboardByDefault(true)
             .setInitialSearchText(currentQuery)
 
         if (isSearching && hasSubmittedFullQuery) {

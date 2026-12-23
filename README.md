@@ -28,10 +28,10 @@ APK debug berada di `app/build/outputs/apk/debug/app-debug.apk`. Binaan ini untu
 - Peta MapLibre berasaskan OpenStreetMap dan pilihan laluan untuk pemanduan di Malaysia.
 - Penghalaan peka-trafik **Google Routes API v2 (BYOK)** (`TRAFFIC_AWARE_OPTIMAL`) melalui kunci API di menu Tetapan, lengkap dengan butang uji sambungan dan *fallback* automatik ke OSRM dan Valhalla.
 - Lapisan trafik masa nyata dengan jalur `SLOW` dan `TRAFFIC_JAM` pada telefon dan Android Auto (`maxZoom = 18f`), semakan semula trafik berkala serta cadangan lencongan semasa memandu.
-- Android Auto dan HeadUnit Reloaded.
+- Android Auto dan HeadUnit Reloaded dengan carian papan kekunci penuh yang stabil sehingga pengguna menekan Cari / Enter.
 - Waktu solat JAKIM, kompas kiblat dan perancangan perjalanan musafir.
-- Laporan komuniti untuk kemalangan, halangan dan keadaan jalan.
-- Cadangan destinasi ikut waktu rutin (hari bekerja untuk perjalanan ke pejabat), amaran pembaikan jalan dan laporan amaran dengan lokasi serta arah pemanduan ketika butang amaran ditekan.
+- Laporan komuniti untuk kemalangan, halangan dan keadaan jalan dengan penapisan koridor 3-lapisan (arah sehaluan `<= 45°`, jarak melintang `<= 20 m`, dan kedudukan di hadapan kenderaan sahaja).
+- Cadangan destinasi ikut waktu rutin (hari bekerja untuk perjalanan ke pejabat), amaran pembaikan jalan dan laporan amaran dengan lokasi serta arah pemanduan ketika butang amaran ditekan pada telefon dan Android Auto.
 - Tempat kegemaran, tempat rutin dan eksport ringkasan perjalanan.
 - Road Learner berkongsi segmen jalan yang diperhatikan dan tag akses komuniti melalui Supabase apabila pangkalan data road-community dipasang.
 
@@ -47,4 +47,4 @@ Baca [Panduan Menyumbang](CONTRIBUTING.md) dan [Gambaran Seni Bina](docs/ARCHITE
 
 ## Keluaran
 
-Versi semasa: **4.4.0** (`versionCode 440`). Lihat [CHANGELOG](CHANGELOG.md) untuk nota keluaran. Versi aplikasi ditetapkan dalam `app/build.gradle.kts`.
+Versi semasa: **4.4.1** (`versionCode 441`). Lihat [CHANGELOG](CHANGELOG.md) untuk nota keluaran. Versi aplikasi ditetapkan dalam `app/build.gradle.kts`.

@@ -284,7 +284,9 @@ object CommunityHazardRepository {
                     reporterTag = obj.optString("reporter", "Komuniti LaluMana?"),
                     yesVotes = obj.optInt("yesVotes", 0),
                     noVotes = obj.optInt("noVotes", 0),
-                    bearingDegrees = if (obj.has("bearingDegrees")) obj.optDouble("bearingDegrees").toFloat() else null,
+                    bearingDegrees = if (obj.has("bearingDegrees") && !obj.isNull("bearingDegrees")) {
+                        obj.optDouble("bearingDegrees").takeIf { it.isFinite() }?.toFloat()
+                    } else null,
                 )
             }
         }
@@ -309,20 +311,21 @@ object CommunityHazardRepository {
     fun saveRemoteReports(context: Context, reports: List<CommunityRoadReport>) {
         val arr = JSONArray()
         reports.forEach { item ->
-            arr.put(
-                JSONObject()
-                    .put("id", item.id)
-                    .put("hazardId", item.hazardType.id)
-                    .put("subOptionId", item.subOption?.id.orEmpty())
-                    .put("lat", item.latitude)
-                    .put("lon", item.longitude)
-                    .put("created", item.createdAt)
-                    .put("expires", item.expiresAt)
-                    .put("reporter", item.reporterTag)
-                    .put("yesVotes", item.yesVotes)
-                    .put("noVotes", item.noVotes)
-                    .put("bearingDegrees", item.bearingDegrees)
-            )
+            val obj = JSONObject()
+                .put("id", item.id)
+                .put("hazardId", item.hazardType.id)
+                .put("subOptionId", item.subOption?.id.orEmpty())
+                .put("lat", item.latitude)
+                .put("lon", item.longitude)
+                .put("created", item.createdAt)
+                .put("expires", item.expiresAt)
+                .put("reporter", item.reporterTag)
+                .put("yesVotes", item.yesVotes)
+                .put("noVotes", item.noVotes)
+            item.bearingDegrees?.takeIf { it.isFinite() }?.let { brg ->
+                obj.put("bearingDegrees", brg.toDouble())
+            }
+            arr.put(obj)
         }
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit().putString(KEY_REMOTE_REPORTS, arr.toString()).apply()
@@ -387,18 +390,22 @@ object CommunityHazardRepository {
         val active = reports.filter { it.expiresAt > now }
         val array = JSONArray()
         active.forEach { item ->
-            array.put(
-                JSONObject()
-                    .put("id", item.id)
-                    .put("hazardId", item.hazardType.id)
-                    .put("subOptionId", item.subOption?.id.orEmpty())
-                    .put("type", item.displayTitleMs)
-                    .put("lat", item.latitude)
-                    .put("lon", item.longitude)
-                    .put("created", item.createdAt)
-                    .put("expires", item.expiresAt)
-                    .put("reporter", item.reporterTag)
-            )
+            val obj = JSONObject()
+                .put("id", item.id)
+                .put("hazardId", item.hazardType.id)
+                .put("subOptionId", item.subOption?.id.orEmpty())
+                .put("type", item.displayTitleMs)
+                .put("lat", item.latitude)
+                .put("lon", item.longitude)
+                .put("created", item.createdAt)
+                .put("expires", item.expiresAt)
+                .put("reporter", item.reporterTag)
+                .put("yesVotes", item.yesVotes)
+                .put("noVotes", item.noVotes)
+            item.bearingDegrees?.takeIf { it.isFinite() }?.let { brg ->
+                obj.put("bearingDegrees", brg.toDouble())
+            }
+            array.put(obj)
         }
         context.applicationContext
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

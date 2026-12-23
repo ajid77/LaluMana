@@ -1,5 +1,11 @@
 # Nota keluaran
 
+## 4.4.1
+
+- **Android Auto & HeadUnit Reloaded:** Membaiki isu papan kekunci tertutup sendiri dan carian automatik tercetus selepas 2–3 aksara dalam `SearchDestinationCarScreen`; carian penuh kini hanya dijalankan apabila pengguna menekan Cari / Enter.
+- **Penapisan Amaran Sehaluan & Koridor Laluan:** Mengetatkan penapisan amaran komuniti dan keselamatan (`NavigationTrackingService`, `MalaysiaSafetyAlertRepository`) menggunakan 3 lapisan — beza sudut arah `<= 45°`, jarak melintang (*cross-track*) `<= 20 m` dari poligaris laluan aktif (`35 m` untuk kategori bencana/banjir), dan kedudukan di hadapan kenderaan sahaja.
+- **Simpanan Arah Laporan Tempatan & Android Auto:** Membaiki `CommunityHazardRepository.saveReports` supaya mengekalkan `bearingDegrees`, `yesVotes`, dan `noVotes` dalam storan tempatan, mengekalkan amaran pengguna baharu sebagai sehala (`bidirectional = false` kecuali zon banjir hujan), serta mengikat lokasi dan arah pemanduan ketika skrin laporan dibuka pada Android Auto (`ReportHazardCarScreen`).
+
 ## 4.4.0
 
 - Integrasi **Google Routes API v2 (BYOK)** (`GoogleRoutesV2Client`) menggunakan mod `TRAFFIC_AWARE_OPTIMAL` melalui kunci API dalam menu Tetapan, lengkap dengan butang uji sambungan dan *fallback* automatik ke OSRM serta Valhalla.

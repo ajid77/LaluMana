@@ -192,7 +192,7 @@ object MalaysiaSafetyAlertRepository {
                     connectTimeout = 7_000
                     readTimeout = 8_000
                     setRequestProperty("Accept", "application/json")
-                    setRequestProperty("User-Agent", "LaluMana/4.0.0 Android AlertSync")
+                    setRequestProperty("User-Agent", "LaluMana/4.4.1 Android AlertSync")
                 }
                 try {
                     if (conn.responseCode in 200..299) {
@@ -248,6 +248,8 @@ object MalaysiaSafetyAlertRepository {
         val prefs = appCtx.getSharedPreferences(PREFS_SAFETY, Context.MODE_PRIVATE)
         val arr = runCatching { JSONArray(prefs.getString(KEY_USER_ALERTS, "[]")) }.getOrDefault(JSONArray())
         val id = "usr_${category.id.lowercase(Locale.US)}_${UUID.randomUUID().toString().take(8)}"
+        val isBidir = category == SafetyAlertCategory.FLOOD_PRONE_RAIN
+        val normalizedBearing = ((bearingDeg % 360) + 360) % 360
         val obj = JSONObject()
             .put("id", id)
             .put("category", category.id)
@@ -256,8 +258,8 @@ object MalaysiaSafetyAlertRepository {
             .put("lat", latitude)
             .put("lon", longitude)
             .put("speedLimitKmh", speedLimitKmh ?: 0)
-            .put("bearingDeg", bearingDeg)
-            .put("bidirectional", true)
+            .put("bearingDeg", normalizedBearing)
+            .put("bidirectional", isBidir)
             .put("yesVotes", 1)
             .put("noVotes", 0)
         arr.put(obj)
@@ -271,8 +273,8 @@ object MalaysiaSafetyAlertRepository {
             latitude = latitude,
             longitude = longitude,
             speedLimitKmh = speedLimitKmh?.takeIf { it > 0 },
-            bearingDeg = bearingDeg,
-            bidirectional = true,
+            bearingDeg = normalizedBearing,
+            bidirectional = isBidir,
             yesVotes = 1,
             noVotes = 0,
             isUserAdded = true,
@@ -335,7 +337,7 @@ object MalaysiaSafetyAlertRepository {
         if (total == 0) error("Tiada rekod pengesahan Ya/Tiada, lokasi Alert baharu, atau pembetulan had laju untuk dihantar lagi.")
 
         val payload = JSONObject()
-            .put("clientVersion", "4.0.0")
+            .put("clientVersion", "4.4.1")
             .put("submittedAtEpochMs", System.currentTimeMillis())
             .put("newAlerts", newAlerts)
             .put("votes", votes)
@@ -344,7 +346,7 @@ object MalaysiaSafetyAlertRepository {
 
         val issueTitle = "[Community Alert Sync] Sumbangan Koordinat AWAS/Ops/Had Laju ($total rekod)"
         val issueBody = buildString {
-            appendLine("Assalamualaikum admin `ajid77`, berikut ialah data pengesahan komuniti LaluMana? v4.0.0 untuk diseragamkan ke dalam `community_alerts_malaysia.json` (letakkan label `approved-alert` untuk auto-merge):")
+            appendLine("Assalamualaikum admin `ajid77`, berikut ialah data pengesahan komuniti LaluMana? v4.4.1 untuk diseragamkan ke dalam `community_alerts_malaysia.json` (letakkan label `approved-alert` untuk auto-merge):")
             appendLine()
             appendLine("```json")
             appendLine(payload.toString(2))
@@ -375,6 +377,10 @@ object MalaysiaSafetyAlertRepository {
         var closestApproach: ApproachingSafetyAlertBanner? = null
         var promptCandidate: MalaysiaSafetyAlertPoint? = null
 
+        val driverSnap = if (routeGeometry.size >= 2) {
+            GeoMath.snapToPolyline(here, routeGeometry, nearestGeomIdx)
+        } else null
+
         for (alert in alerts) {
             // Jika amaran khusus waktu hujan sahaja (FLOOD_PRONE_RAIN) dan cuaca sedang kering, jangan ganggu dengan amaran suara
             if (alert.category == SafetyAlertCategory.FLOOD_PRONE_RAIN && alert.conditionTag.equals("WHEN_RAINING", true) && !isRaining) {
@@ -384,32 +390,42 @@ object MalaysiaSafetyAlertRepository {
             val directMeters = GeoMath.distanceMeters(here, pt)
             if (directMeters > 1_250.0) continue
 
-            if (!alert.bidirectional) {
-                val hdgDiff = kotlin.math.abs(GeoMath.shortestSignedAngleDelta(carBearingDeg.toDouble(), alert.bearingDeg.toDouble()))
-                if (hdgDiff > 65.0) continue
-            }
+            val maxCrossTrack = if (alert.category == SafetyAlertCategory.FLOOD_PRONE_RAIN) 35.0 else 20.0
+            var referenceBearing = carBearingDeg.toDouble()
 
-            val alongRouteMeters = if (routeGeometry.size >= 2) {
-                GeoMath.polylinePassesNear(
-                    geometry = routeGeometry,
-                    fromIndex = (nearestGeomIdx - 1).coerceAtLeast(0),
-                    hazardPt = pt,
-                    radiusMeters = 95.0,
-                )
+            val alongRouteMeters: Double? = if (driverSnap != null) {
+                val alertSnap = GeoMath.snapToPolyline(pt, routeGeometry, driverSnap.segmentIndex)
+                if (alertSnap == null || alertSnap.crossTrackMeters > maxCrossTrack) {
+                    continue
+                }
+                referenceBearing = alertSnap.segmentBearingDegrees.toDouble()
+                val ahead = driverSnap.remainingMeters - alertSnap.remainingMeters
+                if (ahead < -25.0) continue
+                ahead
             } else {
                 val bearingToPt = GeoMath.bearingDegrees(here, pt)
                 val aheadAngle = kotlin.math.abs(GeoMath.shortestSignedAngleDelta(carBearingDeg.toDouble(), bearingToPt))
-                if (aheadAngle <= 45.0) directMeters else null
+                if (aheadAngle <= 35.0) directMeters else null
             }
 
-            if (alongRouteMeters != null && alongRouteMeters in 35.0..900.0) {
+            if (!alert.bidirectional) {
+                val hdgDiff = kotlin.math.abs(GeoMath.shortestSignedAngleDelta(referenceBearing, alert.bearingDeg.toDouble()))
+                if (hdgDiff > 45.0) continue
+            }
+
+            if (alongRouteMeters != null && alongRouteMeters in 20.0..900.0) {
                 val distInt = alongRouteMeters.toInt()
                 if (closestApproach == null || distInt < closestApproach.distanceAheadMeters) {
                     closestApproach = ApproachingSafetyAlertBanner(alert, distInt)
                 }
             }
 
-            if (directMeters <= 125.0 && alert.id !in alreadyPromptedIds && promptCandidate == null) {
+            val eligibleForVerify = if (driverSnap != null) {
+                alongRouteMeters != null && alongRouteMeters in -20.0..125.0
+            } else {
+                alongRouteMeters != null && directMeters <= 125.0
+            }
+            if (eligibleForVerify && alert.id !in alreadyPromptedIds && promptCandidate == null) {
                 promptCandidate = alert
             }
         }
@@ -489,28 +505,27 @@ object MalaysiaSafetyAlertRepository {
 
     private fun parseAlertsArray(arr: JSONArray?, isUserAdded: Boolean): List<MalaysiaSafetyAlertPoint> {
         if (arr == null) return emptyList()
-        return buildList(arr.length()) {
+        return buildList {
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
                 val id = o.optString("id").trim()
                 val lat = o.optDouble("lat", Double.NaN)
                 val lon = o.optDouble("lon", Double.NaN)
-                if (id.isEmpty() || !lat.isFinite() || !lon.isFinite()) continue
-                val spd = o.optInt("speedLimitKmh", 0).takeIf { it in 20..130 }
+                if (id.isBlank() || !lat.isFinite() || !lon.isFinite()) continue
                 add(
                     MalaysiaSafetyAlertPoint(
                         id = id,
                         category = SafetyAlertCategory.fromId(o.optString("category")),
                         title = o.optString("title", "Amaran Jalan Raya"),
-                        highwayOrRoad = o.optString("highway", ""),
+                        highwayOrRoad = o.optString("highway", "Malaysia"),
                         latitude = lat,
                         longitude = lon,
-                        speedLimitKmh = spd,
+                        speedLimitKmh = o.optInt("speedLimitKmh", 0).takeIf { it > 0 },
                         bearingDeg = o.optInt("bearingDeg", 0),
                         bidirectional = o.optBoolean("bidirectional", true),
                         yesVotes = o.optInt("yesVotes", 1).coerceAtLeast(0),
                         noVotes = o.optInt("noVotes", 0).coerceAtLeast(0),
-                        conditionTag = o.optString("conditionTag", "ALWAYS"),
+                        conditionTag = o.optString("condition", "ALWAYS"),
                         isUserAdded = isUserAdded,
                     )
                 )

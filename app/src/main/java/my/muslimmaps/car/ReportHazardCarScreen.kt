@@ -11,6 +11,7 @@ import androidx.car.app.model.Row
 import androidx.car.app.model.Template
 import my.muslimmaps.navigation.GuidanceState
 import my.muslimmaps.navigation.NavigationTrackingService
+import my.muslimmaps.navigation.RoutePoint
 import my.muslimmaps.report.CommunityHazardRepository
 import my.muslimmaps.report.HazardSubOption
 import my.muslimmaps.report.RoadHazardType
@@ -19,6 +20,10 @@ internal class ReportHazardCarScreen(
     carContext: CarContext,
     private val mapRenderer: CarMapRenderer,
     private val parentCategoryForSubMenu: RoadHazardType? = null,
+    private val anchoredPoint: RoutePoint? =
+        GuidanceState.snapshot.currentLocation ?: mapRenderer.resolveLiveOrFallbackLocation(),
+    private val anchoredBearingDegrees: Float? =
+        GuidanceState.snapshot.bearingDegrees.takeIf { GuidanceState.snapshot.active && it.isFinite() },
 ) : Screen(carContext) {
 
     override fun onGetTemplate(): Template = SafeCarTemplates.safeScreenTemplate(
@@ -67,7 +72,15 @@ internal class ReportHazardCarScreen(
                     .setImage(CarIconFactory.hazardBadgeIcon(hazard), Row.IMAGE_TYPE_ICON)
                     .setOnClickListener {
                         if (hasSub) {
-                            screenManager.push(ReportHazardCarScreen(carContext, mapRenderer, hazard))
+                            screenManager.push(
+                                ReportHazardCarScreen(
+                                    carContext = carContext,
+                                    mapRenderer = mapRenderer,
+                                    parentCategoryForSubMenu = hazard,
+                                    anchoredPoint = anchoredPoint,
+                                    anchoredBearingDegrees = anchoredBearingDegrees,
+                                )
+                            )
                         } else {
                             submitHazard(hazard, null)
                         }
@@ -84,17 +97,20 @@ internal class ReportHazardCarScreen(
     }
 
     private fun submitHazard(hazard: RoadHazardType, subOption: HazardSubOption?) {
-        val pt = GuidanceState.snapshot.currentLocation ?: mapRenderer.resolveLiveOrFallbackLocation()
+        val pt = anchoredPoint ?: GuidanceState.snapshot.currentLocation ?: mapRenderer.resolveLiveOrFallbackLocation()
         if (pt == null) {
             CarToast.makeText(carContext, "Menunggu isyarat GPS untuk merekod lokasi laporan.", CarToast.LENGTH_LONG).show()
             return
         }
+        val brg = anchoredBearingDegrees
+            ?: GuidanceState.snapshot.bearingDegrees.takeIf { GuidanceState.snapshot.active && it.isFinite() }
         CommunityHazardRepository.submitReport(
             context = carContext,
             hazardType = hazard,
             latitude = pt.latitude,
             longitude = pt.longitude,
             subOption = subOption,
+            bearingDegrees = brg,
         )
         mapRenderer.refreshHazardPins()
         if (GuidanceState.snapshot.active) {
