@@ -47,4 +47,4 @@ Baca [Panduan Menyumbang](CONTRIBUTING.md) dan [Gambaran Seni Bina](docs/ARCHITE
 
 ## Keluaran
 
-Versi semasa: **4.4.1** (`versionCode 441`). Lihat [CHANGELOG](CHANGELOG.md) untuk nota keluaran. Versi aplikasi ditetapkan dalam `app/build.gradle.kts`.
+Versi semasa: **4.4.2** (`versionCode 442`). Lihat [CHANGELOG](CHANGELOG.md) untuk nota keluaran. Versi aplikasi ditetapkan dalam `app/build.gradle.kts`.

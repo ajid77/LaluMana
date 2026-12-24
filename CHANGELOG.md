@@ -1,5 +1,10 @@
 # Nota keluaran
 
+## 4.4.2
+
+- **Paparan Peta Navigasi Bersih (Siang & Malam):** Menambah penapis gaya peta `applyCleanNavigationStyleFilter` yang dikongsi antara telefon (`OpenMapPanel`) dan Android Auto (`CarMapRenderer`) untuk menyembunyikan lorong servis/parkir pada zum jauh (`minZoom = 16.2f`), memudarkan warna guna tanah (*landuse*) serta bangunan di tepi jalan, dan melembutkan *road casing* supaya simpang bertingkat lebih kemas.
+- **Sembunyi Garisan Trafik Hijau Lancar:** Menyembunyikan lapisan jubin trafik raster penuh (`google-traffic-layer` / `CAR_TRAFFIC_LAYER`) secara lalai supaya jalan lancar tidak dilukis dengan garisan hijau neon yang menyerabutkan peta, sambil mengekalkan paparan jalur kesesakan `SLOW` dan `TRAFFIC_JAM` di atas laluan aktif.
+
 ## 4.4.1
 
 - **Android Auto & HeadUnit Reloaded:** Membaiki isu papan kekunci tertutup sendiri dan carian automatik tercetus selepas 2–3 aksara dalam `SearchDestinationCarScreen`; carian penuh kini hanya dijalankan apabila pengguna menekan Cari / Enter.
