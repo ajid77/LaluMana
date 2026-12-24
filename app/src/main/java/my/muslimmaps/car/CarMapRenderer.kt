@@ -37,12 +37,12 @@ import my.muslimmaps.navigation.GuidanceSnapshot
 import my.muslimmaps.navigation.GuidanceState
 import my.muslimmaps.navigation.RoutePlan
 import my.muslimmaps.navigation.RoutePoint
-import my.muslimmaps.navigation.UnplottedRoadLearner
-import my.muslimmaps.ui.NightVisibilityHelper
 import my.muslimmaps.navigation.SmoothCarMotionEngine
 import my.muslimmaps.navigation.TrafficCongestionSpan
+import my.muslimmaps.navigation.UnplottedRoadLearner
 import my.muslimmaps.navigation.YELLOW_CAR_IMAGE
 import my.muslimmaps.navigation.YellowCar3DPuck
+import my.muslimmaps.navigation.applyCleanNavigationStyleFilter
 import my.muslimmaps.navigation.createDestinationPinBitmap
 import my.muslimmaps.navigation.createPrayerStopPinBitmap
 import my.muslimmaps.navigation.createYellowCarBitmap
@@ -58,6 +58,7 @@ import my.muslimmaps.prayer.TimeFormat12h
 import my.muslimmaps.report.CommunityHazardRepository
 import my.muslimmaps.safety.MalaysiaSafetyAlertRepository
 import my.muslimmaps.traffic.GoogleLiveTrafficRepository
+import my.muslimmaps.ui.NightVisibilityHelper
 import org.maplibre.android.MapLibre
 import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.camera.CameraUpdateFactory
@@ -345,10 +346,11 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
                         maxZoom = 18f
                     }
                     style.addSource(RasterSource(CAR_TRAFFIC_SRC, trafficTiles, 256))
+                    // Sembunyikan jubin trafik hijau penuh (elak visual serabut); jalur kesesakan SLOW/JAM kekal pada car-route-traffic-layer
                     val trafficLayer = RasterLayer(CAR_TRAFFIC_LAYER, CAR_TRAFFIC_SRC).withProperties(
                         rasterOpacity(0.65f),
                         rasterFadeDuration(800f),
-                        visibility(if (GuidanceState.snapshot.liveTrafficOverlayOn) Property.VISIBLE else Property.NONE),
+                        visibility(Property.NONE),
                     )
                     placeAboveGeometryBelowLabels(style, trafficLayer)
 
@@ -378,6 +380,7 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
                     )
                     val isNightCar = appliedEffectiveDark
                     NightVisibilityHelper.enhanceNightMapVisibility(style, isNightCar)
+                    applyCleanNavigationStyleFilter(style, isNightCar)
                     val verifiedRoads = UnplottedRoadLearner.loadAllVerifiedCommunityRoads(carContext)
                     val roadFeatures = verifiedRoads.mapNotNull { r ->
                         if (r.points.size < 2) null
@@ -785,8 +788,9 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
             }
             val style = map.style ?: return@runOnMain
 
+            // Kekalkan CAR_TRAFFIC_LAYER tersembunyi supaya garisan hijau trafik lancar tidak menyerabutkan peta
             style.getLayer(CAR_TRAFFIC_LAYER)?.setProperties(
-                visibility(if (state.liveTrafficOverlayOn) Property.VISIBLE else Property.NONE),
+                visibility(Property.NONE),
                 rasterOpacity(if (state.active) 0.56f else 0.68f),
             )
 

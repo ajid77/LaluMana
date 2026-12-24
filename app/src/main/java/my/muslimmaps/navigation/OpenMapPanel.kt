@@ -28,6 +28,7 @@ import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
 import org.maplibre.android.style.expressions.Expression
 import org.maplibre.android.style.layers.CircleLayer
+import org.maplibre.android.style.layers.FillLayer
 import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.Property
 import org.maplibre.android.style.layers.PropertyFactory.circleColor
@@ -35,6 +36,7 @@ import org.maplibre.android.style.layers.PropertyFactory.circleOpacity
 import org.maplibre.android.style.layers.PropertyFactory.circleRadius
 import org.maplibre.android.style.layers.PropertyFactory.circleStrokeColor
 import org.maplibre.android.style.layers.PropertyFactory.circleStrokeWidth
+import org.maplibre.android.style.layers.PropertyFactory.fillOpacity
 import org.maplibre.android.style.layers.PropertyFactory.iconAllowOverlap
 import org.maplibre.android.style.layers.PropertyFactory.iconAnchor
 import org.maplibre.android.style.layers.PropertyFactory.iconIgnorePlacement
@@ -43,18 +45,19 @@ import org.maplibre.android.style.layers.PropertyFactory.iconPitchAlignment
 import org.maplibre.android.style.layers.PropertyFactory.iconRotate
 import org.maplibre.android.style.layers.PropertyFactory.iconRotationAlignment
 import org.maplibre.android.style.layers.PropertyFactory.iconSize
+import org.maplibre.android.style.layers.PropertyFactory.lineCap
+import org.maplibre.android.style.layers.PropertyFactory.lineColor
+import org.maplibre.android.style.layers.PropertyFactory.lineDasharray
+import org.maplibre.android.style.layers.PropertyFactory.lineJoin
+import org.maplibre.android.style.layers.PropertyFactory.lineOpacity
+import org.maplibre.android.style.layers.PropertyFactory.lineWidth
+import org.maplibre.android.style.layers.PropertyFactory.rasterFadeDuration
+import org.maplibre.android.style.layers.PropertyFactory.rasterOpacity
 import org.maplibre.android.style.layers.PropertyFactory.textColor
 import org.maplibre.android.style.layers.PropertyFactory.textField
 import org.maplibre.android.style.layers.PropertyFactory.textHaloColor
 import org.maplibre.android.style.layers.PropertyFactory.textHaloWidth
 import org.maplibre.android.style.layers.PropertyFactory.textSize
-import org.maplibre.android.style.layers.PropertyFactory.lineCap
-import org.maplibre.android.style.layers.PropertyFactory.lineColor
-import org.maplibre.android.style.layers.PropertyFactory.lineDasharray
-import org.maplibre.android.style.layers.PropertyFactory.lineJoin
-import org.maplibre.android.style.layers.PropertyFactory.lineWidth
-import org.maplibre.android.style.layers.PropertyFactory.rasterFadeDuration
-import org.maplibre.android.style.layers.PropertyFactory.rasterOpacity
 import org.maplibre.android.style.layers.PropertyFactory.visibility
 import org.maplibre.android.style.layers.RasterLayer
 import org.maplibre.android.style.layers.SymbolLayer
@@ -146,10 +149,11 @@ fun OpenMapPanel(
                 maxZoom = 18f
             }
             style.addSource(RasterSource("google-traffic-src", trafficTileSet, 256))
+            // Sembunyikan jubin trafik hijau penuh (elak visual serabut); jalur kesesakan SLOW/JAM kekal pada selected-route-traffic-layer
             val googleTrafficLayer = RasterLayer("google-traffic-layer", "google-traffic-src").withProperties(
                 rasterOpacity(if (latestNavActive) 0.58f else if (theme.isDark) 0.76f else 0.66f),
                 rasterFadeDuration(800f),
-                visibility(if (latestLiveTraffic) Property.VISIBLE else Property.NONE),
+                visibility(Property.NONE),
             )
             when {
                 style.getLayer("building-3d") != null -> style.addLayerAbove(googleTrafficLayer, "building-3d")
@@ -371,6 +375,7 @@ fun OpenMapPanel(
             )
 
             NightVisibilityHelper.enhanceNightMapVisibility(style, theme.isDark)
+            applyCleanNavigationStyleFilter(style, theme.isDark)
             lastCarMeshKey = Int.MIN_VALUE
             loadedThemeId = theme.id
             styleGeneration++
@@ -885,8 +890,9 @@ fun OpenMapPanel(
         style.getLayerAs<LineLayer>("selected-route-layer")?.setProperties(
             lineColor(if (isPrayerSelected) "#059669" else "#2563EB"),
         )
+        // Kekalkan google-traffic-layer tersembunyi supaya garisan hijau trafik lancar tidak menyerabutkan peta
         style.getLayer("google-traffic-layer")?.setProperties(
-            visibility(if (liveTrafficEnabled) Property.VISIBLE else Property.NONE),
+            visibility(Property.NONE),
             rasterOpacity(if (navigationActive) 0.58f else if (mapTheme.isDark) 0.76f else 0.66f),
         )
         val congestionFc = if (liveTrafficEnabled && activePlan != null && activePlan.trafficSpans.isNotEmpty()) {
@@ -915,6 +921,61 @@ fun OpenMapPanel(
                 }
             }),
         )
+    }
+}
+
+/**
+ * Penapis gaya peta navigasi bersih untuk mod Siang & Malam (dikongsi antara telefon dan Android Auto):
+ * - Sembunyikan jalan servis, lorong parkir & laluan pejalan kaki pada zum jauh (< 16.2)
+ * - Pudarkan poligon guna tanah (landuse/landcover) & bangunan di tepi jalan
+ * - Lembutkan garisan tepi jalan (casing) supaya simpang bertingkat tidak berserabut
+ */
+internal fun applyCleanNavigationStyleFilter(style: Style, isDark: Boolean) {
+    val customPrefixes = listOf(
+        "route-",
+        "selected-route",
+        "unplotted-roads",
+        "mosque-pins",
+        "traffic-pins",
+        "prayer-stop",
+        "current-position",
+        "nav-yellow-car",
+        "destination-pin",
+        "google-traffic",
+        "car-",
+    )
+    for (layer in style.layers) {
+        val id = layer.id.lowercase()
+        if (customPrefixes.any { id.startsWith(it) }) continue
+
+        if (id.contains("service") || id.contains("parking") || id.contains("path") || id.contains("track")) {
+            runCatching { layer.minZoom = 16.2f }
+        }
+
+        if (layer is FillLayer) {
+            when {
+                id.contains("building") -> {
+                    layer.setProperties(fillOpacity(if (isDark) 0.18f else 0.28f))
+                }
+                id.contains("landuse") ||
+                    id.contains("landcover") ||
+                    id.contains("commercial") ||
+                    id.contains("industrial") ||
+                    id.contains("residential") ||
+                    id.contains("retail") ||
+                    id.contains("parking") ||
+                    id.contains("park") ||
+                    id.contains("grass") ||
+                    id.contains("wood") ||
+                    id.contains("forest") -> {
+                    layer.setProperties(fillOpacity(if (isDark) 0.14f else 0.20f))
+                }
+            }
+        }
+
+        if (layer is LineLayer && id.contains("casing")) {
+            layer.setProperties(lineOpacity(if (isDark) 0.32f else 0.38f))
+        }
     }
 }
 
