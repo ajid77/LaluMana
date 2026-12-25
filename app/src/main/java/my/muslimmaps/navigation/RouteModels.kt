@@ -84,6 +84,7 @@ enum class MapVisualTheme(
     val shortBadge: String,
     val styleUrl: String,
     val isDark: Boolean,
+    val isSatellite: Boolean = false,
 ) {
     AUTO_DAY_NIGHT(
         id = "AUTO_DAY_NIGHT",
@@ -112,6 +113,14 @@ enum class MapVisualTheme(
         shortBadge = "Peta: 3D",
         styleUrl = "https://tiles.openfreemap.org/styles/liberty",
         isDark = false,
+    ),
+    SATELLITE(
+        id = "SATELLITE",
+        titleMs = "Satelit + Jalan OSM (Lokasi POI)",
+        shortBadge = "Peta: Satelit",
+        styleUrl = "https://tiles.openfreemap.org/styles/dark",
+        isDark = true,
+        isSatellite = true,
     );
 
     fun resolveEffectiveTheme(isNightNow: Boolean): MapVisualTheme = when (this) {
@@ -123,7 +132,8 @@ enum class MapVisualTheme(
         AUTO_DAY_NIGHT -> VELA_DAY
         VELA_DAY -> VELA_NIGHT
         VELA_NIGHT -> LIBERTY_3D
-        LIBERTY_3D -> AUTO_DAY_NIGHT
+        LIBERTY_3D -> SATELLITE
+        SATELLITE -> AUTO_DAY_NIGHT
     }
 
     companion object {

@@ -27,10 +27,12 @@ import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
 import org.maplibre.android.style.expressions.Expression
+import org.maplibre.android.style.layers.BackgroundLayer
 import org.maplibre.android.style.layers.CircleLayer
 import org.maplibre.android.style.layers.FillLayer
 import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.Property
+import org.maplibre.android.style.layers.PropertyFactory.backgroundOpacity
 import org.maplibre.android.style.layers.PropertyFactory.circleColor
 import org.maplibre.android.style.layers.PropertyFactory.circleOpacity
 import org.maplibre.android.style.layers.PropertyFactory.circleRadius
@@ -83,6 +85,7 @@ fun OpenMapPanel(
     currentLocation: Location?,
     trafficPins: List<MapTrafficPin>,
     mosquePins: List<NearbyPrayerPlace> = emptyList(),
+    privatePins: List<MapTrafficPin> = emptyList(),
     selectedDestinationPin: NavigationDestination? = null,
     routeAlternatives: List<RoutePlan>,
     selectedRouteIndex: Int,
@@ -268,6 +271,33 @@ fun OpenMapPanel(
                 )
             )
 
+            style.addSource(GeoJsonSource("private-pins", FeatureCollection.fromFeatures(emptyArray())))
+            style.addLayer(
+                CircleLayer("private-pins-halo", "private-pins").withProperties(
+                    circleColor("#7C3AED"),
+                    circleOpacity(0.24f),
+                    circleRadius(13f),
+                )
+            )
+            style.addLayer(
+                CircleLayer("private-pins-layer", "private-pins").withProperties(
+                    circleColor("#7C3AED"),
+                    circleRadius(7.5f),
+                    circleStrokeColor("#FFFFFF"),
+                    circleStrokeWidth(2.2f),
+                )
+            )
+            style.addLayer(
+                SymbolLayer("private-pins-labels", "private-pins").withProperties(
+                    textField(Expression.get("label")),
+                    textSize(10.5f),
+                    textColor("#F5F3FF"),
+                    textHaloColor("#4C1D95"),
+                    textHaloWidth(1.5f),
+                    iconAllowOverlap(true),
+                )
+            )
+
             // Pin POI Masjid Berwarna Zamrud ala Vela Maps
             style.addSource(GeoJsonSource("mosque-pins", FeatureCollection.fromFeatures(emptyArray())))
             style.addLayer(
@@ -375,7 +405,8 @@ fun OpenMapPanel(
             )
 
             NightVisibilityHelper.enhanceNightMapVisibility(style, theme.isDark)
-            applyCleanNavigationStyleFilter(style, theme.isDark)
+            configureSatelliteImageryLayerIfNeeded(style, theme.isSatellite)
+            applyCleanNavigationStyleFilter(style, theme.isDark, theme.isSatellite)
             lastCarMeshKey = Int.MIN_VALUE
             loadedThemeId = theme.id
             styleGeneration++
@@ -782,6 +813,7 @@ fun OpenMapPanel(
         navigationActive,
         trafficPins,
         mosquePins,
+        privatePins,
         routeAlternatives,
         selectedRouteIndex,
         liveTrafficEnabled,
@@ -816,6 +848,16 @@ fun OpenMapPanel(
             Feature.fromGeometry(Point.fromLngLat(it.longitude, it.latitude))
         }
         style.getSourceAs<GeoJsonSource>("mosque-pins")?.setGeoJson(FeatureCollection.fromFeatures(mosqueFeatures))
+
+        val privateFeatures = if (!navigationActive) {
+            privatePins.map { pin ->
+                Feature.fromGeometry(Point.fromLngLat(pin.longitude, pin.latitude)).apply {
+                    addStringProperty("id", pin.id)
+                    addStringProperty("label", pin.label)
+                }
+            }
+        } else emptyList()
+        style.getSourceAs<GeoJsonSource>("private-pins")?.setGeoJson(FeatureCollection.fromFeatures(privateFeatures))
 
         val trafficFeatures = trafficPins.map { pin ->
             Feature.fromGeometry(Point.fromLngLat(pin.longitude, pin.latitude)).apply {
@@ -925,56 +967,101 @@ fun OpenMapPanel(
 }
 
 /**
- * Penapis gaya peta navigasi bersih untuk mod Siang & Malam (dikongsi antara telefon dan Android Auto):
+ * Menambah lapisan imej Satelit Dunia (Esri World Imagery, percuma untuk rujukan penyuntingan OSM)
+ * di bawah lapisan jalan raya & label nama tempat supaya bangunan, R&R, dan lokasi surau dapat dikenalpasti dengan tepat.
+ */
+internal fun configureSatelliteImageryLayerIfNeeded(style: Style, isSatellite: Boolean) {
+    if (!isSatellite) return
+    val tileSet = TileSet(
+        "2.2.0",
+        "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+    ).apply {
+        maxZoom = 19f
+    }
+    style.addSource(RasterSource("esri-satellite-src", tileSet, 256))
+    val satLayer = RasterLayer("esri-satellite-layer", "esri-satellite-src").withProperties(
+        rasterOpacity(1.0f),
+        rasterFadeDuration(400f),
+    )
+    val anchorBelow = style.layers.firstOrNull { layer ->
+        val lid = layer.id.lowercase()
+        layer is LineLayer || lid.contains("road") || lid.contains("highway") || lid.contains("street") ||
+            lid.contains("bridge") || lid.contains("tunnel") || lid.contains("transportation") ||
+            lid.startsWith("route-") || lid.startsWith("selected-route")
+    }
+    if (anchorBelow != null) {
+        style.addLayerBelow(satLayer, anchorBelow.id)
+    } else {
+        style.addLayer(satLayer)
+    }
+}
+
+/**
+ * Penapis gaya peta navigasi bersih untuk mod Siang, Malam & Satelit (dikongsi antara telefon dan Android Auto):
  * - Sembunyikan jalan servis, lorong parkir & laluan pejalan kaki pada zum jauh (< 16.2)
- * - Pudarkan poligon guna tanah (landuse/landcover) & bangunan di tepi jalan
+ * - Pudarkan poligon guna tanah (landuse/landcover) & bangunan di tepi jalan (atau telus ketika mod Satelit)
  * - Lembutkan garisan tepi jalan (casing) supaya simpang bertingkat tidak berserabut
  */
-internal fun applyCleanNavigationStyleFilter(style: Style, isDark: Boolean) {
+internal fun applyCleanNavigationStyleFilter(style: Style, isDark: Boolean, isSatellite: Boolean = false) {
     val customPrefixes = listOf(
         "route-",
         "selected-route",
         "unplotted-roads",
         "mosque-pins",
+        "private-pins",
         "traffic-pins",
         "prayer-stop",
         "current-position",
         "nav-yellow-car",
         "destination-pin",
         "google-traffic",
+        "esri-satellite",
         "car-",
     )
     for (layer in style.layers) {
         val id = layer.id.lowercase()
         if (customPrefixes.any { id.startsWith(it) }) continue
 
+        if (isSatellite && layer is BackgroundLayer) {
+            layer.setProperties(backgroundOpacity(0f))
+            continue
+        }
+
         if (id.contains("service") || id.contains("parking") || id.contains("path") || id.contains("track")) {
             runCatching { layer.minZoom = 16.2f }
         }
 
         if (layer is FillLayer) {
-            when {
-                id.contains("building") -> {
-                    layer.setProperties(fillOpacity(if (isDark) 0.18f else 0.28f))
+            if (isSatellite) {
+                if (id.contains("building")) {
+                    layer.setProperties(fillOpacity(0.10f))
+                } else {
+                    layer.setProperties(fillOpacity(0.0f))
                 }
-                id.contains("landuse") ||
-                    id.contains("landcover") ||
-                    id.contains("commercial") ||
-                    id.contains("industrial") ||
-                    id.contains("residential") ||
-                    id.contains("retail") ||
-                    id.contains("parking") ||
-                    id.contains("park") ||
-                    id.contains("grass") ||
-                    id.contains("wood") ||
-                    id.contains("forest") -> {
-                    layer.setProperties(fillOpacity(if (isDark) 0.14f else 0.20f))
+            } else {
+                when {
+                    id.contains("building") -> {
+                        layer.setProperties(fillOpacity(if (isDark) 0.18f else 0.28f))
+                    }
+                    id.contains("landuse") ||
+                        id.contains("landcover") ||
+                        id.contains("commercial") ||
+                        id.contains("industrial") ||
+                        id.contains("residential") ||
+                        id.contains("retail") ||
+                        id.contains("parking") ||
+                        id.contains("park") ||
+                        id.contains("grass") ||
+                        id.contains("wood") ||
+                        id.contains("forest") -> {
+                        layer.setProperties(fillOpacity(if (isDark) 0.14f else 0.20f))
+                    }
                 }
             }
         }
 
         if (layer is LineLayer && id.contains("casing")) {
-            layer.setProperties(lineOpacity(if (isDark) 0.32f else 0.38f))
+            layer.setProperties(lineOpacity(if (isSatellite) 0.55f else if (isDark) 0.32f else 0.38f))
         }
     }
 }

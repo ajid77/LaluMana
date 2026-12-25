@@ -204,8 +204,9 @@ object MalaysiaOfflineMapManager {
 
             val bounds = LatLngBounds.from(preset.maxLat, preset.maxLon, preset.minLat, preset.minLon)
             val pixelRatio = appCtx.resources.displayMetrics.density.coerceIn(1.0f, 2.2f)
+            val effectiveStyleUrl = if (theme.isSatellite) MapVisualTheme.VELA_DAY.styleUrl else theme.styleUrl
             val definition = OfflineTilePyramidRegionDefinition(
-                theme.styleUrl,
+                effectiveStyleUrl,
                 bounds,
                 preset.minZoom,
                 preset.maxZoom,
@@ -331,10 +332,10 @@ object MalaysiaOfflineMapManager {
             [out:json][timeout:32];
             (
               nwr["amenity"="place_of_worship"]["religion"~"^(muslim|islam)$",i]($bbox);
-              nwr["building"~"^(mosque|masjid|surau|musolla)$",i]($bbox);
+              nwr["building"~"^(mosque|masjid|surau|musolla|musholla|musola|balaisah)$",i]($bbox);
               nwr["amenity"="prayer_room"]($bbox);
-              nwr["amenity"="place_of_worship"]["name"~"(masjid|surau|musolla|madrasah|al-|ar-)",i]($bbox);
-              nwr["name"~"^(masjid|surau|musolla) ",i]($bbox);
+              nwr["amenity"="place_of_worship"]["name"~"(masjid|surau|musolla|musholla|musola|balaisah|madrasah|al-|ar-)",i]($bbox);
+              nwr["name"~"^(masjid|surau|musolla|musholla|musola|balaisah) ",i]($bbox);
             );
             out center tags;
         """.trimIndent()

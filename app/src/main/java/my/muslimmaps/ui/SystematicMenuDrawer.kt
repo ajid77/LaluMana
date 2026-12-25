@@ -41,6 +41,8 @@ import my.muslimmaps.navigation.MalaysiaRouteProfile
 import my.muslimmaps.navigation.RoutePoint
 import my.muslimmaps.places.FavouritePlacesRepository
 import my.muslimmaps.places.GoogleHybridSearchEngine
+import my.muslimmaps.places.OsmPrayerPoiContributor
+import my.muslimmaps.places.PrivatePlacesRepository
 import my.muslimmaps.traffic.GoogleRoutesV2Client
 import my.muslimmaps.places.SearchHistoryRepository
 import my.muslimmaps.safety.MalaysiaSafetyAlertRepository
@@ -150,6 +152,9 @@ fun SystematicMiniMenuDrawer(
     routeProfile: MalaysiaRouteProfile = MalaysiaRouteProfile.PRACTICAL_FAST,
     onSelectRouteProfile: (MalaysiaRouteProfile) -> Unit = {},
     onOpenFavouritesDialog: () -> Unit = {},
+    onOpenPrivatePlacesDialog: () -> Unit = {},
+    onOpenContributeOsmPoi: () -> Unit = {},
+    onEnableSatellitePinDrop: () -> Unit = {},
     onOpenPrayerScheduleDialog: () -> Unit = {},
     onOpenAndroidAutoSetup: () -> Unit,
     musafirMode: MusafirPrayerMode,
@@ -198,6 +203,11 @@ fun SystematicMiniMenuDrawer(
     var newAlertTitleDraft by remember { mutableStateOf("") }
     var newAlertSpeedDraft by remember { mutableStateOf("90") }
     var favCount by remember { mutableIntStateOf(FavouritePlacesRepository.readAll(context).size) }
+    var privateCount by remember { mutableIntStateOf(PrivatePlacesRepository.readAll(context).size) }
+    var osmPoiCount by remember { mutableIntStateOf(OsmPrayerPoiContributor.readAll(context).size) }
+    var osmPoiPending by remember { mutableIntStateOf(OsmPrayerPoiContributor.pendingCount(context)) }
+    var openOsmPoiContribSub by remember { mutableStateOf(false) }
+    var syncingOsmPoiNotes by remember { mutableStateOf(false) }
     var habitualCount by remember { mutableIntStateOf(HabitualRouteManager.readAll(context).size) }
     var openMusafirSub by remember { mutableStateOf(false) }
     var openDoaSub by remember { mutableStateOf(false) }
@@ -473,13 +483,14 @@ fun SystematicMiniMenuDrawer(
                             }
                         }
 
-                        // Sub-menu 1.2b: Tema Peta OpenStreetMap (Ala Vela Maps)
+                        // Sub-menu 1.2b: Tema Peta OpenStreetMap (Ala Vela Maps + Satelit OSM)
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
+                            @OptIn(ExperimentalLayoutApi::class)
                             Column(
                                 modifier = Modifier.padding(12.dp),
                                 verticalArrangement = Arrangement.spacedBy(7.dp),
@@ -490,9 +501,10 @@ fun SystematicMiniMenuDrawer(
                                     fontWeight = FontWeight.Bold,
                                     softWrap = true,
                                 )
-                                Row(
+                                FlowRow(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     MapVisualTheme.entries.forEach { tOpt ->
                                         val chosen = mapTheme == tOpt
@@ -501,7 +513,6 @@ fun SystematicMiniMenuDrawer(
                                             shape = RoundedCornerShape(9.dp),
                                             color = if (chosen) Color(0xFF065F46) else Color.White,
                                             border = BorderStroke(1.dp, if (chosen) Color(0xFF065F46) else Color(0xFFA7F3D0)),
-                                            modifier = Modifier.weight(1f),
                                         ) {
                                             Text(
                                                 text = tOpt.shortBadge.removePrefix("Peta: "),
@@ -509,7 +520,7 @@ fun SystematicMiniMenuDrawer(
                                                 fontWeight = FontWeight.Bold,
                                                 color = if (chosen) Color.White else Color(0xFF065F46),
                                                 textAlign = TextAlign.Center,
-                                                modifier = Modifier.padding(vertical = 6.dp, horizontal = 4.dp),
+                                                modifier = Modifier.padding(vertical = 6.dp, horizontal = 10.dp),
                                             )
                                         }
                                     }
@@ -808,6 +819,71 @@ fun SystematicMiniMenuDrawer(
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text("Urus Koleksi Lokasi Kesukaan ($favCount lokasi)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    onDismiss()
+                                    onOpenPrivatePlacesDialog()
+                                },
+                                border = BorderStroke(1.2.dp, Color(0xFF6D28D9)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Lokasi Peribadi Saya ($privateCount persendirian)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = Color(0xFF5B21B6))
+                            }
+                        }
+
+                        SubMenuAccordionItem(
+                            title = "Sumbang Surau / Masjid ke OpenStreetMap",
+                            valueSummary = "$osmPoiCount disumbang | $osmPoiPending tertunda",
+                            expanded = openOsmPoiContribSub,
+                            onToggle = {
+                                openOsmPoiContribSub = !openOsmPoiContribSub
+                                osmPoiCount = OsmPrayerPoiContributor.readAll(context).size
+                                osmPoiPending = OsmPrayerPoiContributor.pendingCount(context)
+                            },
+                        ) {
+                            Text(
+                                text = "Bantu komuniti Muslim Malaysia memetakan Surau R&R, Surau Pejabat Kerajaan, Musolla Mall & Masjid secara percuma terus ke OpenStreetMap (OSM Notes) tanpa kunci API.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF065F46),
+                                softWrap = true,
+                            )
+                            Button(
+                                onClick = {
+                                    onDismiss()
+                                    onEnableSatellitePinDrop()
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF065F46)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Buka Peta Satelit + Pin Manual untuk Lokasi POI", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                            }
+                            FilledTonalButton(
+                                onClick = {
+                                    onDismiss()
+                                    onOpenContributeOsmPoi()
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Sumbang Surau / Masjid pada GPS/Pin Semasa", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                            }
+                            if (osmPoiPending > 0) {
+                                OutlinedButton(
+                                    enabled = !syncingOsmPoiNotes,
+                                    onClick = {
+                                        syncingOsmPoiNotes = true
+                                        drawerScope.launch {
+                                            val (sent, failed) = OsmPrayerPoiContributor.syncPendingNotes(context)
+                                            syncingOsmPoiNotes = false
+                                            osmPoiCount = OsmPrayerPoiContributor.readAll(context).size
+                                            osmPoiPending = OsmPrayerPoiContributor.pendingCount(context)
+                                            onStatusBannerMessage("Nota POI OSM dihantar: $sent berjaya, $failed tertunda.")
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(if (syncingOsmPoiNotes) "Menghantar..." else "Hantar Semula $osmPoiPending Nota POI Tertunda", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                }
                             }
                         }
 

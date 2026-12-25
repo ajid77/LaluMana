@@ -101,13 +101,18 @@ import my.muslimmaps.places.FavouritePlaceEntry
 import my.muslimmaps.places.FavouritePlacesRepository
 import my.muslimmaps.places.GoogleHybridSearchEngine
 import my.muslimmaps.places.MalaysiaOfflineGazetteer
+import my.muslimmaps.places.PrivatePlaceCategory
+import my.muslimmaps.places.PrivatePlaceEntry
+import my.muslimmaps.places.PrivatePlacesRepository
 import my.muslimmaps.places.QuickTagRepository
 import my.muslimmaps.places.SearchHistoryRepository
 import my.muslimmaps.places.SearchPrecisionRanker
 import my.muslimmaps.safety.MalaysiaSafetyAlertRepository
 import my.muslimmaps.ui.ApproachingSafetyAlertOverlayBanner
+import my.muslimmaps.ui.ContributeOsmPrayerPoiDialog
 import my.muslimmaps.ui.FavouritePlacesManagerDialog
 import my.muslimmaps.ui.GitHubUpdatePromptDialog
+import my.muslimmaps.ui.PrivatePlacesManagerDialog
 import my.muslimmaps.ui.SafetyAlertVerificationOverlayCard
 import my.muslimmaps.ui.ActiveSlowZoneOverlayPill
 import my.muslimmaps.ui.JakimFullPrayerScheduleDialog
@@ -795,6 +800,10 @@ private fun LaluManaHome(
     var showSavePinTargetDialog by remember { mutableStateOf(false) }
     var verifiedUnplottedRoads by remember { mutableStateOf(UnplottedRoadLearner.loadAllVerifiedCommunityRoads(context)) }
     var showFavouritesDialog by remember { mutableStateOf(false) }
+    var privatePlaces by remember { mutableStateOf(PrivatePlacesRepository.readAll(context)) }
+    var showPrivatePinsOnMap by remember { mutableStateOf(PrivatePlacesRepository.isShowOnMapEnabled(context)) }
+    var showPrivatePlacesDialog by remember { mutableStateOf(false) }
+    var contributePoiTarget by remember { mutableStateOf<Triple<Double, Double, Pair<String, String>>?>(null) }
     var showSpeedLimitCorrectionDialog by remember { mutableStateOf(false) }
     var habitualRoutesVersion by remember { mutableIntStateOf(0) }
 
@@ -844,6 +853,7 @@ private fun LaluManaHome(
                     quickTags = QuickTagRepository.readAll(context)
                     tempatKebiasaanList = QuickTagRepository.readAllTempatKebiasaan(context)
                     favouritePlaces = FavouritePlacesRepository.readAll(context)
+                    privatePlaces = PrivatePlacesRepository.readAll(context)
                     verifiedUnplottedRoads = UnplottedRoadLearner.loadAllVerifiedCommunityRoads(context)
                     habitualRoutesVersion++
                     message = msg
@@ -1343,8 +1353,23 @@ private fun LaluManaHome(
             )
         }
 
+        val privateInstantMatches = PrivatePlacesRepository.searchPrivate(context, trimmed, originPt, limit = 4)
+            .map { (priv, distM) ->
+                PlaceSuggestion(
+                    id = priv.id,
+                    title = priv.title,
+                    subtitle = listOfNotNull("Peribadi (${priv.category.labelMs})", priv.note.takeIf { it.isNotBlank() }).joinToString(" | "),
+                    latitude = priv.latitude,
+                    longitude = priv.longitude,
+                    distanceMeters = distM,
+                    isMosque = false,
+                    categoryLabel = "Lokasi Peribadi",
+                    fullAddress = priv.addressLine,
+                )
+            }
+
         val savedAndHist = rankSuggestionsByNearestGeolocation(
-            mergeSuggestions(tkInstantMatches + favInstantMatches, historyMatches),
+            mergeSuggestions(tkInstantMatches + privateInstantMatches + favInstantMatches, historyMatches),
             originPt,
             trimmed,
         )
@@ -1875,6 +1900,17 @@ private fun LaluManaHome(
             },
             onTrafficPinClick = { reportId -> selectedCommunityReport = reports.firstOrNull { it.id == reportId } },
             mosquePins = combinedMosquePins,
+            privatePins = if (showPrivatePinsOnMap) {
+                privatePlaces.map { p ->
+                    MapTrafficPin(
+                        id = p.id,
+                        latitude = p.latitude,
+                        longitude = p.longitude,
+                        colorHex = "#7C3AED",
+                        label = p.title,
+                    )
+                }
+            } else emptyList(),
             selectedDestinationPin = destination,
             routeAlternatives = routeAlternatives,
             selectedRouteIndex = selectedRouteIndex,
@@ -2249,6 +2285,31 @@ private fun LaluManaHome(
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = Color(0xFF92400E),
+                            )
+                        }
+                    }
+
+                    Surface(
+                        onClick = {
+                            privatePlaces = PrivatePlacesRepository.readAll(context)
+                            showPrivatePlacesDialog = true
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color(0xFFF5F3FF),
+                        border = BorderStroke(1.3.dp, Color(0xFF7C3AED)),
+                        tonalElevation = 4.dp,
+                        shadowElevation = 6.dp,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Text(
+                                text = "Peribadi (${privatePlaces.size})",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF5B21B6),
                             )
                         }
                     }
@@ -3052,6 +3113,25 @@ private fun LaluManaHome(
                                     Text("Direction To", fontWeight = FontWeight.Bold)
                                 }
                             }
+                            OutlinedButton(
+                                onClick = {
+                                    contributePoiTarget = Triple(
+                                        activeTarget.latitude,
+                                        activeTarget.longitude,
+                                        (info?.title ?: activeTarget.name) to info?.fullAddress.orEmpty(),
+                                    )
+                                },
+                                border = BorderStroke(1.2.dp, Color(0xFF059669)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = "Sumbang Surau / Masjid di Titik Ini ke OpenStreetMap (Percuma)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isDarkUiActive) Color(0xFF6EE7B7) else Color(0xFF065F46),
+                                    softWrap = true,
+                                )
+                            }
                         }
 
                         // Panel Profil Pemilihan Laluan Praktikal Malaysia v2.0 + Memori Laluan Kebiasaan
@@ -3526,7 +3606,7 @@ private fun LaluManaHome(
 
         // [OVERLAY 0] BUTANG TERAPUNG GAYA VELA MAPS: PENUKAR TEMA PETA OSM + BUTANG KHAS KEMBALI KE LOKASI SEMASA (RECENTER)
         val anyResizableSheetOpen = !navigating && (
-            destination != null || showTempatKebiasaanDialog || showFavouritesDialog || editingQuickTag != null
+            destination != null || showTempatKebiasaanDialog || showFavouritesDialog || showPrivatePlacesDialog || editingQuickTag != null
         )
         val rightControlsBottomOffset = when {
             navigating && guidanceSnapshot.mandatoryRerouteNotice != null -> 395.dp
@@ -4085,6 +4165,23 @@ private fun LaluManaHome(
                     showSavePinTargetDialog = false
                     message = "Pejabat (Office) dikemas kini ke '$chosenName'"
                 },
+                onSaveToPrivate = { chosenName, pCat ->
+                    privatePlaces = PrivatePlacesRepository.addOrUpdate(
+                        context = context,
+                        title = chosenName,
+                        note = "",
+                        addressLine = pinAddr,
+                        latitude = pinDest.latitude,
+                        longitude = pinDest.longitude,
+                        category = pCat,
+                    )
+                    showSavePinTargetDialog = false
+                    message = "Disimpan secara peribadi (peranti sahaja): '$chosenName'"
+                },
+                onContributePrayerPoiToOsm = { chosenName ->
+                    showSavePinTargetDialog = false
+                    contributePoiTarget = Triple(pinDest.latitude, pinDest.longitude, chosenName to pinAddr)
+                },
                 onDismiss = { showSavePinTargetDialog = false },
             )
         }
@@ -4131,6 +4228,96 @@ private fun LaluManaHome(
                     favouritePlaces = FavouritePlacesRepository.removeById(context, id)
                 },
                 onDismiss = { showFavouritesDialog = false },
+            )
+        }
+
+        if (showPrivatePlacesDialog) {
+            val candDest = destination
+            val candLoc = location
+            val canSave = candDest != null || candLoc != null
+            val defaultName = candDest?.name ?: "Lokasi Peribadi"
+            PrivatePlacesManagerDialog(
+                modifier = Modifier.align(Alignment.BottomCenter),
+                autoCollapseTrigger = mapPanCollapseTrigger,
+                onHeightChangedDp = { h -> activeBottomSheetHeightDp = h },
+                places = privatePlaces,
+                originPoint = location?.let { RoutePoint(it.latitude, it.longitude) },
+                showOnMap = showPrivatePinsOnMap,
+                onToggleShowOnMap = { enabled ->
+                    showPrivatePinsOnMap = enabled
+                    PrivatePlacesRepository.setShowOnMapEnabled(context, enabled)
+                },
+                canSaveCurrentPinOrGps = canSave,
+                currentCandidateTitle = defaultName,
+                currentCandidateAddress = selectedPlaceInfo?.fullAddress.orEmpty(),
+                onSelectPrivatePlace = { priv ->
+                    showPrivatePlacesDialog = false
+                    previewDestinationOnMap(
+                        title = priv.title,
+                        lat = priv.latitude,
+                        lon = priv.longitude,
+                        initialCategory = "Peribadi (${priv.category.labelMs})",
+                        initialAddress = priv.note.ifBlank { priv.addressLine },
+                        fetchMoreDetails = false,
+                    )
+                },
+                onSaveCurrentAsPrivate = { customTitle, noteText, cat ->
+                    val lat = candDest?.latitude ?: candLoc?.latitude
+                    val lon = candDest?.longitude ?: candLoc?.longitude
+                    if (lat != null && lon != null) {
+                        privatePlaces = PrivatePlacesRepository.addOrUpdate(
+                            context = context,
+                            title = customTitle,
+                            note = noteText,
+                            addressLine = selectedPlaceInfo?.fullAddress.orEmpty(),
+                            latitude = lat,
+                            longitude = lon,
+                            category = cat,
+                        )
+                        message = "Lokasi Peribadi '$customTitle' disimpan pada peranti!"
+                    }
+                },
+                onDeletePrivatePlace = { id ->
+                    privatePlaces = PrivatePlacesRepository.removeById(context, id)
+                },
+                onDismiss = { showPrivatePlacesDialog = false },
+            )
+        }
+
+        contributePoiTarget?.let { (pLat, pLon, nameAndAddr) ->
+            ContributeOsmPrayerPoiDialog(
+                latitude = pLat,
+                longitude = pLon,
+                initialName = nameAndAddr.first,
+                initialAddress = nameAndAddr.second,
+                isSatelliteActive = guidanceSnapshot.mapTheme == MapVisualTheme.SATELLITE,
+                onSwitchToSatelliteAndPickPin = {
+                    GuidanceState.setMapTheme(MapVisualTheme.SATELLITE, context)
+                    manualPinDropMode = true
+                    destination = null
+                    message = "Mod Satelit + Pin Manual aktif: Ketik bangunan R&R / Pejabat / Surau pada imej satelit!"
+                },
+                onSubmittedSuccess = { saved, okMsg ->
+                    message = okMsg
+                    val activeLoc = location
+                    if (activeLoc != null) {
+                        scope.launch {
+                            runCatching { mosqueRepo.findNearby(activeLoc, forceRefresh = false) }
+                                .onSuccess { mosqueList = it }
+                        }
+                    }
+                    if (destination != null &&
+                        kotlin.math.abs(destination!!.latitude - saved.latitude) < 0.0005 &&
+                        kotlin.math.abs(destination!!.longitude - saved.longitude) < 0.0005
+                    ) {
+                        destination = destination!!.copy(name = saved.name)
+                        selectedPlaceInfo = selectedPlaceInfo?.copy(
+                            title = saved.name,
+                            categoryLabel = saved.kind.labelMs,
+                        )
+                    }
+                },
+                onDismiss = { contributePoiTarget = null },
             )
         }
 
@@ -4181,6 +4368,30 @@ private fun LaluManaHome(
                 onOpenFavouritesDialog = {
                     favouritePlaces = FavouritePlacesRepository.readAll(context)
                     showFavouritesDialog = true
+                },
+                onOpenPrivatePlacesDialog = {
+                    privatePlaces = PrivatePlacesRepository.readAll(context)
+                    showPrivatePlacesDialog = true
+                },
+                onOpenContributeOsmPoi = {
+                    val targetPt = droppedReportPoint
+                        ?: destination?.let { it.latitude to it.longitude }
+                        ?: location?.let { it.latitude to it.longitude }
+                    if (targetPt != null) {
+                        contributePoiTarget = Triple(
+                            targetPt.first,
+                            targetPt.second,
+                            (destination?.name ?: "") to selectedPlaceInfo?.fullAddress.orEmpty(),
+                        )
+                    } else {
+                        message = "Menunggu isyarat GPS atau pilih titik di peta terlebih dahulu."
+                    }
+                },
+                onEnableSatellitePinDrop = {
+                    GuidanceState.setMapTheme(MapVisualTheme.SATELLITE, context)
+                    manualPinDropMode = true
+                    destination = null
+                    message = "Mod Satelit + Pin Manual aktif: Ketik lokasi Surau / R&R / Pejabat atas imej satelit."
                 },
                 onOpenPrayerScheduleDialog = {
                     showPrayerScheduleDialog = true
@@ -5441,6 +5652,20 @@ private suspend fun fetchAutocompleteSuggestions(
         )
     }
 
+    val privateMatches = PrivatePlacesRepository.searchPrivate(LaluManaAppHolder.appContext, query, originPt, limit = 5).map { (priv, distM) ->
+        PlaceSuggestion(
+            id = priv.id,
+            title = priv.title,
+            subtitle = listOfNotNull("Peribadi (${priv.category.labelMs})", priv.note.takeIf { it.isNotBlank() }).joinToString(" | "),
+            latitude = priv.latitude,
+            longitude = priv.longitude,
+            distanceMeters = distM,
+            isMosque = false,
+            categoryLabel = "Lokasi Peribadi",
+            fullAddress = priv.addressLine,
+        )
+    }
+
     val overpassPoiDeferred = async {
         runCatching { SearchPrecisionRanker.fetchNearbyOverpassPoisIfApplicable(query, originPt, limit = 22, maxRadiusMeters = maxRadiusMeters) }
             .getOrDefault(emptyList())
@@ -5506,7 +5731,7 @@ private suspend fun fetchAutocompleteSuggestions(
     }
 
     val allCombined = mergeSuggestions(
-        primary = overpassPoiDeferred.await() + favMatches + offlineMosqueHits,
+        primary = overpassPoiDeferred.await() + privateMatches + favMatches + offlineMosqueHits,
         secondary = googleDeferred.await() + nominatimDeferred.await() + photonDeferred.await() + offlineFallback,
         maxPool = 60,
     )

@@ -9,6 +9,7 @@ import my.muslimmaps.navigation.GuidanceState
 import my.muslimmaps.navigation.HabitualRouteManager
 import my.muslimmaps.navigation.UnplottedRoadLearner
 import my.muslimmaps.places.FavouritePlacesRepository
+import my.muslimmaps.places.PrivatePlacesRepository
 import my.muslimmaps.places.QuickTagRepository
 import my.muslimmaps.places.SearchHistoryRepository
 import my.muslimmaps.safety.MalaysiaSafetyAlertRepository
@@ -24,6 +25,7 @@ object SettingsBackupManager {
         "doa_kenderaan_prefs",
         "lalumana_quick_tags",
         "lalumana_favourite_places",
+        "lalumana_private_places",
         "lalumana_unplotted_roads",
     )
 
@@ -61,6 +63,7 @@ object SettingsBackupManager {
         root.put("sharedPreferences", prefsContainer)
         root.put("topBarQuickPlaces", QuickTagRepository.exportExplicitBackupObject(appCtx))
         root.put("favouritePlaces", FavouritePlacesRepository.exportJsonArray(appCtx))
+        root.put("privatePlaces", PrivatePlacesRepository.exportJsonArray(appCtx))
         root.put("unplottedCommunityRoads", UnplottedRoadLearner.exportJsonArray(appCtx))
         root.put("searchHistory", SearchHistoryRepository.exportJsonArray(appCtx))
         root.put("habitualRoutes", HabitualRouteManager.exportJsonArray(appCtx))
@@ -133,6 +136,7 @@ object SettingsBackupManager {
 
         QuickTagRepository.importExplicitBackupObject(appCtx, root.optJSONObject("topBarQuickPlaces"))
         FavouritePlacesRepository.importJsonArray(appCtx, root.optJSONArray("favouritePlaces"))
+        PrivatePlacesRepository.importJsonArray(appCtx, root.optJSONArray("privatePlaces"))
         UnplottedRoadLearner.importJsonArray(appCtx, root.optJSONArray("unplottedCommunityRoads"))
         SearchHistoryRepository.importJsonArray(appCtx, root.optJSONArray("searchHistory"))
         HabitualRouteManager.importJsonArray(appCtx, root.optJSONArray("habitualRoutes"))

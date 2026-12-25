@@ -137,10 +137,10 @@ class NearbyPrayerPlacesRepository(context: Context) {
             [out:json][timeout:18];
             (
               nwr["amenity"="place_of_worship"]["religion"~"^(muslim|islam)$",i](around:$radiusMeters,$lat,$lon);
-              nwr["building"~"^(mosque|masjid|surau|musolla)$",i](around:$radiusMeters,$lat,$lon);
-              nwr["amenity"="place_of_worship"]["name"~"(masjid|surau|mosque|musolla|madrasah)",i](around:$radiusMeters,$lat,$lon);
+              nwr["building"~"^(mosque|masjid|surau|musolla|musholla|musola|balaisah)$",i](around:$radiusMeters,$lat,$lon);
+              nwr["amenity"="place_of_worship"]["name"~"(masjid|surau|mosque|musolla|musholla|musola|balaisah|madrasah)",i](around:$radiusMeters,$lat,$lon);
               nwr["amenity"="prayer_room"](around:$radiusMeters,$lat,$lon);
-              nwr["name"~"^(masjid|surau|musolla) ",i](around:$radiusMeters,$lat,$lon);
+              nwr["name"~"^(masjid|surau|musolla|musholla|musola|balaisah) ",i](around:$radiusMeters,$lat,$lon);
             );out center tags;
         """.trimIndent()
 

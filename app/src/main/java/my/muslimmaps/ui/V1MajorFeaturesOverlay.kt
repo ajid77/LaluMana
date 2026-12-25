@@ -15,6 +15,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -45,6 +46,12 @@ import my.muslimmaps.places.FavouritePlaceEntry
 import my.muslimmaps.navigation.GeoMath
 import my.muslimmaps.navigation.RoutePoint
 import my.muslimmaps.places.FavouritePlacesRepository
+import my.muslimmaps.places.OsmPrayerPoiContributor
+import my.muslimmaps.places.OsmPrayerPoiSubmission
+import my.muslimmaps.places.PrayerPoiAccess
+import my.muslimmaps.places.PrayerPoiKind
+import my.muslimmaps.places.PrivatePlaceCategory
+import my.muslimmaps.places.PrivatePlaceEntry
 import my.muslimmaps.places.SearchPrecisionRanker
 import my.muslimmaps.places.QuickTagSlot
 import my.muslimmaps.places.SavedQuickTag
@@ -1842,24 +1849,32 @@ fun SavePinDestinationTargetDialog(
     onSaveToTempatKebiasaan: (String) -> Unit,
     onSaveToHome: (String) -> Unit,
     onSaveToOffice: (String) -> Unit,
+    onSaveToPrivate: ((String, PrivatePlaceCategory) -> Unit)? = null,
+    onContributePrayerPoiToOsm: ((String) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     var customTitle by remember(initialTitle) {
         mutableStateOf(if (initialTitle == "Pin Pilihan") "" else initialTitle)
     }
+    var pickedPrivateCat by remember { mutableStateOf(PrivatePlaceCategory.OTHER_PRIVATE) }
+    var showPrivateCatChooser by remember { mutableStateOf(false) }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
-            Text("Simpan Lokasi Pin Ini", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
+            Text("Simpan atau Sumbang Lokasi Pin", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 OutlinedTextField(
                     value = customTitle,
                     onValueChange = { customTitle = it },
                     singleLine = true,
                     label = { Text("Nama Lokasi") },
-                    placeholder = { Text("Cth: Rumah Kampung / Sekolah / Kedai") },
+                    placeholder = { Text("Cth: Rumah Kampung / Surau R&R / Pejabat") },
                     modifier = Modifier.fillMaxWidth(),
                 )
                 if (addressLine.isNotBlank()) {
@@ -1888,6 +1903,65 @@ fun SavePinDestinationTargetDialog(
                         onClick = { onSaveToOffice(customTitle.ifBlank { "Pejabat" }) },
                         modifier = Modifier.weight(1f),
                     ) { Text("Set Pejabat", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold) }
+                }
+
+                if (onSaveToPrivate != null) {
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                    Button(
+                        onClick = {
+                            if (showPrivateCatChooser) {
+                                onSaveToPrivate(customTitle.ifBlank { initialTitle }, pickedPrivateCat)
+                            } else {
+                                showPrivateCatChooser = true
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF6D28D9)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = if (showPrivateCatChooser) "Sahkan Simpan Lokasi Peribadi (Peranti Sahaja)" else "Simpan Lokasi Peribadi (Persendirian)",
+                            fontWeight = FontWeight.Bold,
+                            softWrap = true,
+                        )
+                    }
+                    if (showPrivateCatChooser) {
+                        Text(
+                            text = "Disimpan setempat di peranti ini sahaja (TIDAK dikongsi ke Supabase atau OpenStreetMap):",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFF5B21B6),
+                            softWrap = true,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            PrivatePlaceCategory.entries.take(3).forEach { cat ->
+                                val sel = pickedPrivateCat == cat
+                                FilterChip(
+                                    selected = sel,
+                                    onClick = { pickedPrivateCat = cat },
+                                    label = { Text(cat.labelMs.substringBefore(" /"), fontSize = 10.sp) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (onContributePrayerPoiToOsm != null) {
+                    OutlinedButton(
+                        onClick = { onContributePrayerPoiToOsm(customTitle.ifBlank { initialTitle }) },
+                        border = BorderStroke(1.3.dp, Color(0xFF047857)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "Sumbang Surau / Masjid ke OpenStreetMap (Percuma)",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF065F46),
+                            softWrap = true,
+                        )
+                    }
                 }
             }
         },
@@ -2184,6 +2258,529 @@ fun JakimFullPrayerScheduleDialog(
             TextButton(onClick = onDismiss) {
                 Text("Tutup", fontWeight = FontWeight.Bold)
             }
+        },
+    )
+}
+
+/**
+ * [21] Dialog Pengurusan Lokasi Peribadi (Persendirian di Peranti Sahaja - TIDAK dimuat naik ke pelayan)
+ */
+@Composable
+fun PrivatePlacesManagerDialog(
+    places: List<PrivatePlaceEntry>,
+    originPoint: RoutePoint? = null,
+    showOnMap: Boolean,
+    onToggleShowOnMap: (Boolean) -> Unit,
+    canSaveCurrentPinOrGps: Boolean,
+    currentCandidateTitle: String,
+    currentCandidateAddress: String,
+    onSelectPrivatePlace: (PrivatePlaceEntry) -> Unit,
+    onSaveCurrentAsPrivate: (String, String, PrivatePlaceCategory) -> Unit,
+    onDeletePrivatePlace: (String) -> Unit,
+    onDismiss: () -> Unit,
+    autoCollapseTrigger: Int = 0,
+    onHeightChangedDp: ((Dp) -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    var searchFilter by remember { mutableStateOf("") }
+    var addMode by remember { mutableStateOf(false) }
+    var newTitle by remember(currentCandidateTitle) {
+        mutableStateOf(if (currentCandidateTitle == "Pin Pilihan") "" else currentCandidateTitle)
+    }
+    var newNote by remember { mutableStateOf("") }
+    var pickedCat by remember { mutableStateOf(PrivatePlaceCategory.OTHER_PRIVATE) }
+
+    val filtered = remember(places, searchFilter, originPoint) {
+        val q = searchFilter.trim().lowercase(Locale.US)
+        val base = if (q.isEmpty()) places else places.filter { p ->
+            "${p.title} ${p.note} ${p.addressLine} ${p.category.labelMs}".lowercase(Locale.US).contains(q)
+        }
+        if (originPoint == null) base
+        else base.sortedBy { GeoMath.distanceMeters(originPoint, RoutePoint(it.latitude, it.longitude)) }
+    }
+
+    ResizableMapBottomSheet(
+        title = "Lokasi Peribadi Saya (${places.size})",
+        modifier = modifier,
+        initialPreset = SheetSnapPreset.HALF,
+        peekHeightDp = 148.dp,
+        autoCollapseTrigger = autoCollapseTrigger,
+        onHeightChangedDp = onHeightChangedDp,
+        onDismiss = onDismiss,
+    ) { _ ->
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Color(0xFFF5F3FF),
+                border = BorderStroke(1.dp, Color(0xFFC4B5FD)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Papar Pin Peribadi di Peta",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF4C1D95),
+                        )
+                        Text(
+                            text = "100% persendirian pada peranti (tidak dihantar ke OSM / Supabase).",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFF6D28D9),
+                            softWrap = true,
+                        )
+                    }
+                    Switch(checked = showOnMap, onCheckedChange = onToggleShowOnMap)
+                }
+            }
+
+            if (canSaveCurrentPinOrGps) {
+                OutlinedButton(
+                    onClick = { addMode = !addMode },
+                    border = BorderStroke(1.2.dp, Color(0xFF6D28D9)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = if (addMode) "Tutup Borang Simpan" else "+ Simpan Pin / GPS Semasa sebagai Lokasi Peribadi",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF5B21B6),
+                    )
+                }
+            }
+
+            if (addMode) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, Color(0xFF8B5CF6)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                        OutlinedTextField(
+                            value = newTitle,
+                            onValueChange = { newTitle = it },
+                            singleLine = true,
+                            label = { Text("Nama Lokasi Peribadi") },
+                            placeholder = { Text("Cth: Kebun Kampung / Rumah Mak / Tapak Kerja") },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = newNote,
+                            onValueChange = { newNote = it },
+                            singleLine = true,
+                            label = { Text("Catatan Peribadi (Opsyenal)") },
+                            placeholder = { Text("Cth: Pintu pagar hijau / kod akses") },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            PrivatePlaceCategory.entries.chunked(2).forEach { pair ->
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    pair.forEach { cat ->
+                                        val picked = pickedCat == cat
+                                        Surface(
+                                            onClick = { pickedCat = cat },
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = if (picked) Color(0xFF6D28D9) else Color.White,
+                                            border = BorderStroke(1.dp, Color(0xFF8B5CF6)),
+                                            modifier = Modifier.weight(1f),
+                                        ) {
+                                            Text(
+                                                text = cat.labelMs,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (picked) Color.White else Color(0xFF4C1D95),
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
+                                            )
+                                        }
+                                    }
+                                    if (pair.size == 1) Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
+                        Button(
+                            onClick = {
+                                onSaveCurrentAsPrivate(
+                                    newTitle.ifBlank { "Lokasi Peribadi" },
+                                    newNote,
+                                    pickedCat,
+                                )
+                                addMode = false
+                                newNote = ""
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF6D28D9)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Simpan Lokasi Peribadi", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
+            if (places.isNotEmpty()) {
+                OutlinedTextField(
+                    value = searchFilter,
+                    onValueChange = { searchFilter = it },
+                    singleLine = true,
+                    label = { Text("Tapis lokasi peribadi...") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            if (filtered.isEmpty()) {
+                Text(
+                    text = "Belum ada lokasi peribadi disimpan. Aktifkan Mod Satelit + Pin Manual di peta untuk menanda koordinat tepat bagi kegunaan peribadi anda.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    softWrap = true,
+                )
+            } else {
+                filtered.forEach { item ->
+                    val distLabel = originPoint?.let { orig ->
+                        val m = GeoMath.distanceMeters(orig, RoutePoint(item.latitude, item.longitude))
+                        if (m >= 1000.0) String.format(Locale.US, "%.1f km", m / 1000.0) else "${m.toInt()} m"
+                    }
+                    Surface(
+                        onClick = { onSelectPrivatePlace(item) },
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                        border = BorderStroke(1.dp, Color(0xFFC4B5FD)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = item.title,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF4C1D95),
+                                    softWrap = true,
+                                )
+                                val sub = listOfNotNull(
+                                    item.category.labelMs,
+                                    distLabel,
+                                    item.note.takeIf { it.isNotBlank() },
+                                    item.addressLine.takeIf { it.isNotBlank() && item.note.isBlank() },
+                                ).joinToString(" | ")
+                                Text(
+                                    text = sub,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    softWrap = true,
+                                )
+                            }
+                            TextButton(onClick = { onDeletePrivatePlace(item.id) }) {
+                                Text("Padam", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * [22] Dialog Sumbangan POI Tempat Solat (Masjid, Surau R&R, Surau Pejabat Kerajaan, Musolla)
+ * terus ke OpenStreetMap secara percuma melalui OSM Notes API (/api/0.6/notes.json).
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ContributeOsmPrayerPoiDialog(
+    latitude: Double,
+    longitude: Double,
+    initialName: String,
+    initialAddress: String,
+    isSatelliteActive: Boolean,
+    onSwitchToSatelliteAndPickPin: () -> Unit,
+    onSubmittedSuccess: (OsmPrayerPoiSubmission, String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var selectedKind by remember { mutableStateOf(PrayerPoiKind.SURAU_RNR) }
+    var nameDraft by remember(initialName) {
+        mutableStateOf(
+            if (initialName == "Pin Pilihan" || initialName == "Pin Geo" || initialName.isBlank()) ""
+            else initialName
+        )
+    }
+    var levelDraft by remember { mutableStateOf("") }
+    var operatorDraft by remember { mutableStateOf("") }
+    var accessChoice by remember { mutableStateOf(PrayerPoiKind.SURAU_RNR.defaultAccess) }
+    var is24h by remember { mutableStateOf(PrayerPoiKind.SURAU_RNR.default24h) }
+    var hasJumaat by remember { mutableStateOf(PrayerPoiKind.SURAU_RNR.defaultJumaat) }
+    var hasFemale by remember { mutableStateOf(true) }
+    var hasWudhu by remember { mutableStateOf(true) }
+    var isOku by remember { mutableStateOf(false) }
+    var hasAircond by remember { mutableStateOf(false) }
+    var extraNote by remember(initialAddress) { mutableStateOf(initialAddress) }
+
+    var submitting by remember { mutableStateOf(false) }
+    var lastSubmitted by remember { mutableStateOf<OsmPrayerPoiSubmission?>(null) }
+    var feedbackMsg by remember { mutableStateOf<String?>(null) }
+
+    val draftSubmission = remember(
+        nameDraft, selectedKind, latitude, longitude, levelDraft, operatorDraft,
+        accessChoice, is24h, hasJumaat, hasFemale, hasWudhu, isOku, hasAircond, extraNote,
+    ) {
+        OsmPrayerPoiSubmission(
+            id = "",
+            name = nameDraft.ifBlank { "${selectedKind.defaultNamePrefix} ..." },
+            kind = selectedKind,
+            latitude = latitude,
+            longitude = longitude,
+            level = levelDraft,
+            operatorName = operatorDraft,
+            access = accessChoice,
+            is24Hours = is24h,
+            hasFridayJumaat = hasJumaat,
+            hasFemaleSpace = hasFemale,
+            hasWudhu = hasWudhu,
+            isWheelchairFriendly = isOku,
+            hasAircond = hasAircond,
+            extraNote = extraNote,
+        )
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column {
+                Text(
+                    text = "Sumbang Surau / Masjid ke OSM",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color(0xFF064E3B),
+                )
+                Text(
+                    text = String.format(Locale.US, "Koordinat: %.5f, %.5f", latitude, longitude),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (!isSatelliteActive) {
+                    FilledTonalButton(
+                        onClick = {
+                            onSwitchToSatelliteAndPickPin()
+                            onDismiss()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "Buka Mod Satelit + Pin Manual untuk Lokasi Tepat",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            softWrap = true,
+                        )
+                    }
+                }
+
+                Text("1. Pilih Jenis Tempat Solat:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    PrayerPoiKind.entries.forEach { kind ->
+                        val sel = selectedKind == kind
+                        FilterChip(
+                            selected = sel,
+                            onClick = {
+                                selectedKind = kind
+                                accessChoice = kind.defaultAccess
+                                is24h = kind.default24h
+                                hasJumaat = kind.defaultJumaat
+                            },
+                            label = { Text(kind.labelMs, fontSize = 11.sp) },
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = nameDraft,
+                    onValueChange = { nameDraft = it },
+                    singleLine = true,
+                    label = { Text("Nama Penuh Surau / Masjid *") },
+                    placeholder = { Text("Cth: Surau Aras 2 JPN Putrajaya / Surau R&R Seremban") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = levelDraft,
+                        onValueChange = { levelDraft = it },
+                        singleLine = true,
+                        label = { Text("Aras (Level)") },
+                        placeholder = { Text("G / 2 / B1") },
+                        modifier = Modifier.weight(0.4f),
+                    )
+                    OutlinedTextField(
+                        value = operatorDraft,
+                        onValueChange = { operatorDraft = it },
+                        singleLine = true,
+                        label = { Text("Bangunan / Agensi") },
+                        placeholder = { Text("PLUS / JPN / Petronas") },
+                        modifier = Modifier.weight(0.6f),
+                    )
+                }
+
+                Text("2. Akses Masuk:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    PrayerPoiAccess.entries.forEach { acc ->
+                        val sel = accessChoice == acc
+                        Surface(
+                            onClick = { accessChoice = acc },
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (sel) Color(0xFF065F46) else MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(
+                                text = acc.labelMs.substringBefore(" ("),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (sel) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 6.dp, horizontal = 4.dp),
+                            )
+                        }
+                    }
+                }
+
+                Text("3. Kemudahan Tersedia:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    FilterChip(selected = is24h, onClick = { is24h = !is24h }, label = { Text("24 Jam", fontSize = 11.sp) })
+                    FilterChip(selected = hasJumaat, onClick = { hasJumaat = !hasJumaat }, label = { Text("Solat Jumaat", fontSize = 11.sp) })
+                    FilterChip(selected = hasFemale, onClick = { hasFemale = !hasFemale }, label = { Text("Ruang Wanita", fontSize = 11.sp) })
+                    FilterChip(selected = hasWudhu, onClick = { hasWudhu = !hasWudhu }, label = { Text("Wudhu", fontSize = 11.sp) })
+                    FilterChip(selected = isOku, onClick = { isOku = !isOku }, label = { Text("Mesra OKU", fontSize = 11.sp) })
+                    FilterChip(selected = hasAircond, onClick = { hasAircond = !hasAircond }, label = { Text("Aircond", fontSize = 11.sp) })
+                }
+
+                OutlinedTextField(
+                    value = extraNote,
+                    onValueChange = { extraNote = it },
+                    label = { Text("Catatan Panduan / Mercu Tanda") },
+                    placeholder = { Text("Cth: Sebelah kafeteria Blok C / berdekatan tandas awam") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color(0xFFECFDF5),
+                    border = BorderStroke(1.dp, Color(0xFFA7F3D0)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(
+                            text = "Pratonton Tag OpenStreetMap:",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF064E3B),
+                        )
+                        Text(
+                            text = draftSubmission.formatOsmTagsText(),
+                            fontSize = 10.sp,
+                            lineHeight = 13.sp,
+                            color = Color(0xFF065F46),
+                        )
+                    }
+                }
+
+                feedbackMsg?.let { msg ->
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (lastSubmitted?.osmNoteId != null) Color(0xFF059669) else Color(0xFFB45309),
+                        softWrap = true,
+                    )
+                }
+
+                if (lastSubmitted != null) {
+                    val done = lastSubmitted!!
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(
+                            onClick = { OsmPrayerPoiContributor.openOsmNoteOrEditorInBrowser(context, done) },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(if (done.osmNoteId != null) "Buka Nota #${done.osmNoteId}" else "Buka iD Editor", fontSize = 11.sp)
+                        }
+                        OutlinedButton(
+                            onClick = { OsmPrayerPoiContributor.launchGitHubPoiIssue(context, done) },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Kongsi GitHub", fontSize = 11.sp)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                TextButton(
+                    onClick = {
+                        OsmPrayerPoiContributor.copyTagsToClipboard(context, draftSubmission)
+                        feedbackMsg = "Tag OSM disalin ke papan keratan!"
+                    },
+                ) {
+                    Text("Salin Tag", fontSize = 12.sp)
+                }
+                Button(
+                    enabled = !submitting && nameDraft.trim().isNotEmpty(),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF059669)),
+                    onClick = {
+                        submitting = true
+                        feedbackMsg = "Menghantar Nota POI percuma ke OpenStreetMap..."
+                        scope.launch {
+                            val res = OsmPrayerPoiContributor.submitAndPublishToOsmNote(
+                                context = context,
+                                draft = draftSubmission.copy(name = nameDraft.trim()),
+                            )
+                            submitting = false
+                            res.onSuccess { saved ->
+                                lastSubmitted = saved
+                                val notePart = saved.osmNoteId?.let { "Nota OSM #$it" } ?: "OSM"
+                                val okMsg = "Berjaya dihantar ($notePart) & ditambah ke peta tempatan!"
+                                feedbackMsg = okMsg
+                                onSubmittedSuccess(saved, okMsg)
+                            }.onFailure { err ->
+                                feedbackMsg = err.localizedMessage ?: "Disimpan di peranti untuk dihantar kemudian."
+                            }
+                        }
+                    },
+                ) {
+                    Text(if (submitting) "Menghantar..." else "Hantar ke OSM", fontWeight = FontWeight.Bold)
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Tutup") }
         },
     )
 }

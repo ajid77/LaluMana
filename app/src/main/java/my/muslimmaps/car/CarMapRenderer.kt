@@ -43,6 +43,7 @@ import my.muslimmaps.navigation.UnplottedRoadLearner
 import my.muslimmaps.navigation.YELLOW_CAR_IMAGE
 import my.muslimmaps.navigation.YellowCar3DPuck
 import my.muslimmaps.navigation.applyCleanNavigationStyleFilter
+import my.muslimmaps.navigation.configureSatelliteImageryLayerIfNeeded
 import my.muslimmaps.navigation.createDestinationPinBitmap
 import my.muslimmaps.navigation.createPrayerStopPinBitmap
 import my.muslimmaps.navigation.createYellowCarBitmap
@@ -130,6 +131,7 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
     private var previewRouteGeometry: List<RoutePoint>? = null
     private var appliedThemeId: String = ""
     private var appliedEffectiveDark: Boolean = false
+    private var appliedEffectiveSatellite: Boolean = false
 
     @Volatile
     private var liveFreeDrivePoint: RoutePoint? = null
@@ -332,6 +334,7 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
                     val effTheme = snapNow.mapTheme.resolveEffectiveTheme(nightNow)
                     appliedThemeId = effTheme.id
                     appliedEffectiveDark = effTheme.isDark
+                    appliedEffectiveSatellite = effTheme.isSatellite
                     loadCarMapStyle(map, effTheme.styleUrl)
                 }
             }
@@ -380,7 +383,8 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
                     )
                     val isNightCar = appliedEffectiveDark
                     NightVisibilityHelper.enhanceNightMapVisibility(style, isNightCar)
-                    applyCleanNavigationStyleFilter(style, isNightCar)
+                    configureSatelliteImageryLayerIfNeeded(style, appliedEffectiveSatellite)
+                    applyCleanNavigationStyleFilter(style, isNightCar, appliedEffectiveSatellite)
                     val verifiedRoads = UnplottedRoadLearner.loadAllVerifiedCommunityRoads(carContext)
                     val roadFeatures = verifiedRoads.mapNotNull { r ->
                         if (r.points.size < 2) null
@@ -783,6 +787,7 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
             if (effCarTheme.id != appliedThemeId) {
                 appliedThemeId = effCarTheme.id
                 appliedEffectiveDark = effCarTheme.isDark
+                appliedEffectiveSatellite = effCarTheme.isSatellite
                 loadCarMapStyle(map, effCarTheme.styleUrl)
                 return@runOnMain
             }
