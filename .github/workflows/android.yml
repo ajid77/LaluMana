@@ -40,6 +40,9 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x ./gradlew
 
+      - name: Run Unit Tests
+        run: ./gradlew :app:testDebugUnitTest --no-daemon -Pandroid.builder.sdkDownload=true
+
       - name: Build Debug APK
         run: ./gradlew :app:assembleDebug --no-daemon -Pandroid.builder.sdkDownload=true
 

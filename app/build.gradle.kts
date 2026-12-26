@@ -23,10 +23,14 @@ android {
         applicationId = "my.muslimmaps"
         minSdk = 24
         targetSdk = 35
-        versionCode = 441
-        versionName = "4.4.1"
+        versionCode = 443
+        versionName = "4.4.3"
         buildConfigField("String", "SUPABASE_URL", "\"${setting("SUPABASE_URL", "https://tgynlojavslepppbobfs.supabase.co")}\"")
         buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", "\"${setting("SUPABASE_PUBLISHABLE_KEY", "sb_publishable_DSxGwX_-hqqejvnctw2GNg_bx4cJcv1")}\"")
+    }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
     }
 
     buildFeatures {
@@ -69,4 +73,6 @@ dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
+
+    testImplementation("junit:junit:4.13.2")
 }

@@ -1,5 +1,13 @@
 # Nota keluaran
 
+## 4.4.3
+
+- **Paparan Satelit untuk Memetakan POI:** Menambah tema peta `Satelit` (imej satelit di bawah jalan & label OSM) pada telefon dan Android Auto, bagi memudahkan mengenal pasti bangunan R&R, pejabat kerajaan dan surau sebelum menanda lokasi.
+- **Sumbang POI Tempat Solat ke OpenStreetMap (Percuma):** `OsmPrayerPoiContributor` menghantar Nota OSM berstruktur (Masjid, Surau Diri Jumaat, Surau R&R, Surau Pejabat Kerajaan, Surau Mall/Stesen Minyak, Musolla/Balaisah) lengkap dengan tag cadangan (`amenity`, `religion`, `level`, `access`, `opening_hours`, `female`, `wheelchair`, dll.), dan menyimpan POI pada peta tempatan serta-merta. Nota yang gagal dihantar boleh dihantar semula apabila ada talian.
+- **Lokasi Peribadi (Peranti Sahaja):** `PrivatePlacesRepository` untuk menyimpan lokasi persendirian (kampung, kebun, tapak kerja) dengan pin ungu di peta, carian, dan sandaran JSON. Tidak dimuat naik ke Supabase, GitHub atau OpenStreetMap.
+- **Carian Overpass Diperluas:** Menambah `musholla`, `musola` dan `balaisah` pada pertanyaan Masjid/Surau (carian terdekat dan penyegerakan luar talian).
+- **Ujian Unit & CI:** Menambah ujian unit JVM (`GeoMath`, tag POI OSM, pengiraan waktu solat astronomi) dan langkah `testDebugUnitTest` dalam GitHub Actions. Versi binaan diselaraskan kepada `4.4.3` (`versionCode 443`).
+
 ## 4.4.2
 
 - **Paparan Peta Navigasi Bersih (Siang & Malam):** Menambah penapis gaya peta `applyCleanNavigationStyleFilter` yang dikongsi antara telefon (`OpenMapPanel`) dan Android Auto (`CarMapRenderer`) untuk menyembunyikan lorong servis/parkir pada zum jauh (`minZoom = 16.2f`), memudarkan warna guna tanah (*landuse*) serta bangunan di tepi jalan, dan melembutkan *road casing* supaya simpang bertingkat lebih kemas.
