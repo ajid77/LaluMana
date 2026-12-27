@@ -78,7 +78,7 @@ APK debug akan dijana di `app/build/outputs/apk/debug/app-debug.apk` (untuk pemb
 ## Sumbangan, Seni Bina & Nota Penting
 
 - Baca [Panduan Menyumbang](CONTRIBUTING.md) dan [Gambaran Seni Bina](docs/ARCHITECTURE.md) sebelum menghantar *pull request*. Perubahan pada aliran navigasi dan Android Auto perlu disertakan dengan maklumat peranti atau emulator ujian.
-- Lihat [CHANGELOG.md](CHANGELOG.md) untuk sejarah keluaran penuh. Versi semasa: **4.4.3** (`versionCode 443`, ditetapkan dalam [app/build.gradle.kts](app/build.gradle.kts)).
+- Lihat [CHANGELOG.md](CHANGELOG.md) untuk sejarah keluaran penuh. Versi semasa: **4.4.5** (`versionCode 445`, ditetapkan dalam [app/build.gradle.kts](app/build.gradle.kts)).
 - **Penafian Keselamatan:** Data peta, trafik, had laju, dan waktu solat mungkin tidak lengkap atau berubah. Sentiasa patuhi papan tanda dan keadaan jalan sebenar; LaluMana? bukan pengganti pertimbangan pemandu.
 
 ---

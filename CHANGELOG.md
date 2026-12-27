@@ -1,5 +1,11 @@
 # Nota keluaran
 
+## 4.4.5
+
+- **Semakan Cuaca Koridor Dipertingkat (`CorridorWeatherChecker`):** Menyemak cuaca Open-Meteo bukan sahaja di lokasi semasa pemandu, malah pada titik **+25 km dan +50 km di hadapan laluan aktif** dalam satu panggilan *batch* supaya amaran `FLOOD_PRONE_RAIN` diaktifkan lebih awal sebelum memasuki kawasan hujan.
+- **Pengkelasan Tahap Hujan & *Retry* Pintar:** Membezakan `NONE`, `LIGHT_RAIN`, dan `HEAVY_STORM` (WMO `65/82/95..99` atau `>= 5.0 mm`), memendekkan selang semakan semasa navigasi aktif kepada 12 minit, dan membenarkan cubaan semula selepas 2 minit jika gagal/tiada internet (bukan lagi menunggu 25 minit penuh).
+- **Amaran Rasmi MET Malaysia (`api.data.gov.my/weather/warning`):** Menambah semakan buletin amaran ribut petir/hujan lebat rasmi secara *non-blocking* dan selamat-gagal.
+
 ## 4.4.3
 
 - **Paparan Satelit untuk Memetakan POI:** Menambah tema peta `Satelit` (imej satelit di bawah jalan & label OSM) pada telefon dan Android Auto, bagi memudahkan mengenal pasti bangunan R&R, pejabat kerajaan dan surau sebelum menanda lokasi.
