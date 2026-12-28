@@ -177,8 +177,9 @@ fun OpenMapPanel(
         }
     }
 
-    LaunchedEffect(map, liveTrafficEnabled) {
-        map?.isTrafficEnabled = liveTrafficEnabled
+    LaunchedEffect(map, liveTrafficEnabled, navigationActive, routeAlternatives) {
+        val showStreetTraffic = liveTrafficEnabled && !navigationActive && routeAlternatives.isEmpty()
+        map?.isTrafficEnabled = showStreetTraffic
     }
 
     LaunchedEffect(map, navigationActive) {
@@ -229,34 +230,43 @@ fun OpenMapPanel(
             }
         }
 
-        // 2. Route alternatives + selected route + congestion spans
+        // 2. Route alternatives + selected route (clean blue casing + level >= 2 traffic spans only)
         routeAlternatives.forEachIndexed { idx, plan ->
             if (plan.geometry.size >= 2) {
                 val isSelected = idx == selectedRouteIndex
                 val pts = plan.geometry.map { LatLng(it.latitude, it.longitude) }
+                if (isSelected) {
+                    overlayPolylines += ready.addPolyline(
+                        PolylineOptions()
+                            .addAll(pts)
+                            .color(Color.parseColor("#0F2F7A"))
+                            .width(22f)
+                            .zIndex(2f),
+                    )
+                }
                 val poly = ready.addPolyline(
                     PolylineOptions()
                         .addAll(pts)
-                        .color(if (isSelected) Color.parseColor("#1D4ED8") else Color.parseColor("#94A3B8"))
-                        .width(if (isSelected) 16f else 11f)
+                        .color(if (isSelected) Color.parseColor("#2563EB") else Color.parseColor("#94A3B8"))
+                        .width(if (isSelected) 15f else 10f)
                         .clickable(true)
-                        .zIndex(if (isSelected) 3f else 2f),
+                        .zIndex(if (isSelected) 3f else 1.5f),
                 )
                 poly.tag = "route:$idx"
                 overlayPolylines += poly
 
                 if (isSelected && plan.trafficSpans.isNotEmpty()) {
                     plan.trafficSpans.forEach { span ->
-                        if (span.level >= 1) {
+                        if (span.level >= 2) {
                             val startIdx = (span.startFraction * (pts.size - 1)).toInt().coerceIn(0, pts.lastIndex)
                             val endIdx = (span.endFraction * (pts.size - 1)).toInt().coerceIn(startIdx, pts.lastIndex)
                             if (endIdx > startIdx) {
-                                val segColor = if (span.level >= 2) Color.parseColor("#E53935") else Color.parseColor("#FB8C00")
+                                val segColor = if (span.level >= 3) Color.parseColor("#EF4444") else Color.parseColor("#F59E0B")
                                 overlayPolylines += ready.addPolyline(
                                     PolylineOptions()
                                         .addAll(pts.subList(startIdx, endIdx + 1))
                                         .color(segColor)
-                                        .width(14f)
+                                        .width(15f)
                                         .zIndex(4f),
                                 )
                             }

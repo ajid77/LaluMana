@@ -385,7 +385,8 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
 
     private fun applyThemeAndTraffic(snapshot: GuidanceSnapshot) {
         val map = carMap ?: return
-        runCatching { map.isTrafficEnabled = snapshot.liveTrafficOverlayOn }
+        val showStreetTraffic = snapshot.liveTrafficOverlayOn && !snapshot.active && previewPlan == null && snapshot.route == null
+        runCatching { map.isTrafficEnabled = showStreetTraffic }
         val isSat = snapshot.mapTheme.isSatellite
         val nightNow = if (isSat) {
             false
@@ -432,21 +433,28 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
                     overlayPolylines += map.addPolyline(
                         PolylineOptions()
                             .addAll(pts)
-                            .color(Color.parseColor("#1D4ED8"))
-                            .width(18f)
+                            .color(Color.parseColor("#0F2F7A"))
+                            .width(24f)
+                            .zIndex(1.5f),
+                    )
+                    overlayPolylines += map.addPolyline(
+                        PolylineOptions()
+                            .addAll(pts)
+                            .color(Color.parseColor("#2563EB"))
+                            .width(16f)
                             .zIndex(2f),
                     )
                     plan.trafficSpans.forEach { span ->
-                        if (span.level >= 1) {
+                        if (span.level >= 2) {
                             val sIdx = (span.startFraction * (pts.size - 1)).toInt().coerceIn(0, pts.lastIndex)
                             val eIdx = (span.endFraction * (pts.size - 1)).toInt().coerceIn(sIdx, pts.lastIndex)
                             if (eIdx > sIdx) {
-                                val segColor = if (span.level >= 2) Color.parseColor("#E53935") else Color.parseColor("#FB8C00")
+                                val segColor = if (span.level >= 3) Color.parseColor("#EF4444") else Color.parseColor("#F59E0B")
                                 overlayPolylines += map.addPolyline(
                                     PolylineOptions()
                                         .addAll(pts.subList(sIdx, eIdx + 1))
                                         .color(segColor)
-                                        .width(14f)
+                                        .width(16f)
                                         .zIndex(3f),
                                 )
                             }
