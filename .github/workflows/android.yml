@@ -44,6 +44,8 @@ jobs:
         run: ./gradlew :app:testDebugUnitTest --no-daemon -Pandroid.builder.sdkDownload=true
 
       - name: Build Debug APK
+        env:
+          MAPS_API_KEY: ${{ secrets.MAPS_API_KEY }}
         run: ./gradlew :app:assembleDebug --no-daemon -Pandroid.builder.sdkDownload=true
 
       - name: Rename APK with version

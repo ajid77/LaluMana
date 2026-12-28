@@ -12,13 +12,6 @@ import my.muslimmaps.navigation.RoutePoint
 import my.muslimmaps.places.SearchPrecisionRanker
 import org.json.JSONArray
 import org.json.JSONObject
-import org.maplibre.android.MapLibre
-import org.maplibre.android.geometry.LatLngBounds
-import org.maplibre.android.offline.OfflineManager
-import org.maplibre.android.offline.OfflineRegion
-import org.maplibre.android.offline.OfflineRegionError
-import org.maplibre.android.offline.OfflineRegionStatus
-import org.maplibre.android.offline.OfflineTilePyramidRegionDefinition
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -140,144 +133,31 @@ object MalaysiaOfflineMapManager {
         context: Context,
         onResult: (List<DownloadedOfflinePackInfo>) -> Unit,
     ) {
-        val mainHandler = Handler(Looper.getMainLooper())
-        runCatching {
-            MapLibre.getInstance(context.applicationContext)
-            val mgr = OfflineManager.getInstance(context.applicationContext)
-            mgr.listOfflineRegions(object : OfflineManager.ListOfflineRegionsCallback {
-                override fun onList(offlineRegions: Array<OfflineRegion>?) {
-                    val regs = offlineRegions.orEmpty()
-                    if (regs.isEmpty()) {
-                        mainHandler.post { onResult(emptyList()) }
-                        return
-                    }
-                    val collected = ArrayList<DownloadedOfflinePackInfo>(regs.size)
-                    var remaining = regs.size
-                    for (reg in regs) {
-                        val metaJson = runCatching { JSONObject(String(reg.metadata, Charsets.UTF_8)) }.getOrNull()
-                        val presetId = metaJson?.optString("presetId").orEmpty()
-                        val title = metaJson?.optString("title").orEmpty().ifBlank { "Pek Peta OSM #${reg.id}" }
-                        reg.getStatus(object : OfflineRegion.OfflineRegionStatusCallback {
-                            override fun onStatus(status: OfflineRegionStatus?) {
-                                collected += DownloadedOfflinePackInfo(
-                                    regionId = reg.id,
-                                    presetId = presetId,
-                                    title = title,
-                                    completedBytes = status?.completedResourceSize ?: 0L,
-                                    isComplete = status?.isComplete == true,
-                                )
-                                remaining--
-                                if (remaining <= 0) mainHandler.post { onResult(collected.sortedBy { it.title }) }
-                            }
-
-                            override fun onError(error: String?) {
-                                remaining--
-                                if (remaining <= 0) mainHandler.post { onResult(collected.sortedBy { it.title }) }
-                            }
-                        })
-                    }
-                }
-
-                override fun onError(error: String) {
-                    mainHandler.post { onResult(emptyList()) }
-                }
-            })
-        }.onFailure {
-            mainHandler.post { onResult(emptyList()) }
-        }
+        Handler(Looper.getMainLooper()).post { onResult(emptyList()) }
     }
 
-    fun downloadOfflineRegionAndMosques(
+    fun downloadOfflinePack(
         context: Context,
-        preset: MalaysiaOfflineRegionPreset,
+        preset: OfflineMapPackPreset,
         theme: MapVisualTheme,
         onProgress: (percent: Int, statusText: String) -> Unit,
         onFinished: (Boolean, String) -> Unit,
     ) {
         val appCtx = context.applicationContext
         val mainHandler = Handler(Looper.getMainLooper())
-        runCatching {
-            MapLibre.getInstance(appCtx)
-            val mgr = OfflineManager.getInstance(appCtx)
-            mgr.setOfflineMapboxTileCountLimit(180_000L)
-            mgr.setMaximumAmbientCacheSize(220L * 1024L * 1024L, null)
-
-            val bounds = LatLngBounds.from(preset.maxLat, preset.maxLon, preset.minLat, preset.minLon)
-            val pixelRatio = appCtx.resources.displayMetrics.density.coerceIn(1.0f, 2.2f)
-            val effectiveStyleUrl = if (theme.isSatellite) MapVisualTheme.VELA_DAY.styleUrl else theme.styleUrl
-            val definition = OfflineTilePyramidRegionDefinition(
-                effectiveStyleUrl,
-                bounds,
-                preset.minZoom,
-                preset.maxZoom,
-                pixelRatio,
-                false,
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            mainHandler.post { onProgress(30, "Menyegerakkan Masjid & Surau luar talian (${preset.titleMs})...") }
+            val count = syncMuslimPlacesInBoundingBoxBlocking(
+                appCtx,
+                preset.minLat,
+                preset.minLon,
+                preset.maxLat,
+                preset.maxLon,
             )
-            val metadata = JSONObject()
-                .put("presetId", preset.id)
-                .put("title", preset.titleMs)
-                .put("createdAt", System.currentTimeMillis())
-                .toString()
-                .toByteArray(Charsets.UTF_8)
-
-            onProgress(3, "Menyediakan pek jubin OpenStreetMap (${preset.titleMs})...")
-            mgr.createOfflineRegion(definition, metadata, object : OfflineManager.CreateOfflineRegionCallback {
-                override fun onCreate(offlineRegion: OfflineRegion) {
-                    offlineRegion.setObserver(object : OfflineRegion.OfflineRegionObserver {
-                        override fun onStatusChanged(status: OfflineRegionStatus) {
-                            val req = status.requiredResourceCount.coerceAtLeast(1L)
-                            val done = status.completedResourceCount
-                            val pct = ((done.toDouble() / req.toDouble()) * 88.0).toInt().coerceIn(4, 90)
-                            val mb = status.completedResourceSize / (1024.0 * 1024.0)
-                            mainHandler.post {
-                                onProgress(pct, String.format(Locale.US, "Memuat turun peta OSM: %d%% (%.1f MB)", pct, mb))
-                            }
-                            if (status.isComplete) {
-                                offlineRegion.setDownloadState(OfflineRegion.STATE_INACTIVE)
-                                offlineRegion.setObserver(null)
-                                Thread {
-                                    mainHandler.post {
-                                        onProgress(93, "Menyegerak pangkalan data penuh Masjid & Surau OSM...")
-                                    }
-                                    val syncedCount = runCatching {
-                                        syncMuslimPlacesInBoundingBoxBlocking(
-                                            context = appCtx,
-                                            minLat = preset.minLat,
-                                            minLon = preset.minLon,
-                                            maxLat = preset.maxLat,
-                                            maxLon = preset.maxLon,
-                                        )
-                                    }.getOrDefault(readOfflineMosqueCount(appCtx))
-                                    mainHandler.post {
-                                        onProgress(100, "Selesai!")
-                                        onFinished(
-                                            true,
-                                            "Pek Offline '${preset.titleMs}' siap disimpan! ($syncedCount Masjid/Surau/Musolla tersedia secara offline).",
-                                        )
-                                    }
-                                }.start()
-                            }
-                        }
-
-                        override fun onError(error: OfflineRegionError) {
-                            offlineRegion.setDownloadState(OfflineRegion.STATE_INACTIVE)
-                            mainHandler.post { onFinished(false, "Ralat jubin peta: ${error.message}") }
-                        }
-
-                        override fun mapboxTileCountLimitExceeded(limit: Long) {
-                            offlineRegion.setDownloadState(OfflineRegion.STATE_INACTIVE)
-                            mainHandler.post { onFinished(false, "Had jubin peta offline dicapai ($limit jubin).") }
-                        }
-                    })
-                    offlineRegion.setDownloadState(OfflineRegion.STATE_ACTIVE)
-                }
-
-                override fun onError(error: String) {
-                    mainHandler.post { onFinished(false, "Gagal mencipta pek peta offline: $error") }
-                }
-            })
-        }.onFailure { err ->
-            mainHandler.post { onFinished(false, "Ralat enjin peta offline: ${err.localizedMessage ?: "Tidak diketahui"}") }
+            mainHandler.post {
+                onProgress(100, "Selesai")
+                onFinished(true, "Google Maps mengurus jubin peta secara automatik; $count lokasi Masjid & Surau luar talian disegerakkan.")
+            }
         }
     }
 
@@ -286,24 +166,7 @@ object MalaysiaOfflineMapManager {
         regionId: Long,
         onComplete: () -> Unit,
     ) {
-        val mainHandler = Handler(Looper.getMainLooper())
-        runCatching {
-            val mgr = OfflineManager.getInstance(context.applicationContext)
-            mgr.listOfflineRegions(object : OfflineManager.ListOfflineRegionsCallback {
-                override fun onList(offlineRegions: Array<OfflineRegion>?) {
-                    val target = offlineRegions?.firstOrNull { it.id == regionId }
-                    if (target == null) {
-                        mainHandler.post { onComplete() }
-                        return
-                    }
-                    target.delete(object : OfflineRegion.OfflineRegionDeleteCallback {
-                        override fun onDelete() { mainHandler.post { onComplete() } }
-                        override fun onError(error: String) { mainHandler.post { onComplete() } }
-                    })
-                }
-                override fun onError(error: String) { mainHandler.post { onComplete() } }
-            })
-        }.onFailure { mainHandler.post { onComplete() } }
+        Handler(Looper.getMainLooper()).post { onComplete() }
     }
 
     suspend fun syncOfflineMuslimPlacesForArea(

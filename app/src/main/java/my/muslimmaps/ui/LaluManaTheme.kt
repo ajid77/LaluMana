@@ -16,16 +16,6 @@ import my.muslimmaps.navigation.AppUiDarkMode
 import my.muslimmaps.navigation.RoutePoint
 import my.muslimmaps.prayer.MalaysiaAstronomicalPrayerFallback
 import my.muslimmaps.prayer.PrayerScheduleHelper
-import org.maplibre.android.maps.Style
-import org.maplibre.android.style.layers.BackgroundLayer
-import org.maplibre.android.style.layers.LineLayer
-import org.maplibre.android.style.layers.PropertyFactory.backgroundColor
-import org.maplibre.android.style.layers.PropertyFactory.lineColor
-import org.maplibre.android.style.layers.PropertyFactory.lineOpacity
-import org.maplibre.android.style.layers.PropertyFactory.textColor
-import org.maplibre.android.style.layers.PropertyFactory.textHaloColor
-import org.maplibre.android.style.layers.PropertyFactory.textHaloWidth
-import org.maplibre.android.style.layers.SymbolLayer
 import java.time.ZonedDateTime
 import java.util.Locale
 
@@ -157,54 +147,6 @@ object NightVisibilityHelper {
                 val syuMins = syurukHourMinute?.let { it.first * 60 + it.second } ?: (7 * 60 + 5)
                 val isNightClock = curMins >= magMins || curMins < syuMins
                 isNightClock || systemDark
-            }
-        }
-    }
-
-    fun enhanceNightMapVisibility(style: Style, isDarkMap: Boolean) {
-        if (!isDarkMap) return
-        runCatching {
-            for (layer in style.layers) {
-                val idLow = layer.id.lowercase(Locale.US)
-                if (idLow.startsWith("selected-route") || idLow.startsWith("alt-route") ||
-                    idLow.startsWith("car-") || idLow.startsWith("traffic-pins") ||
-                    idLow.startsWith("unplotted-") || idLow.startsWith("mosque-") ||
-                    idLow.startsWith("current-position") || idLow.startsWith("destination-") ||
-                    idLow.startsWith("prayer-stop")
-                ) {
-                    continue
-                }
-
-                when (layer) {
-                    is BackgroundLayer -> {
-                        layer.setProperties(backgroundColor("#0B1324"))
-                    }
-                    is LineLayer -> {
-                        when {
-                            "motorway" in idLow && "casing" in idLow ->
-                                layer.setProperties(lineColor("#1E293B"), lineOpacity(0.95f))
-                            "motorway" in idLow ->
-                                layer.setProperties(lineColor("#475569"), lineOpacity(0.96f))
-                            ("trunk" in idLow || "primary" in idLow) && "casing" !in idLow ->
-                                layer.setProperties(lineColor("#3B4A63"), lineOpacity(0.95f))
-                            ("secondary" in idLow || "tertiary" in idLow) && "casing" !in idLow ->
-                                layer.setProperties(lineColor("#334155"), lineOpacity(0.92f))
-                            ("minor" in idLow || "residential" in idLow || "street" in idLow || "road" in idLow || "service" in idLow) && "casing" !in idLow ->
-                                layer.setProperties(lineColor("#293548"), lineOpacity(0.88f))
-                            "boundary" in idLow ->
-                                layer.setProperties(lineColor("#475569"), lineOpacity(0.65f))
-                        }
-                    }
-                    is SymbolLayer -> {
-                        if ("label" in idLow || "name" in idLow || "place" in idLow || "road" in idLow || "street" in idLow || "shield" in idLow) {
-                            layer.setProperties(
-                                textColor("#F1F5F9"),
-                                textHaloColor("#020617"),
-                                textHaloWidth(2.1f),
-                            )
-                        }
-                    }
-                }
             }
         }
     }

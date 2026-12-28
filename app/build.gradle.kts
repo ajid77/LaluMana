@@ -27,6 +27,9 @@ android {
         versionName = "4.4.5"
         buildConfigField("String", "SUPABASE_URL", "\"${setting("SUPABASE_URL", "https://tgynlojavslepppbobfs.supabase.co")}\"")
         buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", "\"${setting("SUPABASE_PUBLISHABLE_KEY", "sb_publishable_DSxGwX_-hqqejvnctw2GNg_bx4cJcv1")}\"")
+        val mapsKey = setting("MAPS_API_KEY", "YOUR_GOOGLE_MAPS_API_KEY")
+        manifestPlaceholders["MAPS_API_KEY"] = mapsKey
+        buildConfigField("String", "MAPS_API_KEY", "\"$mapsKey\"")
     }
 
     testOptions {
@@ -65,7 +68,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.10.0")
     implementation("androidx.core:core-ktx:1.17.0")
 
-    implementation("org.maplibre.gl:android-sdk:13.5.5")
+    implementation("com.google.android.gms:play-services-maps:19.2.0")
     implementation("com.google.android.gms:play-services-location:21.4.0")
     implementation("androidx.car.app:app:1.7.0")
     implementation("androidx.car.app:app-projected:1.7.0")

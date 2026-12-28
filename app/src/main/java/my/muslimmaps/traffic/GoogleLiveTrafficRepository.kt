@@ -8,10 +8,6 @@ import my.muslimmaps.navigation.RoutePlan
 import my.muslimmaps.navigation.RoutePoint
 import my.muslimmaps.navigation.TrafficCongestionSpan
 import org.json.JSONArray
-import org.maplibre.geojson.Feature
-import org.maplibre.geojson.FeatureCollection
-import org.maplibre.geojson.LineString
-import org.maplibre.geojson.Point
 import java.net.CookieHandler
 import java.net.CookieManager
 import java.net.CookiePolicy
@@ -232,47 +228,6 @@ object GoogleLiveTrafficRepository {
             trafficSpans = mappedSpans,
         )
         return TrafficRecheckResult(upgradedPlan = upgraded, candidateDetours = emptyList())
-    }
-
-    fun buildCongestionFeatureCollection(
-        geometry: List<RoutePoint>,
-        spans: List<TrafficCongestionSpan>,
-        traveledFraction: Float = 0f,
-    ): FeatureCollection {
-        if (geometry.size < 2 || spans.isEmpty()) {
-            return FeatureCollection.fromFeatures(emptyArray())
-        }
-        val cumMeters = DoubleArray(geometry.size)
-        for (i in 1 until geometry.size) {
-            cumMeters[i] = cumMeters[i - 1] + GeoMath.distanceMeters(geometry[i - 1], geometry[i])
-        }
-        val totalMeters = cumMeters.last().takeIf { it > 1.0 } ?: return FeatureCollection.fromFeatures(emptyArray())
-
-        val features = ArrayList<Feature>(spans.size)
-        for (span in spans) {
-            // Biarkan trafik lancar (level 1) kekal warna laluan asal (Biru / Zamrud); tindih Oren & Merah untuk sesak sahaja!
-            if (span.level < 2) continue
-            val sFrac = maxOf(span.startFraction, traveledFraction).coerceIn(0f, 1f)
-            val eFrac = span.endFraction.coerceIn(0f, 1f)
-            if (eFrac - sFrac < 0.002f) continue
-
-            val startM = sFrac * totalMeters
-            val endM = eFrac * totalMeters
-            val slicePts = slicePolylineByMeters(geometry, cumMeters, startM, endM)
-            if (slicePts.size >= 2) {
-                val colorHex = when {
-                    span.level == 2 -> "#F97316" // Trafik Perlahan / Sederhana (Oren Terang)
-                    span.level == 3 -> "#DC2626" // Trafik Sesak / Jam (Merah Terang)
-                    else -> "#991B1B"            // Sesak Sangat Teruk (Merah Gelap)
-                }
-                val line = LineString.fromLngLats(slicePts.map { Point.fromLngLat(it.longitude, it.latitude) })
-                features += Feature.fromGeometry(line).apply {
-                    addStringProperty("trafficColor", colorHex)
-                    addNumberProperty("level", span.level)
-                }
-            }
-        }
-        return FeatureCollection.fromFeatures(features.toTypedArray())
     }
 
     private fun slicePolylineByMeters(

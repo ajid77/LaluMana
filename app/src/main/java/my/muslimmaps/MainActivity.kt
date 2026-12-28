@@ -152,11 +152,11 @@ import my.muslimmaps.traffic.GoogleLiveTrafficRepository
 import my.muslimmaps.qibla.QiblaCompassOverlay
 import org.json.JSONArray
 import org.json.JSONObject
-import org.maplibre.android.camera.CameraPosition
-import org.maplibre.android.camera.CameraUpdateFactory
-import org.maplibre.android.geometry.LatLng
-import org.maplibre.android.geometry.LatLngBounds
-import org.maplibre.android.maps.MapLibreMap
+import com.google.android.gms.maps.CameraUpdateFactory
+import com.google.android.gms.maps.GoogleMap
+import com.google.android.gms.maps.model.CameraPosition
+import com.google.android.gms.maps.model.LatLng
+import com.google.android.gms.maps.model.LatLngBounds
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLDecoder
@@ -742,7 +742,7 @@ private fun LaluManaHome(
     var mosqueList by remember { mutableStateOf<List<NearbyPrayerPlace>>(emptyList()) }
     var reports by remember { mutableStateOf<List<CommunityRoadReport>>(CommunityHazardRepository.readActiveReports(context)) }
     var selectedCommunityReport by remember { mutableStateOf<CommunityRoadReport?>(null) }
-    var map by remember { mutableStateOf<MapLibreMap?>(null) }
+    var map by remember { mutableStateOf<GoogleMap?>(null) }
 
     var destination by remember { mutableStateOf<NavigationDestination?>(null) }
     var selectedPlaceInfo by remember { mutableStateOf<SelectedPlaceInfo?>(null) }
@@ -885,14 +885,14 @@ private fun LaluManaHome(
     val previewBottomPaddingPx = remember(density) { with(density) { 215.dp.toPx().toDouble() } }
 
     fun focusMapOnPin(lat: Double, lon: Double, zoomLevel: Double = 16.5) {
+        map?.setPadding(0, topMapPaddingPx.toInt(), 0, previewBottomPaddingPx.toInt())
         val pos = CameraPosition.Builder()
             .target(LatLng(lat, lon))
-            .zoom(zoomLevel)
-            .tilt(0.0)
-            .bearing(0.0)
-            .padding(0.0, topMapPaddingPx, 0.0, previewBottomPaddingPx)
+            .zoom(zoomLevel.toFloat())
+            .tilt(0f)
+            .bearing(0f)
             .build()
-        map?.animateCamera(CameraUpdateFactory.newCameraPosition(pos), 650)
+        map?.animateCamera(CameraUpdateFactory.newCameraPosition(pos), 650, null)
     }
 
     fun returnToMainMenu() {
@@ -918,14 +918,14 @@ private fun LaluManaHome(
         routeLoading = false
         message = null
         location?.let { fix ->
+            map?.setPadding(0, 0, 0, 0)
             val pos = CameraPosition.Builder()
                 .target(LatLng(fix.latitude, fix.longitude))
-                .zoom(15.2)
-                .tilt(0.0)
-                .bearing(0.0)
-                .padding(0.0, 0.0, 0.0, 0.0)
+                .zoom(15.2f)
+                .tilt(0f)
+                .bearing(0f)
                 .build()
-            map?.animateCamera(CameraUpdateFactory.newCameraPosition(pos), 550)
+            map?.animateCamera(CameraUpdateFactory.newCameraPosition(pos), 550, null)
         }
     }
 
@@ -1573,7 +1573,8 @@ private fun LaluManaHome(
             val topPad = topMapPaddingPx.toInt()
             val bottomPad = with(density) { 335.dp.toPx().toInt() }
             runCatching {
-                ready.animateCamera(CameraUpdateFactory.newLatLngBounds(bounds, 54, topPad, 54, bottomPad), 650)
+                ready.setPadding(0, topPad, 0, bottomPad)
+                ready.animateCamera(CameraUpdateFactory.newLatLngBounds(bounds, 54), 650, null)
             }
         }
     }
