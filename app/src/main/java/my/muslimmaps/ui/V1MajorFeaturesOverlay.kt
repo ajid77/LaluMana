@@ -1308,6 +1308,8 @@ fun ApproachingSafetyAlertOverlayBanner(
         SafetyAlertCategory.FLOOD_PRONE_RAIN -> Color(0xFF0369A1)
         SafetyAlertCategory.POLICE_OPS_ZONE -> Color(0xFF1E3A8A)
         SafetyAlertCategory.ACCIDENT_BLACKSPOT -> Color(0xFF92400E)
+        SafetyAlertCategory.RED_LIGHT_CAMERA -> Color(0xFF6A1B9A)
+        SafetyAlertCategory.TRAFFIC_CAMERA -> Color(0xFF1565C0)
     }
     val limText = banner.alert.speedLimitKmh?.let { " | Had $it km/j" }.orEmpty()
     Surface(
