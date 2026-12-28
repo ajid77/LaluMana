@@ -2372,6 +2372,7 @@ private fun LaluManaHome(
                                 Surface(
                                     onClick = { selectSuggestionForPreview(item) },
                                     color = Color.Transparent,
+                                    contentColor = MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     Row(
@@ -2384,6 +2385,7 @@ private fun LaluManaHome(
                                         Icon(
                                             imageVector = if (item.isMosque) AppVectorIcons.mosque else AppVectorIcons.pin,
                                             contentDescription = null,
+                                            tint = if (item.isMosque) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                             modifier = Modifier.size(20.dp),
                                         )
                                         Column(modifier = Modifier.weight(1f)) {
@@ -2391,6 +2393,7 @@ private fun LaluManaHome(
                                                 text = item.title,
                                                 style = MaterialTheme.typography.bodyMedium,
                                                 fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurface,
                                                 softWrap = true,
                                             )
                                             val distText = item.distanceMeters?.let { formatDistance(it) }
@@ -3639,16 +3642,6 @@ private fun LaluManaHome(
                 .navigationBarsPadding()
                 .padding(end = 16.dp, bottom = rightControlsBottomOffset),
         )
-
-        if (!navigating && !anyResizableSheetOpen) {
-            OpenStreetMapBadgePill(
-                isDarkMap = effectiveMapIsDark,
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .navigationBarsPadding()
-                    .padding(start = 12.dp, bottom = 92.dp),
-            )
-        }
 
         // [OVERLAY 1] IKON SEGI TIGA KUNING ALERT TANPA BULATAN LUAR (HANYA MUNCUL KETIKA NAVIGASI TELAH BERMULA SAHAJA)
         if (navigating) {
