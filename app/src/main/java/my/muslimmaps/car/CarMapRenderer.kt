@@ -99,9 +99,10 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
         override fun run() {
             hudOverlay?.let { overlay ->
                 val snap = GuidanceState.snapshot
-                overlay.updateHud(
+                overlay.render(
                     snapshot = snap,
-                    livePos = resolveLiveOrFallbackLocation(),
+                    locationPoint = resolveLiveOrFallbackLocation(),
+                    prayerModel = null,
                 )
             }
             mainHandler.postDelayed(this, 1000L)
@@ -285,7 +286,7 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
 
     fun renderSnapshot(snapshot: GuidanceSnapshot) {
         mainHandler.post {
-            hudOverlay?.updateHud(snapshot, resolveLiveOrFallbackLocation())
+            hudOverlay?.render(snapshot, resolveLiveOrFallbackLocation(), null)
             val map = carMap ?: return@post
             applyThemeAndTraffic(snapshot)
             val hasFine = ContextCompat.checkSelfPermission(
@@ -384,7 +385,7 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
 
     private fun applyThemeAndTraffic(snapshot: GuidanceSnapshot) {
         val map = carMap ?: return
-        runCatching { map.isTrafficEnabled = snapshot.liveTrafficEnabled }
+        runCatching { map.isTrafficEnabled = snapshot.liveTrafficOverlayOn }
         val isSat = snapshot.mapTheme.isSatellite
         val nightNow = if (isSat) {
             false
@@ -424,7 +425,7 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
             overlayCircles.forEach { it.remove() }
             overlayCircles.clear()
 
-            val activePlan = snapshot.plan ?: previewPlan
+            val activePlan = snapshot.route ?: previewPlan
             activePlan?.let { plan ->
                 if (plan.geometry.size >= 2) {
                     val pts = plan.geometry.map { LatLng(it.latitude, it.longitude) }
@@ -435,7 +436,7 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
                             .width(18f)
                             .zIndex(2f),
                     )
-                    plan.congestionSpans.forEach { span ->
+                    plan.trafficSpans.forEach { span ->
                         if (span.level >= 1) {
                             val sIdx = (span.startFraction * (pts.size - 1)).toInt().coerceIn(0, pts.lastIndex)
                             val eIdx = (span.endFraction * (pts.size - 1)).toInt().coerceIn(sIdx, pts.lastIndex)
@@ -459,7 +460,7 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
                     overlayMarkers += map.addMarker(
                         MarkerOptions()
                             .position(LatLng(dest.latitude, dest.longitude))
-                            .title(snapshot.destination?.name ?: "Destinasi")
+                            .title(plan.destinationName.ifBlank { "Destinasi" })
                             .icon(destIcon)
                             .anchor(0.5f, 1.0f)
                             .zIndex(8f),
@@ -484,7 +485,7 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
 
             // Safety / AWAS speedtrap cameras
             val zoom = map.cameraPosition.zoom
-            val safetyAlerts = MalaysiaSafetyAlertRepository.loadAll(carContext)
+            val safetyAlerts = MalaysiaSafetyAlertRepository.loadAllActiveAlerts(carContext)
             val awasIcon = badgeCache.getOrPut("awas") {
                 BitmapDescriptorFactory.fromBitmap(createCompactBadgeBitmap("AWAS", "#D32F2F"))
             }
@@ -518,7 +519,7 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
                 overlayMarkers += map.addMarker(
                     MarkerOptions()
                         .position(LatLng(rep.latitude, rep.longitude))
-                        .title(rep.category.titleMs)
+                        .title(rep.hazardType.titleMs)
                         .icon(hazardIcon)
                         .anchor(0.5f, 0.5f)
                         .zIndex(7f),

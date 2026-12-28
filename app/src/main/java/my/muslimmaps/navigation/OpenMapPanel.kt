@@ -214,8 +214,8 @@ fun OpenMapPanel(
             if (road.points.size >= 2) {
                 val color = when (road.accessStatus) {
                     CommunityRoadAccessStatus.PRIVATE -> Color.parseColor("#7C3AED")
-                    CommunityRoadAccessStatus.RESTRICTED -> Color.parseColor("#D97706")
-                    CommunityRoadAccessStatus.BLOCKED -> Color.parseColor("#DC2626")
+                    CommunityRoadAccessStatus.ACCESS_REQUIRED -> Color.parseColor("#D97706")
+                    CommunityRoadAccessStatus.NO_ACCESS -> Color.parseColor("#DC2626")
                     CommunityRoadAccessStatus.UNKNOWN -> Color.parseColor("#0284C7")
                 }
                 overlayPolylines += ready.addPolyline(
@@ -245,8 +245,8 @@ fun OpenMapPanel(
                 poly.tag = "route:$idx"
                 overlayPolylines += poly
 
-                if (isSelected && plan.congestionSpans.isNotEmpty()) {
-                    plan.congestionSpans.forEach { span ->
+                if (isSelected && plan.trafficSpans.isNotEmpty()) {
+                    plan.trafficSpans.forEach { span ->
                         if (span.level >= 1) {
                             val startIdx = (span.startFraction * (pts.size - 1)).toInt().coerceIn(0, pts.lastIndex)
                             val endIdx = (span.endFraction * (pts.size - 1)).toInt().coerceIn(startIdx, pts.lastIndex)
@@ -395,7 +395,6 @@ fun OpenMapPanel(
                     tiltDeg = 54f,
                     rollDeg = carRollDegrees,
                     braking = carBraking,
-                    gpsLost = gpsSignalLost,
                 )
                 val desc = BitmapDescriptorFactory.fromBitmap(bmp)
                 if (carMarker == null) {

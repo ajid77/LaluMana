@@ -136,16 +136,16 @@ object MalaysiaOfflineMapManager {
         Handler(Looper.getMainLooper()).post { onResult(emptyList()) }
     }
 
-    fun downloadOfflinePack(
+    fun downloadOfflineRegionAndMosques(
         context: Context,
-        preset: OfflineMapPackPreset,
+        preset: MalaysiaOfflineRegionPreset,
         theme: MapVisualTheme,
         onProgress: (percent: Int, statusText: String) -> Unit,
         onFinished: (Boolean, String) -> Unit,
     ) {
         val appCtx = context.applicationContext
         val mainHandler = Handler(Looper.getMainLooper())
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO).launch {
             mainHandler.post { onProgress(30, "Menyegerakkan Masjid & Surau luar talian (${preset.titleMs})...") }
             val count = syncMuslimPlacesInBoundingBoxBlocking(
                 appCtx,
