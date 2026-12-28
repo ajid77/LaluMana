@@ -301,7 +301,7 @@ fun OpenMapPanel(
                     .position(LatLng(mosque.latitude, mosque.longitude))
                     .title(mosque.name)
                     .icon(mosqueIcon)
-                    .anchor(0.5f, 1.0f)
+                    .anchor(0.5f, 0.5f)
                     .zIndex(6f),
             )!!
         }
@@ -623,45 +623,37 @@ internal fun createDestinationPinBitmap(): Bitmap {
 }
 
 internal fun createPrayerStopPinBitmap(): Bitmap {
-    val w = 92
-    val h = 118
-    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    val size = 88
+    val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bmp)
+    val cx = size / 2f
+    val cy = size / 2f
 
-    val cx = w / 2f
-    val headCy = 40f
-    val headR = 32f
-    val tipY = h - 4f
-
-    val pinPath = Path().apply {
-        moveTo(cx, tipY)
-        cubicTo(cx - 15f, tipY - 24f, cx - headR, headCy + 17f, cx - headR, headCy)
-        arcTo(cx - headR, headCy - headR, cx + headR, headCy + headR, 180f, 180f, false)
-        cubicTo(cx + headR, headCy + 17f, cx + 15f, tipY - 24f, cx, tipY)
-        close()
+    val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(95, 0, 0, 0)
+        style = Paint.Style.FILL
     }
+    canvas.drawCircle(cx, cy + 2.5f, 35f, shadowPaint)
+
+    val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        style = Paint.Style.FILL
+    }
+    canvas.drawCircle(cx, cy, 34f, ringPaint)
 
     val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
         color = Color.parseColor("#059669")
     }
-    val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 5.5f
-        strokeJoin = Paint.Join.ROUND
-        color = Color.WHITE
-    }
+    canvas.drawCircle(cx, cy, 28.5f, fillPaint)
+
     val domePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
         color = Color.WHITE
     }
-
-    canvas.drawPath(pinPath, fillPaint)
-    canvas.drawPath(pinPath, borderPaint)
-
-    canvas.drawArc(RectF(cx - 13f, headCy - 9f, cx + 13f, headCy + 13f), 180f, 180f, true, domePaint)
-    canvas.drawRect(RectF(cx - 14f, headCy + 2f, cx + 14f, headCy + 13f), domePaint)
-    canvas.drawRect(RectF(cx - 1.8f, headCy - 16f, cx + 1.8f, headCy - 7f), domePaint)
+    canvas.drawArc(RectF(cx - 12.5f, cy - 8f, cx + 12.5f, cy + 12f), 180f, 180f, true, domePaint)
+    canvas.drawRect(RectF(cx - 13.5f, cy + 2f, cx + 13.5f, cy + 13f), domePaint)
+    canvas.drawRect(RectF(cx - 1.8f, cy - 15f, cx + 1.8f, cy - 6.5f), domePaint)
     return bmp
 }
 

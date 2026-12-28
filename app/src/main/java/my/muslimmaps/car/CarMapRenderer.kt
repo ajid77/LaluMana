@@ -486,7 +486,7 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
                         .position(LatLng(m.latitude, m.longitude))
                         .title(m.name)
                         .icon(mosqueIcon)
-                        .anchor(0.5f, 1.0f)
+                        .anchor(0.5f, 0.5f)
                         .zIndex(6f),
                 )!!
             }
