@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import my.muslimmaps.mosque.NearbyPrayerPlace
 import my.muslimmaps.navigation.GeoMath
