@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-debug-apk:
@@ -48,13 +48,36 @@ jobs:
           MAPS_API_KEY: ${{ secrets.MAPS_API_KEY }}
         run: ./gradlew :app:assembleDebug --no-daemon -Pandroid.builder.sdkDownload=true
 
-      - name: Rename APK with version
+      - name: Build Release APK
+        env:
+          MAPS_API_KEY: ${{ secrets.MAPS_API_KEY }}
+        run: ./gradlew :app:assembleRelease --no-daemon -Pandroid.builder.sdkDownload=true
+
+      - name: Rename APKs
         run: |
           cp app/build/outputs/apk/debug/app-debug.apk LaluMana-debug.apk
+          cp app/build/outputs/apk/release/app-release.apk LaluMana-release.apk
 
       - name: Upload APK Artifact (Every Push / PR)
         uses: actions/upload-artifact@v4
         with:
           name: LaluMana-debug-apk
-          path: LaluMana-debug.apk
+          path: |
+            LaluMana-debug.apk
+            LaluMana-release.apk
           if-no-files-found: error
+
+      - name: Publish GitHub Release on Tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG_NAME="${GITHUB_REF_NAME}"
+          cp LaluMana-release.apk "LaluMana-${TAG_NAME}-release.apk"
+          cp LaluMana-debug.apk "LaluMana-${TAG_NAME}-debug.apk"
+          gh release create "$TAG_NAME" \
+            "LaluMana-${TAG_NAME}-release.apk" \
+            "LaluMana-${TAG_NAME}-debug.apk" \
+            --title "LaluMana? ${TAG_NAME} — Google Maps SDK (Telefon & Android Auto)" \
+            --notes "Peralihan base map penuh kepada Google Maps SDK (3D Buildings, Indoor, Live Traffic, Mod Malam Maghrib/Syuruk, Satelit Hibrid), Ikon Kereta Kuning 3D, Amaran AWAS/AES 500m, dan kestabilan Android Auto / HeadUnit Reloaded." \
+            || gh release upload "$TAG_NAME" "LaluMana-${TAG_NAME}-release.apk" "LaluMana-${TAG_NAME}-debug.apk" --clobber
