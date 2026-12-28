@@ -491,15 +491,18 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
                 )!!
             }
 
-            // Safety / AWAS speedtrap cameras
+            // Safety / AWAS / Traffic Cameras
             val zoom = map.cameraPosition.zoom
             val safetyAlerts = MalaysiaSafetyAlertRepository.loadAllActiveAlerts(carContext)
-            val awasIcon = badgeCache.getOrPut("awas") {
-                BitmapDescriptorFactory.fromBitmap(createCompactBadgeBitmap("AWAS", "#D32F2F"))
-            }
+            val routePts = activePlan?.geometry.orEmpty()
             safetyAlerts.forEach { alert ->
+                val onRoute = routePts.isNotEmpty() && routePts.any { pt ->
+                    my.muslimmaps.navigation.GeoMath.distanceMeters(pt, RoutePoint(alert.latitude, alert.longitude)) <= 600.0
+                }
+                if (!onRoute && zoom < 10.5f) return@forEach
+
                 val pos = LatLng(alert.latitude, alert.longitude)
-                if (zoom >= 11.5f) {
+                if (alert.category == my.muslimmaps.safety.SafetyAlertCategory.AWAS_AES && zoom >= 11.5f) {
                     overlayCircles += map.addCircle(
                         CircleOptions()
                             .center(pos)
@@ -509,28 +512,40 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
                             .strokeWidth(2f),
                     )
                 }
+                val iconKey = "safety_${alert.category.id}_${alert.speedLimitKmh ?: "none"}"
+                val icon = badgeCache.getOrPut(iconKey) {
+                    BitmapDescriptorFactory.fromBitmap(
+                        my.muslimmaps.navigation.SafetyMarkerIcons.safetyAlertBitmap(alert.category, alert.speedLimitKmh),
+                    )
+                }
                 overlayMarkers += map.addMarker(
                     MarkerOptions()
                         .position(pos)
                         .title(alert.title)
-                        .icon(awasIcon)
+                        .icon(icon)
                         .anchor(0.5f, 0.5f)
                         .zIndex(7f),
                 )!!
             }
 
-            // Community hazards
-            val hazardIcon = badgeCache.getOrPut("hazard") {
-                BitmapDescriptorFactory.fromBitmap(createCompactBadgeBitmap("⚠", "#EA580C"))
-            }
+            // Highlighted Community hazards
             CommunityHazardRepository.readActiveReports(carContext).forEach { rep ->
+                val hazardKey = "hazard_${rep.effectiveBadgeColorHex}_${rep.hazardType.titleMs.take(14)}"
+                val hazardIcon = badgeCache.getOrPut(hazardKey) {
+                    BitmapDescriptorFactory.fromBitmap(
+                        my.muslimmaps.navigation.SafetyMarkerIcons.hazardPinBitmap(
+                            rep.hazardType.titleMs,
+                            rep.effectiveBadgeColorHex,
+                        ),
+                    )
+                }
                 overlayMarkers += map.addMarker(
                     MarkerOptions()
                         .position(LatLng(rep.latitude, rep.longitude))
                         .title(rep.hazardType.titleMs)
                         .icon(hazardIcon)
                         .anchor(0.5f, 0.5f)
-                        .zIndex(7f),
+                        .zIndex(8f),
                 )!!
             }
         }

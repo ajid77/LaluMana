@@ -6,7 +6,7 @@
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-ajid1977v-FFDD00?logo=buy-me-a-coffee&logoColor=000000)](https://buymeacoffee.com/ajid1977v)
 
 **Aplikasi navigasi Android & Android Auto untuk pemandu Muslim di Malaysia.**  
-Dibina berasaskan **Google Maps SDK**, **LaluMana? v5.0.0** menggabungkan paparan peta terperinci (bangunan 3D, pelan dalaman, trafik langsung, dan mod satelit) bersama keperluan musafir Malaysia — daripada waktu solat JAKIM dan arah kiblat, amaran kamera AWAS/speedtrap, sehinggalah sumbangan komuniti lokasi Masjid, Surau R&R, dan laporan jalan masa nyata.
+Dibina berasaskan **Google Maps SDK**, **LaluMana? v5.1.0** menggabungkan paparan peta terperinci (bangunan 3D, pelan dalaman, trafik langsung, dan mod satelit) bersama keperluan musafir Malaysia — daripada waktu solat JAKIM dan arah kiblat, amaran kamera AWAS/speedtrap, sehinggalah sumbangan komuniti lokasi Masjid, Surau R&R, dan laporan jalan masa nyata.
 
 <table>
   <tr>
@@ -80,7 +80,7 @@ APK debug akan dijana di `app/build/outputs/apk/debug/app-debug.apk` (untuk pemb
 ## Sumbangan, Seni Bina & Nota Penting
 
 - Baca [Panduan Menyumbang](CONTRIBUTING.md) dan [Gambaran Seni Bina](docs/ARCHITECTURE.md) sebelum menghantar *pull request*. Perubahan pada aliran navigasi dan Android Auto perlu disertakan dengan maklumat peranti atau emulator ujian.
-- Lihat [CHANGELOG.md](CHANGELOG.md) untuk sejarah keluaran penuh. Versi semasa: **5.0.0** (`versionCode 500`, ditetapkan dalam [app/build.gradle.kts](app/build.gradle.kts)).
+- Lihat [CHANGELOG.md](CHANGELOG.md) untuk sejarah keluaran penuh. Versi semasa: **5.1.0** (`versionCode 510`, ditetapkan dalam [app/build.gradle.kts](app/build.gradle.kts)).
 - **Penafian Keselamatan:** Data peta, trafik, had laju, dan waktu solat mungkin tidak lengkap atau berubah. Sentiasa patuhi papan tanda dan keadaan jalan sebenar; LaluMana? bukan pengganti pertimbangan pemandu.
 
 ---

@@ -321,15 +321,17 @@ fun OpenMapPanel(
             )!!
         }
 
-        // 6. Safety / AWAS / Community Hazard pins + 500m radius circles when zoomed in
-        trafficPins.forEach { pin ->
-            val pos = LatLng(pin.latitude, pin.longitude)
-            val isSpeedCamera = pin.label.contains("AWAS", true) ||
-                pin.label.contains("AES", true) ||
-                pin.label.contains("Kamera", true) ||
-                pin.label.contains("Speed", true) ||
-                pin.label.contains("Polis", true)
-            if (isSpeedCamera && currentZoom >= 11.5f) {
+        // 6. Static AWAS / AES / Traffic Cameras & Safety Alerts + 500m AWAS radius circles
+        val safetyAlerts = my.muslimmaps.safety.MalaysiaSafetyAlertRepository.loadAllActiveAlerts(context)
+        val activeRoutePts = routeAlternatives.getOrNull(selectedRouteIndex)?.geometry.orEmpty()
+        safetyAlerts.forEach { alert ->
+            val onActiveRoute = activeRoutePts.isNotEmpty() && activeRoutePts.any { pt ->
+                GeoMath.distanceMeters(pt, RoutePoint(alert.latitude, alert.longitude)) <= 600.0
+            }
+            if (!onActiveRoute && currentZoom < 10.5f) return@forEach
+
+            val pos = LatLng(alert.latitude, alert.longitude)
+            if (alert.category == my.muslimmaps.safety.SafetyAlertCategory.AWAS_AES && currentZoom >= 11.5f) {
                 overlayCircles += ready.addCircle(
                     CircleOptions()
                         .center(pos)
@@ -339,16 +341,32 @@ fun OpenMapPanel(
                         .strokeWidth(2f),
                 )
             }
-            val badgeKey = "pin_${pin.colorHex}_${pin.label.take(8)}"
+            val iconKey = "safety_${alert.category.id}_${alert.speedLimitKmh ?: "none"}"
+            val icon = badgeCache.getOrPut(iconKey) {
+                BitmapDescriptorFactory.fromBitmap(
+                    SafetyMarkerIcons.safetyAlertBitmap(alert.category, alert.speedLimitKmh),
+                )
+            }
+            val snippet = alert.speedLimitKmh?.let { "Had Laju $it km/j • ${alert.highwayOrRoad}" } ?: alert.highwayOrRoad
+            overlayMarkers += ready.addMarker(
+                MarkerOptions()
+                    .position(pos)
+                    .title(alert.title)
+                    .snippet(snippet)
+                    .icon(icon)
+                    .anchor(0.5f, 0.5f)
+                    .zIndex(7f),
+            )!!
+        }
+
+        // 7. Highlighted Community Hazard pins (Kemalangan, Kenderaan Rosak, Objek, Banjir, etc.)
+        trafficPins.forEach { pin ->
+            val pos = LatLng(pin.latitude, pin.longitude)
+            val badgeKey = "hazard_${pin.colorHex}_${pin.label.take(14)}"
             val icon = badgeCache.getOrPut(badgeKey) {
-                val shortText = when {
-                    pin.label.contains("AWAS", true) || pin.label.contains("AES", true) -> "AWAS"
-                    pin.label.contains("Polis", true) -> "POLIS"
-                    pin.label.contains("Kemalangan", true) -> "⚠"
-                    pin.label.contains("Banjir", true) -> "BANJIR"
-                    else -> "!"
-                }
-                BitmapDescriptorFactory.fromBitmap(createCompactBadgeBitmap(shortText, pin.colorHex))
+                BitmapDescriptorFactory.fromBitmap(
+                    SafetyMarkerIcons.hazardPinBitmap(pin.label, pin.colorHex),
+                )
             }
             val marker = ready.addMarker(
                 MarkerOptions()
@@ -356,7 +374,7 @@ fun OpenMapPanel(
                     .title(pin.label)
                     .icon(icon)
                     .anchor(0.5f, 0.5f)
-                    .zIndex(7f),
+                    .zIndex(8f),
             )
             if (marker != null) {
                 marker.tag = "traffic:${pin.id}"

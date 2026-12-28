@@ -64,6 +64,22 @@ enum class SafetyAlertCategory(
         badgeColorHex = "#D97706",
         voicePromptEn = "Caution. High accident blackspot zone ahead. Drive carefully.",
         isPersistent = true,
+    ),
+    RED_LIGHT_CAMERA(
+        id = "RED_LIGHT_CAMERA",
+        titleMs = "Kamera Lampu Isyarat Merah",
+        shortBadge = "Kamera Lampu Merah",
+        badgeColorHex = "#6A1B9A",
+        voicePromptEn = "Caution. Red light traffic camera ahead.",
+        isPersistent = true,
+    ),
+    TRAFFIC_CAMERA(
+        id = "TRAFFIC_CAMERA",
+        titleMs = "Kamera Pemantauan Trafik",
+        shortBadge = "Kamera Trafik",
+        badgeColorHex = "#1565C0",
+        voicePromptEn = "Traffic monitoring camera ahead.",
+        isPersistent = true,
     );
 
     companion object {

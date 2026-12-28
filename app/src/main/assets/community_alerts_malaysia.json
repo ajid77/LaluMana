@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "updatedAt": "2026-12-16",
+  "updatedAt": "2026-12-28",
   "source": "LaluMana? v2.0 Community & Official JPJ AWAS / MIROS Blackspot Reference",
   "alerts": [
     {
@@ -629,6 +629,110 @@
       "bidirectional": true,
       "yesVotes": 53,
       "noVotes": 1
+    },
+    {
+      "id": "awas_lekas_km21_nb",
+      "category": "AWAS_AES",
+      "title": "Kamera AWAS LEKAS KM 21.0 (Utara)",
+      "highway": "E21 Lebuhraya LEKAS",
+      "lat": 2.8428,
+      "lon": 101.8742,
+      "speedLimitKmh": 110,
+      "bearingDeg": 325,
+      "bidirectional": false,
+      "yesVotes": 38,
+      "noVotes": 1
+    },
+    {
+      "id": "awas_lekas_km21_sb",
+      "category": "AWAS_AES",
+      "title": "Kamera AWAS LEKAS KM 21.0 (Selatan)",
+      "highway": "E21 Lebuhraya LEKAS",
+      "lat": 2.8421,
+      "lon": 101.8748,
+      "speedLimitKmh": 110,
+      "bearingDeg": 145,
+      "bidirectional": false,
+      "yesVotes": 36,
+      "noVotes": 1
+    },
+    {
+      "id": "awas_plus_rawang_sb",
+      "category": "AWAS_AES",
+      "title": "Kamera AWAS PLUS KM 431.55 Rawang - Bukit Beruntung (Selatan)",
+      "highway": "E1 Lebuhraya PLUS",
+      "lat": 3.3685,
+      "lon": 101.5582,
+      "speedLimitKmh": 110,
+      "bearingDeg": 165,
+      "bidirectional": false,
+      "yesVotes": 49,
+      "noVotes": 2
+    },
+    {
+      "id": "awas_plus_nilai_seremban_sb",
+      "category": "AWAS_AES",
+      "title": "Kamera AWAS PLUS KM 265.3 Nilai - Seremban (Selatan)",
+      "highway": "E2 Lebuhraya PLUS",
+      "lat": 2.7495,
+      "lon": 101.8792,
+      "speedLimitKmh": 110,
+      "bearingDeg": 140,
+      "bidirectional": false,
+      "yesVotes": 58,
+      "noVotes": 1
+    },
+    {
+      "id": "awas_guthrie_km18_nb",
+      "category": "AWAS_AES",
+      "title": "Kamera AWAS Guthrie KM 18.0 (Utara)",
+      "highway": "E35 Lebuhraya Guthrie",
+      "lat": 3.1682,
+      "lon": 101.5228,
+      "speedLimitKmh": 90,
+      "bearingDeg": 355,
+      "bidirectional": false,
+      "yesVotes": 41,
+      "noVotes": 1
+    },
+    {
+      "id": "awas_guthrie_km18_sb",
+      "category": "AWAS_AES",
+      "title": "Kamera AWAS Guthrie KM 18.0 (Selatan)",
+      "highway": "E35 Lebuhraya Guthrie",
+      "lat": 3.1676,
+      "lon": 101.5226,
+      "speedLimitKmh": 90,
+      "bearingDeg": 175,
+      "bidirectional": false,
+      "yesVotes": 39,
+      "noVotes": 1
+    },
+    {
+      "id": "awas_lpt2_km288_eb",
+      "category": "AWAS_AES",
+      "title": "Kamera AWAS LPT2 KM 288.6 (Arah Kuala Terengganu)",
+      "highway": "E8 Lebuhraya Pantai Timur 2",
+      "lat": 4.2935,
+      "lon": 103.3218,
+      "speedLimitKmh": 110,
+      "bearingDeg": 20,
+      "bidirectional": false,
+      "yesVotes": 33,
+      "noVotes": 1
+    },
+    {
+      "id": "awas_kl_jalan_klang_lama",
+      "category": "AWAS_AES",
+      "title": "Kamera AWAS Lampu Merah Jalan Klang Lama (Arah Puchong)",
+      "highway": "Jalan Klang Lama KL",
+      "lat": 3.0912,
+      "lon": 101.6698,
+      "speedLimitKmh": 60,
+      "bearingDeg": 225,
+      "bidirectional": false,
+      "yesVotes": 45,
+      "noVotes": 2
     }
   ],
   "speedLimitOverrides": []

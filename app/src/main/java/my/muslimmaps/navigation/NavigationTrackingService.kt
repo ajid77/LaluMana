@@ -62,6 +62,7 @@ class NavigationTrackingService : Service() {
     private var isRerouting = false
     private var activeRerouteJob: Job? = null
     private val spokenSafetyAlertIds = HashSet<String>()
+    private val spokenSafetyStage2Ids = HashSet<String>()
     private var lastDecelAlertSpokenElapsedMs = 0L
     private var lastSlowZoneVoiceLabel: String? = null
     private val promptedSafetyVerifyIds = HashSet<String>()
@@ -829,10 +830,29 @@ class NavigationTrackingService : Service() {
             nearestGeomIdx = nearestGeometry,
             alreadyPromptedIds = promptedSafetyVerifyIds,
         )
-        if (aheadSafetyBanner != null && aheadSafetyBanner.distanceAheadMeters <= 650 &&
-            spokenSafetyAlertIds.add(aheadSafetyBanner.alert.id) && !doaInProgress
-        ) {
-            speakInstruction(aheadSafetyBanner.alert.category.voicePromptEn, "nav-safety-${aheadSafetyBanner.alert.id}", isAlert = true)
+        if (aheadSafetyBanner != null && !doaInProgress) {
+            val alert = aheadSafetyBanner.alert
+            val distM = aheadSafetyBanner.distanceAheadMeters
+            val limit = alert.speedLimitKmh
+            val isOverLimit = limit != null && speedKmh > limit.toFloat()
+            if (distM <= 300 && isOverLimit && spokenSafetyStage2Ids.add(alert.id)) {
+                runCatching {
+                    val tg = android.media.ToneGenerator(android.media.AudioManager.STREAM_NOTIFICATION, 75)
+                    tg.startTone(android.media.ToneGenerator.TONE_PROP_BEEP2, 220)
+                }
+                speakInstruction(
+                    "Amaran! Kurangkan kelajuan, ${alert.category.titleMs} di hadapan, had laju $limit kilometer sejam.",
+                    "nav-safety-s2-${alert.id}",
+                    isAlert = true,
+                )
+            } else if (distM <= 800 && spokenSafetyAlertIds.add(alert.id)) {
+                val limitText = limit?.let { ", had laju $it kilometer sejam" }.orEmpty()
+                speakInstruction(
+                    "Perhatian! ${alert.category.titleMs} $distM meter di hadapan$limitText.",
+                    "nav-safety-s1-${alert.id}",
+                    isAlert = true,
+                )
+            }
         }
         var activeVerifyPrompt = old.safetyVerificationPrompt
         if (activeVerifyPrompt != null && nowElapsed >= activeVerifyPrompt.expiresAtElapsedMs) {
