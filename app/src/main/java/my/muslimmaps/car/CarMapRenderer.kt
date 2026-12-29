@@ -51,7 +51,6 @@ import my.muslimmaps.mosque.NearbyPrayerPlace
 import my.muslimmaps.mosque.NearbyPrayerPlacesRepository
 import my.muslimmaps.navigation.GuidanceSnapshot
 import my.muslimmaps.navigation.GuidanceState
-import my.muslimmaps.navigation.MusafirPrayerMode
 import my.muslimmaps.navigation.RoutePlan
 import my.muslimmaps.navigation.RoutePoint
 import my.muslimmaps.navigation.SmoothCarMotionEngine
@@ -63,6 +62,7 @@ import my.muslimmaps.prayer.JakimPrayerTimesRepository
 import my.muslimmaps.prayer.JakimZoneCatalog
 import my.muslimmaps.prayer.JakimZoneResolver
 import my.muslimmaps.prayer.LivePrayerOverlayModel
+import my.muslimmaps.prayer.MusafirPrayerMode
 import my.muslimmaps.prayer.PrayerJourneyPlanner
 import my.muslimmaps.prayer.PrayerScheduleHelper
 import my.muslimmaps.report.CommunityHazardRepository

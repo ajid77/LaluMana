@@ -501,7 +501,7 @@ internal class CarHudOverlayView(
             snapshot.approachingSafetyAlert != null -> {
                 val sa = snapshot.approachingSafetyAlert
                 val lim = sa.alert.speedLimitKmh?.let { " ($it km/j)" }.orEmpty()
-                statusBannerText.text = "AWAS ${sa.distanceMeters}m: ${sa.alert.title}$lim"
+                statusBannerText.text = "AWAS ${sa.distanceAheadMeters}m: ${sa.alert.title}$lim"
                 statusBannerText.background = pillBg(
                     fillColor = Color.argb(242, 185, 28, 28),
                     strokeColor = Color.rgb(254, 202, 202),
