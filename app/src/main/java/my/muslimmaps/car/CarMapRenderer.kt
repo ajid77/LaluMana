@@ -48,8 +48,10 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import my.muslimmaps.R
 import my.muslimmaps.mosque.NearbyPrayerPlace
+import my.muslimmaps.mosque.NearbyPrayerPlacesRepository
 import my.muslimmaps.navigation.GuidanceSnapshot
 import my.muslimmaps.navigation.GuidanceState
+import my.muslimmaps.navigation.MusafirPrayerMode
 import my.muslimmaps.navigation.RoutePlan
 import my.muslimmaps.navigation.RoutePoint
 import my.muslimmaps.navigation.SmoothCarMotionEngine
@@ -57,9 +59,17 @@ import my.muslimmaps.navigation.YellowCar3DPuck
 import my.muslimmaps.navigation.createCompactBadgeBitmap
 import my.muslimmaps.navigation.createDestinationPinBitmap
 import my.muslimmaps.navigation.createPrayerStopPinBitmap
+import my.muslimmaps.prayer.JakimPrayerTimesRepository
+import my.muslimmaps.prayer.JakimZoneCatalog
+import my.muslimmaps.prayer.JakimZoneResolver
+import my.muslimmaps.prayer.LivePrayerOverlayModel
+import my.muslimmaps.prayer.PrayerJourneyPlanner
+import my.muslimmaps.prayer.PrayerScheduleHelper
 import my.muslimmaps.report.CommunityHazardRepository
 import my.muslimmaps.safety.MalaysiaSafetyAlertRepository
 import my.muslimmaps.ui.NightVisibilityHelper
+import java.time.ZonedDateTime
+import java.util.concurrent.atomic.AtomicBoolean
 
 internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallback {
 
@@ -93,7 +103,18 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
     private val motionEngine = SmoothCarMotionEngine()
     @Volatile
     private var cachedSafetyAlerts: List<my.muslimmaps.safety.MalaysiaSafetyAlertPoint> = emptyList()
+    @Volatile
+    private var cachedPrayerOverlay: LivePrayerOverlayModel? = null
+    private var lastPrayerEvalMs: Long = 0L
+    private val prayerEvalBusy = AtomicBoolean(false)
+    private var lastMosqueSyncLoc: RoutePoint? = null
+    private val mosqueSyncBusy = AtomicBoolean(false)
     private var lastOverlayKey: String = ""
+
+    private val zones by lazy { JakimZoneCatalog.read(carContext.applicationContext) }
+    private val zoneResolver by lazy { JakimZoneResolver(carContext.applicationContext) }
+    private val prayerRepo by lazy { JakimPrayerTimesRepository(carContext.applicationContext) }
+    private val mosqueRepo by lazy { NearbyPrayerPlacesRepository(carContext.applicationContext) }
 
     var isPanMode: Boolean = false
     var isCameraDetachedByGesture: Boolean = false
@@ -102,10 +123,11 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
         override fun run() {
             hudOverlay?.let { overlay ->
                 val snap = GuidanceState.snapshot
+                refreshPrayerOverlayIfNeeded(snap)
                 overlay.render(
                     snapshot = snap,
                     locationPoint = resolveLiveOrFallbackLocation(),
-                    prayerModel = null,
+                    prayerModel = if (snap.active) cachedPrayerOverlay else null,
                 )
             }
             mainHandler.postDelayed(this, 1000L)
@@ -115,9 +137,11 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
     private val passiveCallback = object : LocationCallback() {
         override fun onLocationResult(result: LocationResult) {
             val fix = result.lastLocation ?: return
-            lastPassiveLocation = RoutePoint(fix.latitude, fix.longitude)
+            val pt = RoutePoint(fix.latitude, fix.longitude)
+            lastPassiveLocation = pt
+            refreshAutoMosquesIfNeeded(pt)
             if (!GuidanceState.snapshot.active && !isPanMode && !isCameraDetachedByGesture) {
-                moveCameraTo(lastPassiveLocation!!, zoom = 15.0f, tilt = 0f, bearing = 0f)
+                moveCameraTo(pt, zoom = 15.0f, tilt = 0f, bearing = 0f)
             }
         }
     }
@@ -130,6 +154,7 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
             cachedSafetyAlerts = runCatching {
                 MalaysiaSafetyAlertRepository.loadAllActiveAlerts(carContext.applicationContext)
             }.getOrDefault(emptyList())
+            resolveLiveOrFallbackLocation()?.let { refreshAutoMosquesIfNeeded(it) }
             mainHandler.post {
                 lastOverlayKey = ""
                 redrawOverlays(GuidanceState.snapshot)
@@ -298,7 +323,10 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
 
     fun renderSnapshot(snapshot: GuidanceSnapshot) {
         mainHandler.post {
-            hudOverlay?.render(snapshot, resolveLiveOrFallbackLocation(), null)
+            refreshPrayerOverlayIfNeeded(snapshot)
+            val loc = resolveLiveOrFallbackLocation()
+            if (loc != null && mosquePins.isEmpty()) refreshAutoMosquesIfNeeded(loc)
+            hudOverlay?.render(snapshot, loc, if (snapshot.active) cachedPrayerOverlay else null)
             val map = carMap ?: return@post
             applyThemeAndTraffic(snapshot)
             val hasFine = ContextCompat.checkSelfPermission(
@@ -313,6 +341,75 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
         }
     }
 
+    private fun refreshPrayerOverlayIfNeeded(snapshot: GuidanceSnapshot) {
+        val plan = snapshot.route
+        if (!snapshot.active || plan == null) {
+            cachedPrayerOverlay = null
+            return
+        }
+        val driverPt = snapshot.currentLocation ?: resolveLiveOrFallbackLocation() ?: return
+        val nowMs = System.currentTimeMillis()
+        if (cachedPrayerOverlay != null && nowMs - lastPrayerEvalMs < 35_000L) return
+        if (!prayerEvalBusy.compareAndSet(false, true)) return
+        lastPrayerEvalMs = nowMs
+        scope.launch(Dispatchers.IO) {
+            try {
+                val prefs = carContext.applicationContext.getSharedPreferences("user_settings", Context.MODE_PRIVATE)
+                val modeId = prefs.getString("musafir_prayer_mode", MusafirPrayerMode.MUKIM_TAMAM.id)
+                val selectedMode = MusafirPrayerMode.fromId(modeId)
+                val manualOverride = prefs.getBoolean("manual_musafir_override", false)
+                val optIn = prefs.getBoolean("musafir_opt_in_enabled", true)
+                val thresholdKm = prefs.getInt("musafir_distance_km", 82)
+                cachedPrayerOverlay = runCatching {
+                    PrayerJourneyPlanner.evaluateLiveOverlay(
+                        driverPt = driverPt,
+                        plan = plan,
+                        liveRemainingSeconds = snapshot.remainingDurationSeconds,
+                        selectedMode = selectedMode,
+                        manualMusafirOverride = manualOverride,
+                        musafirOptInForEligibleDistance = optIn,
+                        musafirThresholdKm = thresholdKm,
+                        now = ZonedDateTime.now(PrayerScheduleHelper.MALAYSIA_ZONE),
+                        zones = zones,
+                        zoneResolver = zoneResolver,
+                        prayerRepo = prayerRepo,
+                        mosqueRepo = mosqueRepo,
+                    )
+                }.getOrNull()
+            } finally {
+                prayerEvalBusy.set(false)
+            }
+        }
+    }
+
+    private fun refreshAutoMosquesIfNeeded(pt: RoutePoint) {
+        val prev = lastMosqueSyncLoc
+        val movedFar = prev == null || my.muslimmaps.navigation.GeoMath.distanceMeters(prev, pt) >= 1_500.0
+        if (mosquePins.isNotEmpty() && !movedFar) return
+        if (!mosqueSyncBusy.compareAndSet(false, true)) return
+        lastMosqueSyncLoc = pt
+        scope.launch(Dispatchers.IO) {
+            try {
+                val androidLoc = Location("car").apply {
+                    latitude = pt.latitude
+                    longitude = pt.longitude
+                }
+                val nearest = runCatching { mosqueRepo.findNearby(androidLoc, radiusMeters = 10_000) }
+                    .getOrDefault(emptyList())
+                    .take(18)
+                if (nearest.isNotEmpty()) {
+                    mainHandler.post {
+                        mosquePins = nearest
+                        lastOverlayKey = ""
+                        redrawOverlays(GuidanceState.snapshot)
+                    }
+                }
+            } finally {
+                mosqueSyncBusy.set(false)
+            }
+        }
+    }
+
     fun adjustZoom(delta: Double) {
         isCameraDetachedByGesture = true
         runCatching { carMap?.animateCamera(CameraUpdateFactory.zoomBy(delta.toFloat())) }
@@ -323,7 +420,7 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
         val state = GuidanceState.snapshot
         val pos = (if (state.active) state.currentLocation else null) ?: resolveLiveOrFallbackLocation() ?: return
         if (state.active) {
-            moveCameraTo(pos, zoom = 16.8f, tilt = 48f, bearing = state.bearingDegrees)
+            moveCameraTo(pos, zoom = 17.2f, tilt = 64f, bearing = state.bearingDegrees)
         } else {
             moveCameraTo(pos, zoom = 15.0f, tilt = 0f, bearing = 0f)
         }
@@ -605,13 +702,13 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
                     if (!isPanMode && !isCameraDetachedByGesture) {
                         val rad = Math.toRadians(brg)
                         val cosLat = kotlin.math.cos(Math.toRadians(lat)).coerceAtLeast(0.2)
-                        val aheadLat = lat + (50.0 * kotlin.math.cos(rad)) / 111_320.0
-                        val aheadLon = lon + (50.0 * kotlin.math.sin(rad)) / (111_320.0 * cosLat)
+                        val aheadLat = lat + (55.0 * kotlin.math.cos(rad)) / 111_320.0
+                        val aheadLon = lon + (55.0 * kotlin.math.sin(rad)) / (111_320.0 * cosLat)
                         runCatching {
                             val cam = CameraPosition.Builder()
                                 .target(LatLng(aheadLat, aheadLon))
-                                .zoom(motionEngine.displayZoom.toFloat().coerceIn(15.0f, 18.8f))
-                                .tilt(motionEngine.displayTilt.toFloat().coerceIn(45f, 65f))
+                                .zoom(motionEngine.displayZoom.toFloat().coerceIn(15.0f, 19.0f))
+                                .tilt(motionEngine.displayTilt.toFloat().coerceIn(45f, 67f))
                                 .bearing(brg.toFloat())
                                 .build()
                             map.moveCamera(CameraUpdateFactory.newCameraPosition(cam))
@@ -656,8 +753,8 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
                 lat = pos.latitude,
                 lon = pos.longitude,
                 bearingDeg = snapshot.bearingDegrees.toDouble(),
-                tiltDeg = 62.0,
-                zoom = 17.0,
+                tiltDeg = 64.0,
+                zoom = 17.2,
                 rollDeg = snapshot.carRollDegrees,
                 speedMps = snapshot.currentSpeedKmh / 3.6f,
             )

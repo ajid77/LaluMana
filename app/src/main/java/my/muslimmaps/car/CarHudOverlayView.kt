@@ -498,6 +498,18 @@ internal class CarHudOverlayView(
                 )
                 statusBannerText.visibility = VISIBLE
             }
+            snapshot.approachingSafetyAlert != null -> {
+                val sa = snapshot.approachingSafetyAlert
+                val lim = sa.alert.speedLimitKmh?.let { " ($it km/j)" }.orEmpty()
+                statusBannerText.text = "AWAS ${sa.distanceMeters}m: ${sa.alert.title}$lim"
+                statusBannerText.background = pillBg(
+                    fillColor = Color.argb(242, 185, 28, 28),
+                    strokeColor = Color.rgb(254, 202, 202),
+                    radiusPx = dpF(12f),
+                    strokePx = dp(2),
+                )
+                statusBannerText.visibility = VISIBLE
+            }
             snapshot.activeSlowZoneBadge != null -> {
                 statusBannerText.text = snapshot.activeSlowZoneBadge
                 statusBannerText.background = pillBg(
