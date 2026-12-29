@@ -91,6 +91,9 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
     private val overlayCircles = mutableListOf<Circle>()
     private val badgeCache = HashMap<String, BitmapDescriptor>()
     private val motionEngine = SmoothCarMotionEngine()
+    @Volatile
+    private var cachedSafetyAlerts: List<my.muslimmaps.safety.MalaysiaSafetyAlertPoint> = emptyList()
+    private var lastOverlayKey: String = ""
 
     var isPanMode: Boolean = false
     var isCameraDetachedByGesture: Boolean = false
@@ -122,6 +125,15 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
     fun attach() {
         runCatching {
             MapsInitializer.initialize(carContext.applicationContext, MapsInitializer.Renderer.LATEST) {}
+        }
+        scope.launch(Dispatchers.IO) {
+            cachedSafetyAlerts = runCatching {
+                MalaysiaSafetyAlertRepository.loadAllActiveAlerts(carContext.applicationContext)
+            }.getOrDefault(emptyList())
+            mainHandler.post {
+                lastOverlayKey = ""
+                redrawOverlays(GuidanceState.snapshot)
+            }
         }
         runCatching {
             carContext.getCarService(AppManager::class.java).setSurfaceCallback(this)
@@ -380,6 +392,7 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
     }
 
     fun refreshHazardPins() {
+        lastOverlayKey = ""
         mainHandler.post { redrawOverlays(GuidanceState.snapshot) }
     }
 
@@ -419,6 +432,19 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
     private fun redrawOverlays(snapshot: GuidanceSnapshot) {
         val map = carMap ?: return
         runCatching {
+            val activePlan = snapshot.route ?: previewPlan
+            val zoom = map.cameraPosition.zoom
+            val zoomBucket = when {
+                zoom >= 11.5f -> 2
+                zoom >= 10.5f -> 1
+                else -> 0
+            }
+            val activeReports = CommunityHazardRepository.readActiveReports(carContext)
+            val safetyAlerts = cachedSafetyAlerts
+            val overlayKey = "${activePlan?.destinationName}_${activePlan?.geometry?.size}_${mosquePins.size}_${activeReports.size}_${safetyAlerts.size}_$zoomBucket"
+            if (overlayKey == lastOverlayKey) return@runCatching
+            lastOverlayKey = overlayKey
+
             overlayPolylines.forEach { it.remove() }
             overlayPolylines.clear()
             overlayMarkers.forEach { it.remove() }
@@ -426,7 +452,6 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
             overlayCircles.forEach { it.remove() }
             overlayCircles.clear()
 
-            val activePlan = snapshot.route ?: previewPlan
             activePlan?.let { plan ->
                 if (plan.geometry.size >= 2) {
                     val pts = plan.geometry.map { LatLng(it.latitude, it.longitude) }
@@ -492,8 +517,6 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
             }
 
             // Safety / AWAS / Traffic Cameras
-            val zoom = map.cameraPosition.zoom
-            val safetyAlerts = MalaysiaSafetyAlertRepository.loadAllActiveAlerts(carContext)
             val routePts = activePlan?.geometry.orEmpty()
             safetyAlerts.forEach { alert ->
                 val onRoute = routePts.isNotEmpty() && routePts.any { pt ->
@@ -601,6 +624,7 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
 
     private fun destroyMapSurface() {
         GuidanceState.setCarProjectionSurfaceActive(false)
+        lastOverlayKey = ""
         carMap = null
         carMarker = null
         overlayPolylines.clear()

@@ -149,7 +149,9 @@ internal class MuslimMapsCarScreen(carContext: CarContext) : Screen(carContext) 
             }
 
             mapRenderer.renderSnapshot(update)
-            invalidate()
+            if (screenManager.top === this) {
+                invalidate()
+            }
         }
     }
 
@@ -445,9 +447,11 @@ internal class MuslimMapsCarScreen(carContext: CarContext) : Screen(carContext) 
             musafirModeId = snapshot.musafirModeId,
         )
         if (synopsis != null) {
-            lastShownSynopsisRef = synopsis
-            runCatching {
-                screenManager.push(TripSynopsisCarScreen(carContext, synopsis) { })
+            if (lastShownSynopsisRef !== synopsis && screenManager.top === this) {
+                lastShownSynopsisRef = synopsis
+                runCatching {
+                    screenManager.push(TripSynopsisCarScreen(carContext, synopsis) { })
+                }
             }
         } else {
             GuidanceState.stop()

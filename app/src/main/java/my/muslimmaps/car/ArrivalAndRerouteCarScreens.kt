@@ -56,11 +56,11 @@ internal class ArrivalCarScreen(
                             musafirMode = GuidanceState.snapshot.musafirModeId,
                         )
                     }
-                    runCatching { screenManager.pop() }
+                    runCatching { screenManager.popToRoot() }
                     runCatching { screenManager.push(TripSynopsisCarScreen(carContext, synopsis, onFinished)) }
                 } else {
                     onFinished()
-                    runCatching { screenManager.pop() }
+                    runCatching { screenManager.popToRoot() }
                 }
             }
             .build()
@@ -165,7 +165,7 @@ internal class TripSynopsisCarScreen(
             .setOnClickListener {
                 GuidanceState.dismissTripSynopsis()
                 onClosed()
-                runCatching { screenManager.pop() }
+                runCatching { screenManager.popToRoot() }
             }
             .build()
 
