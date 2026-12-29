@@ -7,6 +7,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import my.muslimmaps.diagnostics.DiagnosticLogRecorder
 import my.muslimmaps.navigation.DoaKenderaanManager
 import my.muslimmaps.navigation.GuidanceState
 import my.muslimmaps.navigation.UnplottedRoadLearner
@@ -25,6 +26,7 @@ class LaluManaApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         LaluManaAppHolder.appContext = applicationContext
+        DiagnosticLogRecorder.installCrashHandler(this)
         runCatching {
             MapsInitializer.initialize(applicationContext, MapsInitializer.Renderer.LATEST) {}
         }

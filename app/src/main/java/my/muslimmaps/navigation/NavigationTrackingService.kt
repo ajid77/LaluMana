@@ -36,10 +36,16 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import my.muslimmaps.analytics.TripAnalyticsJournal
+import my.muslimmaps.diagnostics.DiagnosticLogRecorder
+import my.muslimmaps.highway.MalaysiaExpresswayRnrRepository
+import my.muslimmaps.highway.UpcomingHighwayRnrBanner
+import my.muslimmaps.prayer.PrayerScheduleHelper
 import my.muslimmaps.report.CommunityHazardRepository
 import my.muslimmaps.report.CommunityRoadReport
+import my.muslimmaps.safety.CorridorWeatherChecker
 import my.muslimmaps.safety.MalaysiaSafetyAlertRepository
 import my.muslimmaps.safety.SafetyVerificationPrompt
+import my.muslimmaps.safety.WeatherSeverity
 import my.muslimmaps.traffic.GoogleLiveTrafficRepository
 import my.muslimmaps.traffic.GoogleRoutesV2Client
 import java.util.Locale
@@ -104,6 +110,13 @@ class NavigationTrackingService : Service() {
     private val encounteredIncidentIds = HashSet<String>()
     private val encounteredIncidentCounts = LinkedHashMap<String, Int>()
     private var arrivalPromptSnoozedUntilElapsedMs: Long = 0L
+
+    private var spokenDestinationWeatherAdvisory = false
+    private val spokenClosingPrayerWindows = HashSet<String>()
+    private var lastPrayerVoiceEvalElapsedMs: Long = 0L
+    private var prayerVoiceEvalBusy = false
+    private var lastRnrScanElapsedMs: Long = 0L
+    private var cachedUpcomingRnr: UpcomingHighwayRnrBanner? = null
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -263,6 +276,20 @@ class NavigationTrackingService : Service() {
                 }
                 return START_NOT_STICKY
             }
+            ACTION_ADD_PITSTOP -> {
+                val stopName = intent.getStringExtra(EXTRA_PITSTOP_NAME).orEmpty().trim()
+                val lat = intent.getDoubleExtra(EXTRA_PITSTOP_LAT, Double.NaN)
+                val lon = intent.getDoubleExtra(EXTRA_PITSTOP_LON, Double.NaN)
+                val note = intent.getStringExtra(EXTRA_PITSTOP_NOTE).orEmpty().trim()
+                if (stopName.isNotEmpty() && lat.isFinite() && lon.isFinite()) {
+                    applyPitstopDetourToActiveRoute(
+                        stopName = stopName,
+                        stopPoint = RoutePoint(lat, lon),
+                        facilityNote = note,
+                    )
+                }
+                return START_NOT_STICKY
+            }
         }
 
         if (!safePromoteToForeground(notification("Following your route"))) {
@@ -281,6 +308,11 @@ class NavigationTrackingService : Service() {
             GuidanceState.setGpsSignalLost(false)
             handledBlockingHazardIds.clear()
             spokenApproachingHazardIds.clear()
+            spokenDestinationWeatherAdvisory = false
+            spokenClosingPrayerWindows.clear()
+            lastPrayerVoiceEvalElapsedMs = 0L
+            lastRnrScanElapsedMs = 0L
+            cachedUpcomingRnr = null
             GuidanceState.snapshot.route?.let { initialRoute ->
                 GuidanceState.snapshot.currentLocation?.let { startPt ->
                     recordNearbyIncidentsForSynopsis(startPt, initialRoute)
@@ -348,6 +380,11 @@ class NavigationTrackingService : Service() {
                     offRouteCount = 0
                     offRouteFirstElapsedMs = 0L
                     GuidanceState.setGpsSignalLost(true)
+                    DiagnosticLogRecorder.recordWarning(
+                        applicationContext,
+                        "GPS",
+                        "Isyarat GPS hilang >= 15s semasa navigasi aktif",
+                    )
                     updateForegroundNotification("Signal GPS tidak dapat dikesan")
                     if (!doaInProgress && !pendingDoaRecitation) {
                         speakGpsLostAlert()
@@ -601,6 +638,11 @@ class NavigationTrackingService : Service() {
             if (gpsSignalLostNotified) {
                 gpsSignalLostNotified = false
                 GuidanceState.setGpsSignalLost(false)
+                DiagnosticLogRecorder.recordEvent(
+                    applicationContext,
+                    "GPS",
+                    "Isyarat GPS pulih semula (ketepatan ${accuracyMeters.toInt()}m)",
+                )
             }
         } else {
             // Elak kereta kuning melompat jauh ke tepi jalan semasa isyarat GPS sangat lemah (>120m)
@@ -876,6 +918,43 @@ class NavigationTrackingService : Service() {
             currentOverspeedCounted = false
         }
 
+        if (nowElapsed - lastRnrScanElapsedMs >= 6_000L) {
+            lastRnrScanElapsedMs = nowElapsed
+            val alreadyHeadingToPitstop = route.isPrayerStopRoute && !pitstopVisited && route.prayerStopPoint != null
+            cachedUpcomingRnr = if (alreadyHeadingToPitstop) {
+                null
+            } else {
+                MalaysiaExpresswayRnrRepository.findUpcomingRnrOnActiveRoute(
+                    context = applicationContext,
+                    driverPt = displayPoint,
+                    routeGeometry = route.geometry,
+                    nearestGeomIdx = nearestGeometry,
+                )
+            }
+        }
+
+        if (!spokenDestinationWeatherAdvisory &&
+            !doaInProgress &&
+            !pendingDoaRecitation &&
+            tripStartElapsedMs > 0L &&
+            (nowElapsed - tripStartElapsedMs) >= 8_000L &&
+            CorridorWeatherChecker.destinationWeatherSeverity == WeatherSeverity.HEAVY_STORM
+        ) {
+            spokenDestinationWeatherAdvisory = true
+            speakInstruction(
+                "Makluman cuaca. Hujan lebat atau ribut petir dikesan di kawasan destinasi anda. Sila pandu dengan berhati-hati.",
+                "nav-dest-weather",
+                isAlert = true,
+            )
+        }
+
+        evaluateProactivePrayerVoiceReminderIfNeeded(
+            nowElapsed = nowElapsed,
+            driverPt = displayPoint,
+            route = route,
+            remainingDurationSeconds = remainingSeconds,
+        )
+
         GuidanceState.publish(
             GuidanceState.snapshot.copy(
                 stepIndex = step,
@@ -892,6 +971,7 @@ class NavigationTrackingService : Service() {
                 activeSlowZoneBadge = activeSlowLabel,
                 suddenDecelerationAlert = decelWarning,
                 approachingSafetyAlert = aheadSafetyBanner,
+                upcomingHighwayRnr = cachedUpcomingRnr,
                 safetyVerificationPrompt = activeVerifyPrompt,
                 isOverSpeedLimit = confirmedOverspeed,
                 remainingDistanceMeters = remainingMeters,
@@ -1342,6 +1422,133 @@ class NavigationTrackingService : Service() {
             .build()
     }
 
+    private fun evaluateProactivePrayerVoiceReminderIfNeeded(
+        nowElapsed: Long,
+        driverPt: RoutePoint,
+        route: RoutePlan,
+        remainingDurationSeconds: Long,
+    ) {
+        if (doaInProgress || pendingDoaRecitation || prayerVoiceEvalBusy) return
+        if (nowElapsed - lastPrayerVoiceEvalElapsedMs < 45_000L) return
+        val alreadyHasPitstop = route.isPrayerStopRoute && !pitstopVisited && route.prayerStopPoint != null
+        if (alreadyHasPitstop) return
+        lastPrayerVoiceEvalElapsedMs = nowElapsed
+        prayerVoiceEvalBusy = true
+        val modeId = GuidanceState.snapshot.musafirModeId
+        val remEtaMins = remainingDurationSeconds / 60L
+
+        serviceScope.launch {
+            try {
+                val summary = withContext(Dispatchers.IO) {
+                    runCatching {
+                        PrayerScheduleHelper.resolveForCoordinate(
+                            applicationContext,
+                            driverPt.latitude,
+                            driverPt.longitude,
+                        )
+                    }.getOrNull()
+                }
+                val win = summary?.activeWindow
+                val minsLeft = summary?.minutesUntilActiveEnd
+                if (win != null && minsLeft != null && shouldAnnounceClosingPrayerWindow(
+                        prayerName = win.name,
+                        minutesLeft = minsLeft,
+                        remainingEtaMinutes = remEtaMins,
+                        musafirModeId = modeId,
+                    )
+                ) {
+                    if (spokenClosingPrayerWindows.add(win.name) && !doaInProgress && !pendingDoaRecitation) {
+                        speakInstruction(
+                            "Peringatan mesra. Waktu ${win.name} berbaki $minsLeft minit lagi sebelum masuk ${win.endBoundaryName}. Anda boleh memilih masjid atau hentian R and R di hadapan untuk singgah solat.",
+                            "nav-prayer-closing-${win.name}",
+                            isAlert = true,
+                        )
+                    }
+                }
+            } finally {
+                prayerVoiceEvalBusy = false
+            }
+        }
+    }
+
+    private fun applyPitstopDetourToActiveRoute(
+        stopName: String,
+        stopPoint: RoutePoint,
+        facilityNote: String,
+    ) {
+        val snap = GuidanceState.snapshot
+        val oldRoute = snap.route ?: return
+        val here = snap.currentLocation ?: return
+        if (!snap.active) return
+
+        activeRerouteJob?.cancel()
+        isRerouting = true
+        pitstopVisited = false
+        GuidanceState.setSilentRerouteBanner("Menambah singgahan ke $stopName...")
+        activeRerouteJob = serviceScope.launch {
+            runCatching {
+                val fetched = CarOsrmRouter.fetchRoute(
+                    origin = here,
+                    destination = NavigationDestination(
+                        name = oldRoute.destinationName,
+                        latitude = oldRoute.destination.latitude,
+                        longitude = oldRoute.destination.longitude,
+                    ),
+                    preservePitstopPoint = stopPoint,
+                    preservePitstopName = stopName,
+                    preserveBadge = "Singgah R&R / Solat",
+                    preserveNote = facilityNote.ifBlank { "Singgahan perjalanan" },
+                )
+                if (GuidanceState.snapshot.liveTrafficOverlayOn && fetched.durationInTrafficSeconds == null) {
+                    withContext(Dispatchers.IO) {
+                        GoogleLiveTrafficRepository.enrichRoutesWithLiveTraffic(
+                            origin = here,
+                            destination = fetched.destination,
+                            plans = listOf(fetched),
+                        ).firstOrNull() ?: fetched
+                    }
+                } else {
+                    fetched
+                }
+            }.onSuccess { newPlan ->
+                if (GuidanceState.snapshot.active) {
+                    cachedUpcomingRnr = null
+                    GuidanceState.start(
+                        plan = newPlan,
+                        origin = here,
+                        showDoaBanner = GuidanceState.snapshot.doaBannerActive,
+                        keepRerouteNotice = null,
+                        isMidDriveReroute = true,
+                    )
+                    val bannerMsg = "Singgahan ditambah: $stopName"
+                    GuidanceState.setSilentRerouteBanner(bannerMsg)
+                    if (!doaInProgress && !pendingDoaRecitation) {
+                        speakInstruction(
+                            "Singgahan ditambah ke $stopName sebelum meneruskan perjalanan ke destinasi.",
+                            "nav-pitstop-added",
+                            isAlert = false,
+                        )
+                    }
+                    serviceScope.launch {
+                        delay(5_000L)
+                        if (GuidanceState.snapshot.silentRerouteBanner == bannerMsg) {
+                            GuidanceState.setSilentRerouteBanner(null)
+                        }
+                    }
+                }
+            }.onFailure { err ->
+                DiagnosticLogRecorder.recordError(
+                    applicationContext,
+                    "PITSTOP",
+                    "Gagal menambah singgahan ke $stopName",
+                    err,
+                )
+                GuidanceState.setSilentRerouteBanner("Gagal mengira laluan singgahan")
+            }
+            isRerouting = false
+        }
+    }
+
     companion object {
         private const val CHANNEL_ID = "lalumana_navigation"
         private const val NOTIFICATION_ID = 301
@@ -1359,7 +1566,45 @@ class NavigationTrackingService : Service() {
         const val ACTION_FORCE_ARRIVAL_PROMPT = "my.muslimmaps.navigation.FORCE_ARRIVAL_PROMPT"
         const val ACTION_SKIP_DOA = "my.muslimmaps.navigation.SKIP_DOA"
         const val ACTION_CHECK_HAZARD_REROUTE = "my.muslimmaps.navigation.CHECK_HAZARD"
+        const val ACTION_ADD_PITSTOP = "my.muslimmaps.navigation.ADD_PITSTOP"
         const val EXTRA_PLAY_DOA = "my.muslimmaps.navigation.EXTRA_PLAY_DOA"
+        const val EXTRA_PITSTOP_NAME = "my.muslimmaps.navigation.EXTRA_PITSTOP_NAME"
+        const val EXTRA_PITSTOP_LAT = "my.muslimmaps.navigation.EXTRA_PITSTOP_LAT"
+        const val EXTRA_PITSTOP_LON = "my.muslimmaps.navigation.EXTRA_PITSTOP_LON"
+        const val EXTRA_PITSTOP_NOTE = "my.muslimmaps.navigation.EXTRA_PITSTOP_NOTE"
+
+        internal fun shouldAnnounceClosingPrayerWindow(
+            prayerName: String,
+            minutesLeft: Long,
+            remainingEtaMinutes: Long,
+            musafirModeId: String,
+        ): Boolean {
+            if (minutesLeft !in 5L..30L) return false
+            if (remainingEtaMinutes < (minutesLeft - 2L)) return false
+            val isDeferredByJamakTakhir = musafirModeId.equals("JAMAK_TAKHIR", ignoreCase = true) &&
+                (prayerName.equals("Zohor", ignoreCase = true) || prayerName.equals("Maghrib", ignoreCase = true))
+            return !isDeferredByJamakTakhir
+        }
+
+        fun requestPitstopDetour(
+            context: Context,
+            stopName: String,
+            latitude: Double,
+            longitude: Double,
+            facilityNote: String = "",
+        ) {
+            val appCtx = context.applicationContext
+            runCatching {
+                appCtx.startService(
+                    Intent(appCtx, NavigationTrackingService::class.java)
+                        .setAction(ACTION_ADD_PITSTOP)
+                        .putExtra(EXTRA_PITSTOP_NAME, stopName)
+                        .putExtra(EXTRA_PITSTOP_LAT, latitude)
+                        .putExtra(EXTRA_PITSTOP_LON, longitude)
+                        .putExtra(EXTRA_PITSTOP_NOTE, facilityNote),
+                )
+            }
+        }
 
         private val liveLock = Any()
         @Volatile private var liveStartElapsedMs: Long = 0L

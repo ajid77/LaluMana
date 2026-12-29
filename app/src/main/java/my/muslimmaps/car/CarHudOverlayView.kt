@@ -59,6 +59,7 @@ internal class CarHudOverlayView(
 
     private val statusBannerText = TextView(context)
     private val weatherPillText = TextView(context)
+    private val rnrPillText = TextView(context)
     private val speedCard = LinearLayout(context)
     private val speedLimitSignBox = LinearLayout(context)
     private val speedValueText = TextView(context)
@@ -169,6 +170,28 @@ internal class CarHudOverlayView(
         }
         topLeftColumn.addView(
             weatherPillText,
+            LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(4)
+            },
+        )
+
+        rnrPillText.apply {
+            setTextColor(Color.rgb(209, 250, 229))
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, dpF(10f))
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            background = pillBg(
+                fillColor = Color.argb(215, 6, 78, 59),
+                strokeColor = Color.rgb(52, 211, 153),
+                radiusPx = dpF(10f),
+                strokePx = dp(1),
+            )
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            visibility = GONE
+        }
+        topLeftColumn.addView(
+            rnrPillText,
             LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
                 topMargin = dp(4)
             },
@@ -472,6 +495,14 @@ internal class CarHudOverlayView(
             weatherPillText.visibility = VISIBLE
         } else {
             weatherPillText.visibility = GONE
+        }
+
+        val rnrBanner = if (snapshot.active) snapshot.upcomingHighwayRnr else null
+        if (rnrBanner != null) {
+            rnrPillText.text = "🛣️ ${rnrBanner.stop.name} · ${rnrBanner.formattedDistanceLabel()} (${rnrBanner.facilityBadge})"
+            rnrPillText.visibility = VISIBLE
+        } else {
+            rnrPillText.visibility = GONE
         }
 
         doaCard.visibility = if (snapshot.active && snapshot.doaBannerActive) VISIBLE else GONE

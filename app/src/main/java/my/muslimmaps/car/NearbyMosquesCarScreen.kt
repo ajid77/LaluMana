@@ -151,12 +151,51 @@ internal class NearbyMosquesCarScreen(
         }
 
         val listBuilder = ItemList.Builder()
-        if (errorMessage != null) {
+        val activeSnap = GuidanceState.snapshot
+        val aheadRnr = if (activeSnap.active) activeSnap.upcomingHighwayRnr else null
+        var addedSlots = 0
+        val maxListSlots = carContext.safePlaceListLimit(6)
+
+        if (aheadRnr != null) {
+            val rnrDist = SafeCarTemplates.safeCarDistance(aheadRnr.distanceAheadMeters.toDouble())
+            val rnrSub = SpannableString("  - Singgah R&R Sehala (${aheadRnr.facilityBadge})").apply {
+                setSpan(DistanceSpan.create(rnrDist), 0, 1, Spanned.SPAN_INCLUSIVE_INCLUSIVE)
+            }
+            val rnrMeta = Metadata.Builder()
+                .setPlace(
+                    Place.Builder(CarLocation.create(aheadRnr.stop.latitude, aheadRnr.stop.longitude))
+                        .setMarker(PlaceMarker.Builder().build())
+                        .build()
+                )
+                .build()
+            listBuilder.addItem(
+                Row.Builder()
+                    .setTitle("Singgah: ${aheadRnr.stop.name}")
+                    .addText(rnrSub)
+                    .setMetadata(rnrMeta)
+                    .setBrowsable(false)
+                    .setOnClickListener {
+                        NavigationTrackingService.requestPitstopDetour(
+                            context = carContext,
+                            stopName = "${aheadRnr.stop.name} (${aheadRnr.stop.highwayCode})",
+                            latitude = aheadRnr.stop.latitude,
+                            longitude = aheadRnr.stop.longitude,
+                            facilityNote = aheadRnr.facilityBadge,
+                        )
+                        CarToast.makeText(carContext, "Singgahan ditambah: ${aheadRnr.stop.name}", CarToast.LENGTH_SHORT).show()
+                        screenManager.popToRoot()
+                    }
+                    .build()
+            )
+            addedSlots++
+        }
+
+        if (errorMessage != null && addedSlots == 0) {
             listBuilder.setNoItemsMessage(errorMessage!!)
         } else {
             val minsLeft = prayerSummary?.minutesUntilUpcoming
             val nextName = prayerSummary?.upcomingName
-            for (place in places) {
+            for (place in places.take((maxListSlots - addedSlots).coerceAtLeast(1))) {
                 val dist = SafeCarTemplates.safeCarDistance(place.distanceMeters.toDouble())
                 val label = if (place.name.contains("surau", ignoreCase = true) ||
                     place.name.contains("musolla", ignoreCase = true)

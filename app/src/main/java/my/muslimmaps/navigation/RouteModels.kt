@@ -2,6 +2,7 @@ package my.muslimmaps.navigation
 
 import android.content.Context
 import android.os.SystemClock
+import my.muslimmaps.highway.UpcomingHighwayRnrBanner
 import my.muslimmaps.safety.ApproachingSafetyAlertBanner
 import my.muslimmaps.safety.SafetyVerificationPrompt
 
@@ -341,6 +342,7 @@ data class GuidanceSnapshot(
     val musafirModeId: String = "MUKIM_TAMAM",
     val mandatoryRerouteNotice: MandatoryRerouteNotice? = null,
     val approachingSafetyAlert: ApproachingSafetyAlertBanner? = null,
+    val upcomingHighwayRnr: UpcomingHighwayRnrBanner? = null,
     val safetyVerificationPrompt: SafetyVerificationPrompt? = null,
     val highSpeedJamAlert: HighSpeedJamAlert? = null,
     val gpsSignalLost: Boolean = false,

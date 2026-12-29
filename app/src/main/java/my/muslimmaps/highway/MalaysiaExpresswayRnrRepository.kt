@@ -29,6 +29,19 @@ data class ScoredPrayerPitstop(
     val facilitySummary: String,
 )
 
+data class UpcomingHighwayRnrBanner(
+    val stop: HighwayRnrStop,
+    val distanceAheadMeters: Int,
+    val facilityBadge: String,
+) {
+    fun formattedDistanceLabel(): String =
+        if (distanceAheadMeters >= 1_000) {
+            String.format(Locale.US, "%.1f km", distanceAheadMeters / 1000.0)
+        } else {
+            "$distanceAheadMeters m"
+        }
+}
+
 /**
  * Direktori R&R & Hentian Sebelah Lebuhraya Malaysia + Penilai Hentian Solat Pintar (LaluMana? v2.1):
  * - Memastikan pemandu di Lebuhraya (PLUS, LPT1/LPT2, ELITE, MEX, GCE, Karak, FT4) disyorkan R&R SEHALA
@@ -204,6 +217,77 @@ object MalaysiaExpresswayRnrRepository {
             isHighwayRnr = false,
             isFridayJumaatMasjid = isMasjid,
             facilitySummary = facNote,
+        )
+    }
+
+    /**
+     * Mengesan R&R atau Hentian Sebelah Lebuhraya Malaysia yang SEHALA di hadapan pemandu
+     * (jarak 350 m hingga 25 km di sepanjang laluan aktif) untuk paparan kad Musafir & 1-ketik Singgah.
+     */
+    fun findUpcomingRnrOnActiveRoute(
+        context: Context,
+        driverPt: RoutePoint,
+        routeGeometry: List<RoutePoint>,
+        nearestGeomIdx: Int = 0,
+    ): UpcomingHighwayRnrBanner? = findUpcomingRnrFromList(
+        stops = loadAllRnrStops(context),
+        driverPt = driverPt,
+        routeGeometry = routeGeometry,
+        nearestGeomIdx = nearestGeomIdx,
+    )
+
+    internal fun findUpcomingRnrFromList(
+        stops: List<HighwayRnrStop>,
+        driverPt: RoutePoint,
+        routeGeometry: List<RoutePoint>,
+        nearestGeomIdx: Int = 0,
+    ): UpcomingHighwayRnrBanner? {
+        if (stops.isEmpty() || routeGeometry.size < 2) return null
+        val driverSnap = GeoMath.snapToPolyline(driverPt, routeGeometry, nearestGeomIdx) ?: return null
+        if (driverSnap.crossTrackMeters > 220.0) return null
+
+        var bestStop: HighwayRnrStop? = null
+        var bestAheadMeters = Double.MAX_VALUE
+
+        for (rnr in stops) {
+            val rnrPt = RoutePoint(rnr.latitude, rnr.longitude)
+            val airDist = GeoMath.distanceMeters(driverPt, rnrPt)
+            if (airDist > 26_000.0 || airDist < 250.0) continue
+
+            val rnrSnap = GeoMath.snapToPolyline(rnrPt, routeGeometry, 0) ?: continue
+            if (rnrSnap.crossTrackMeters > 900.0) continue
+            if (rnrSnap.segmentIndex < driverSnap.segmentIndex) continue
+
+            val aheadMeters = driverSnap.remainingMeters - rnrSnap.remainingMeters
+            if (aheadMeters !in 350.0..25_000.0) continue
+
+            if (!rnr.bidirectional) {
+                val angleDiff = kotlin.math.abs(
+                    GeoMath.shortestSignedAngleDelta(
+                        rnrSnap.segmentBearingDegrees.toDouble(),
+                        rnr.bearingDeg.toDouble(),
+                    )
+                )
+                if (angleDiff > 52.0) continue
+            }
+
+            if (aheadMeters < bestAheadMeters) {
+                bestAheadMeters = aheadMeters
+                bestStop = rnr
+            }
+        }
+
+        val chosen = bestStop ?: return null
+        val facilities = buildList {
+            if (chosen.hasSurau) add("Surau")
+            if (chosen.hasPetrol) add("Minyak")
+            if (chosen.hasFood) add("Makan")
+        }.ifEmpty { listOf("Hentian") }.joinToString(" · ")
+
+        return UpcomingHighwayRnrBanner(
+            stop = chosen,
+            distanceAheadMeters = bestAheadMeters.toInt().coerceAtLeast(350),
+            facilityBadge = facilities,
         )
     }
 }

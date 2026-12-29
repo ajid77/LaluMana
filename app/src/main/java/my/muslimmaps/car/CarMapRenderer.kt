@@ -243,7 +243,7 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
                 FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
             )
 
-            val shownOk = runCatching {
+            val shownResult = runCatching {
                 MapsInitializer.initialize(carContext.applicationContext, MapsInitializer.Renderer.LATEST) {}
                 screen.setContentView(rootContainer)
                 screen.show()
@@ -251,12 +251,23 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
                 view.onStart()
                 view.onResume()
                 true
-            }.getOrDefault(false)
+            }
 
-            if (!shownOk) {
+            if (shownResult.isFailure) {
+                my.muslimmaps.diagnostics.DiagnosticLogRecorder.recordError(
+                    context = carContext.applicationContext,
+                    tag = "CAR_HUR",
+                    message = "Gagal memulakan permukaan peta Android Auto (${surfaceWidth}x${surfaceHeight} @ ${dpi}dpi)",
+                    throwable = shownResult.exceptionOrNull(),
+                )
                 destroyMapSurface()
                 return@post
             }
+            my.muslimmaps.diagnostics.DiagnosticLogRecorder.recordEvent(
+                context = carContext.applicationContext,
+                tag = "CAR_HUR",
+                message = "Permukaan Android Auto sedia (${surfaceWidth}x${surfaceHeight} @ ${dpi}dpi)",
+            )
 
             overlay.updateSafeArea(visibleArea, surfaceWidth, surfaceHeight)
             overlay.startSensors()

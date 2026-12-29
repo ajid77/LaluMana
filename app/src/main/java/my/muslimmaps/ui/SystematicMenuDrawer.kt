@@ -30,12 +30,17 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import android.location.Location
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import kotlinx.coroutines.launch
 import my.muslimmaps.analytics.TripAnalyticsJournal
 import my.muslimmaps.backup.SettingsBackupManager
 import my.muslimmaps.backup.SupabaseCloudBackupRepository
 import my.muslimmaps.car.CarAutoReadiness
+import my.muslimmaps.diagnostics.DiagnosticLogRecorder
 import my.muslimmaps.report.SupabaseCommunityReportRepository
+import my.muslimmaps.security.AppSignatureInspector
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -1777,6 +1782,125 @@ fun SystematicMiniMenuDrawer(
                                         fontWeight = FontWeight.Bold,
                                         softWrap = true,
                                     )
+                                }
+                            }
+                        }
+
+                        var openSigningSub by remember { mutableStateOf(false) }
+                        val signingSummary = remember { AppSignatureInspector.inspect(context) }
+
+                        SubMenuAccordionItem(
+                            title = "Sijil Tandatangan APK & Kunci API (SHA-1)",
+                            valueSummary = if (signingSummary.isDebugCertificate) {
+                                "Sijil Debug · Ketik untuk salin SHA-1"
+                            } else {
+                                "Sijil Release Rasmi · Ketik untuk salin SHA-1"
+                            },
+                            expanded = openSigningSub,
+                            onToggle = { openSigningSub = !openSigningSub },
+                        ) {
+                            Text(
+                                text = "Gunakan nama pakej & cap jari SHA-1 ini di Google Cloud Console untuk mengunci MAPS_API_KEY dan mendaftarkan OAuth Google Login:",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF374151),
+                                softWrap = true,
+                            )
+                            Text(
+                                text = "Pakej: ${signingSummary.packageName}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF064E3B),
+                            )
+                            Text(
+                                text = "SHA-1: ${signingSummary.sha1ColonHex}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF1F2937),
+                                softWrap = true,
+                            )
+                            FilledTonalButton(
+                                onClick = {
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    cm?.setPrimaryClip(ClipData.newPlainText("SHA-1 LaluMana?", signingSummary.sha1ColonHex))
+                                    onStatusBannerMessage("Cap jari SHA-1 disalin ke papan keratan!")
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Salin SHA-1 ke Papan Keratan", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                            }
+                        }
+
+                        var openDiagnosticsSub by remember { mutableStateOf(false) }
+                        var recentDiagLogs by remember { mutableStateOf(DiagnosticLogRecorder.readRecentEntries(context, limit = 15)) }
+                        LaunchedEffect(openDiagnosticsSub) {
+                            if (openDiagnosticsSub) {
+                                recentDiagLogs = DiagnosticLogRecorder.readRecentEntries(context, limit = 15)
+                            }
+                        }
+
+                        SubMenuAccordionItem(
+                            title = "Log Diagnostik & Ralat Tempatan (Tanpa ADB)",
+                            valueSummary = "${recentDiagLogs.size} rekod terkini disimpan",
+                            expanded = openDiagnosticsSub,
+                            onToggle = { openDiagnosticsSub = !openDiagnosticsSub },
+                        ) {
+                            Text(
+                                text = "Merakam kehilangan GPS, status Android Auto / HUR, dan sebarang ralat secara automatik tanpa memerlukan sambungan ADB.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF374151),
+                                softWrap = true,
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color(0xFF111827),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                val previewText = if (recentDiagLogs.isEmpty()) {
+                                    "Tiada ralat direkodkan."
+                                } else {
+                                    recentDiagLogs.takeLast(5).joinToString("\n\n")
+                                }
+                                Text(
+                                    text = previewText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFFE5E7EB),
+                                    modifier = Modifier.padding(10.dp),
+                                    softWrap = true,
+                                )
+                            }
+                            Button(
+                                onClick = {
+                                    DiagnosticLogRecorder.shareDiagnosticLogFile(context)
+                                        .onSuccess { onStatusBannerMessage(it) }
+                                        .onFailure { onStatusBannerMessage("Gagal kongsi log: ${it.localizedMessage}") }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF047857)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Kongsi / Eksport Log Diagnostik (.txt)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        DiagnosticLogRecorder.copyLogsToClipboard(context)
+                                            .onSuccess { onStatusBannerMessage(it) }
+                                            .onFailure { onStatusBannerMessage("Gagal salin log: ${it.localizedMessage}") }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text("Salin Log", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        DiagnosticLogRecorder.clearLogs(context)
+                                        recentDiagLogs = emptyList()
+                                        onStatusBannerMessage("Log diagnostik telah dikosongkan.")
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text("Kosongkan", style = MaterialTheme.typography.labelSmall, color = Color(0xFFB91C1C))
                                 }
                             }
                         }

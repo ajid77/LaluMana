@@ -63,6 +63,10 @@ object CorridorWeatherChecker {
         private set
 
     @Volatile
+    var destinationWeatherSeverity: WeatherSeverity = WeatherSeverity.NONE
+        private set
+
+    @Volatile
     var activeMetWarningCount: Int = 0
         private set
 
@@ -159,6 +163,7 @@ object CorridorWeatherChecker {
                             isRainAheadOnRoute = routeAheadWeatherSeverity != WeatherSeverity.NONE
                             driverWeatherSummary = formatWeatherSummary(driver)
                             destinationWeatherSummary = destSnap?.let { formatWeatherSummary(it) }
+                            destinationWeatherSeverity = destSnap?.severity ?: WeatherSeverity.NONE
                             lastDestinationKey = destKey
                             lastSuccessMs = System.currentTimeMillis()
                         }

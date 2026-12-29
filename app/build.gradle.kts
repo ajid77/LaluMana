@@ -23,8 +23,8 @@ android {
         applicationId = "my.muslimmaps"
         minSdk = 24
         targetSdk = 35
-        versionCode = 590
-        versionName = "5.9.0"
+        versionCode = 600
+        versionName = "6.0.0"
         buildConfigField("String", "SUPABASE_URL", "\"${setting("SUPABASE_URL", "https://tgynlojavslepppbobfs.supabase.co")}\"")
         buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", "\"${setting("SUPABASE_PUBLISHABLE_KEY", "sb_publishable_DSxGwX_-hqqejvnctw2GNg_bx4cJcv1")}\"")
         val mapsKey = setting("MAPS_API_KEY", "YOUR_GOOGLE_MAPS_API_KEY")
@@ -48,6 +48,30 @@ android {
         isCoreLibraryDesugaringEnabled = true
     }
 
+    val releaseStorePath = setting("RELEASE_STORE_FILE", "").trim()
+    val releaseStorePass = setting("RELEASE_STORE_PASSWORD", "").trim()
+    val releaseKeyAlias = setting("RELEASE_KEY_ALIAS", "").trim()
+    val releaseKeyPass = setting("RELEASE_KEY_PASSWORD", "").trim()
+    val resolvedReleaseStore = releaseStorePath
+        .takeIf { it.isNotEmpty() }
+        ?.let { rootProject.file(it) }
+        ?.takeIf { it.exists() }
+
+    signingConfigs {
+        if (resolvedReleaseStore != null &&
+            releaseStorePass.isNotEmpty() &&
+            releaseKeyAlias.isNotEmpty() &&
+            releaseKeyPass.isNotEmpty()
+        ) {
+            create("release") {
+                storeFile = resolvedReleaseStore
+                storePassword = releaseStorePass
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPass
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
@@ -55,7 +79,7 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
 }
