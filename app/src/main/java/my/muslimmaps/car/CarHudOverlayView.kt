@@ -410,15 +410,17 @@ internal class CarHudOverlayView(
 
     fun updateSafeArea(area: Rect?, surfaceWidth: Int, surfaceHeight: Int) {
         val lp = safeAreaContainer.layoutParams as? LayoutParams ?: return
+        val minHorizPad = dp(16)
+        val minVertPad = dp(12)
         if (area != null && surfaceWidth > 0 && surfaceHeight > 0) {
-            lp.leftMargin = area.left.coerceAtLeast(0)
-            lp.topMargin = area.top.coerceAtLeast(0)
-            lp.rightMargin = (surfaceWidth - area.right).coerceAtLeast(0)
-            lp.bottomMargin = (surfaceHeight - area.bottom).coerceAtLeast(0)
+            lp.leftMargin = area.left.coerceAtLeast(minHorizPad)
+            lp.topMargin = area.top.coerceAtLeast(minVertPad)
+            lp.rightMargin = (surfaceWidth - area.right).coerceAtLeast(minHorizPad)
+            lp.bottomMargin = (surfaceHeight - area.bottom).coerceAtLeast(minVertPad)
             val compact = area.height() < dp(240)
             doaCard.visibility = if (compact) GONE else doaCard.visibility
         } else {
-            lp.setMargins(dp(8), dp(8), dp(8), dp(8))
+            lp.setMargins(minHorizPad, minVertPad, minHorizPad, minVertPad)
         }
         safeAreaContainer.layoutParams = lp
     }
