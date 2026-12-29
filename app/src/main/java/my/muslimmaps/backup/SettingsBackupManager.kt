@@ -103,11 +103,15 @@ object SettingsBackupManager {
     }
 
     fun restoreBackupFromUri(context: Context, sourceUri: Uri): Result<String> = runCatching {
-        val appCtx = context.applicationContext
         val raw = context.contentResolver.openInputStream(sourceUri)
             ?.bufferedReader(Charsets.UTF_8)
             ?.use { it.readText() }
             ?: error("Fail backup tidak dapat dibaca.")
+        restoreBackupFromJsonString(context, raw).getOrThrow()
+    }
+
+    fun restoreBackupFromJsonString(context: Context, raw: String): Result<String> = runCatching {
+        val appCtx = context.applicationContext
         val root = JSONObject(raw)
         if (!root.optString("app").startsWith("LaluMana")) {
             error("Fail JSON ini bukan fail backup LaluMana? yang sah.")

@@ -46,11 +46,13 @@ jobs:
       - name: Build Debug APK
         env:
           MAPS_API_KEY: ${{ secrets.MAPS_API_KEY }}
+          GOOGLE_WEB_CLIENT_ID: ${{ secrets.GOOGLE_WEB_CLIENT_ID }}
         run: ./gradlew :app:assembleDebug --no-daemon -Pandroid.builder.sdkDownload=true
 
       - name: Build Release APK
         env:
           MAPS_API_KEY: ${{ secrets.MAPS_API_KEY }}
+          GOOGLE_WEB_CLIENT_ID: ${{ secrets.GOOGLE_WEB_CLIENT_ID }}
         run: ./gradlew :app:assembleRelease --no-daemon -Pandroid.builder.sdkDownload=true
 
       - name: Rename APKs

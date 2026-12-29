@@ -88,6 +88,7 @@ import my.muslimmaps.navigation.RoutePlan
 import my.muslimmaps.navigation.RoutePoint
 import my.muslimmaps.analytics.TripAnalyticsJournal
 import my.muslimmaps.backup.SettingsBackupManager
+import my.muslimmaps.backup.SupabaseCloudBackupRepository
 import my.muslimmaps.offline.MalaysiaOfflineMapManager
 import my.muslimmaps.navigation.AppUiDarkMode
 import my.muslimmaps.navigation.HabitualRouteManager
@@ -1026,6 +1027,7 @@ private fun LaluManaHome(
                 }
                 verifiedUnplottedRoads = merged.values.toList()
             }
+            SupabaseCloudBackupRepository.scheduleAutoBackup(context, delayMs = 2_000L)
             delay(120_000L)
         }
     }

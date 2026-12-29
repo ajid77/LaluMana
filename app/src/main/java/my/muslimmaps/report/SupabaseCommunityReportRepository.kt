@@ -99,7 +99,106 @@ object SupabaseCommunityReportRepository {
         }
     }
 
+    private const val AUTH_MODE = "auth_mode"
+    private const val GOOGLE_EMAIL = "google_email"
+    private const val GOOGLE_NAME = "google_name"
+
+    data class AccountInfo(
+        val isGoogleSignedIn: Boolean,
+        val userId: String,
+        val email: String?,
+        val displayName: String?,
+    )
+
     private data class Session(val accessToken: String, val userId: String)
+
+    fun currentAccountInfo(context: Context): AccountInfo {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val isGoogle = prefs.getString(AUTH_MODE, "anonymous") == "google" &&
+            !prefs.getString(USER_ID, null).isNullOrBlank()
+        return AccountInfo(
+            isGoogleSignedIn = isGoogle,
+            userId = prefs.getString(USER_ID, "").orEmpty(),
+            email = prefs.getString(GOOGLE_EMAIL, null)?.takeIf { it.isNotBlank() },
+            displayName = prefs.getString(GOOGLE_NAME, null)?.takeIf { it.isNotBlank() },
+        )
+    }
+
+    suspend fun signInWithGoogleIdToken(
+        context: Context,
+        idToken: String,
+        email: String?,
+        displayName: String?,
+    ): Result<AccountInfo> = withContext(Dispatchers.IO) {
+        runCatching {
+            check(isConfigured) { "Supabase belum dikonfigurasi dalam binaan ini." }
+            val appCtx = context.applicationContext
+            val body = JSONObject()
+                .put("provider", "google")
+                .put("id_token", idToken)
+            val authResponse = request(
+                accessToken = null,
+                method = "POST",
+                path = "/auth/v1/token?grant_type=id_token",
+                body = body.toString(),
+            )
+            val json = JSONObject(authResponse)
+            val access = json.optString("access_token")
+            val refreshToken = json.optString("refresh_token")
+            val userObj = json.optJSONObject("user")
+            val userId = userObj?.optString("id").orEmpty()
+            val resolvedEmail = email?.takeIf { it.isNotBlank() }
+                ?: userObj?.optString("email")?.takeIf { it.isNotBlank() }
+            val meta = userObj?.optJSONObject("user_metadata")
+            val resolvedName = displayName?.takeIf { it.isNotBlank() }
+                ?: meta?.optString("full_name")?.takeIf { it.isNotBlank() }
+                ?: meta?.optString("name")?.takeIf { it.isNotBlank() }
+            check(access.isNotBlank() && userId.isNotBlank()) {
+                "Supabase tidak mengembalikan sesi Google yang sah."
+            }
+            val now = System.currentTimeMillis()
+            appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putString(ACCESS, access)
+                .putString(REFRESH, refreshToken)
+                .putString(USER_ID, userId)
+                .putLong(EXPIRES, now + json.optLong("expires_in", 3600L) * 1000L)
+                .putString(AUTH_MODE, "google")
+                .putString(GOOGLE_EMAIL, resolvedEmail.orEmpty())
+                .putString(GOOGLE_NAME, resolvedName.orEmpty())
+                .apply()
+            AccountInfo(
+                isGoogleSignedIn = true,
+                userId = userId,
+                email = resolvedEmail,
+                displayName = resolvedName,
+            )
+        }
+    }
+
+    fun signOutToAnonymous(context: Context): AccountInfo {
+        val appCtx = context.applicationContext
+        appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .remove(ACCESS)
+            .remove(REFRESH)
+            .remove(USER_ID)
+            .remove(EXPIRES)
+            .putString(AUTH_MODE, "anonymous")
+            .remove(GOOGLE_EMAIL)
+            .remove(GOOGLE_NAME)
+            .apply()
+        return currentAccountInfo(appCtx)
+    }
+
+    internal fun authorizedRequest(
+        context: Context,
+        method: String,
+        path: String,
+        body: String? = null,
+        prefer: String? = null,
+    ): String {
+        val session = ensureSession(context.applicationContext)
+        return request(session.accessToken, method, path, body, prefer)
+    }
 
     private fun ensureSession(context: Context): Session {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -114,17 +213,23 @@ object SupabaseCommunityReportRepository {
             }.getOrNull()
         } else null
         val authResponse = response ?: request(null, "POST", "/auth/v1/signup", "{}")
+        val isFallbackAnon = response == null
         val json = JSONObject(authResponse)
         val access = json.optString("access_token")
         val refreshToken = json.optString("refresh_token")
         val userId = json.optJSONObject("user")?.optString("id").orEmpty()
         check(access.isNotBlank() && userId.isNotBlank()) { "Supabase tidak mengembalikan sesi pengguna tanpa nama." }
-        prefs.edit()
+        val ed = prefs.edit()
             .putString(ACCESS, access)
             .putString(REFRESH, refreshToken)
             .putString(USER_ID, userId)
             .putLong(EXPIRES, now + json.optLong("expires_in", 3600L) * 1000L)
-            .apply()
+        if (isFallbackAnon) {
+            ed.putString(AUTH_MODE, "anonymous")
+                .remove(GOOGLE_EMAIL)
+                .remove(GOOGLE_NAME)
+        }
+        ed.apply()
         return Session(access, userId)
     }
 

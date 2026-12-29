@@ -23,13 +23,14 @@ android {
         applicationId = "my.muslimmaps"
         minSdk = 24
         targetSdk = 35
-        versionCode = 560
-        versionName = "5.6.0"
+        versionCode = 570
+        versionName = "5.7.0"
         buildConfigField("String", "SUPABASE_URL", "\"${setting("SUPABASE_URL", "https://tgynlojavslepppbobfs.supabase.co")}\"")
         buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", "\"${setting("SUPABASE_PUBLISHABLE_KEY", "sb_publishable_DSxGwX_-hqqejvnctw2GNg_bx4cJcv1")}\"")
         val mapsKey = setting("MAPS_API_KEY", "YOUR_GOOGLE_MAPS_API_KEY")
         manifestPlaceholders["MAPS_API_KEY"] = mapsKey
         buildConfigField("String", "MAPS_API_KEY", "\"$mapsKey\"")
+        buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"${setting("GOOGLE_WEB_CLIENT_ID", "")}\"")
     }
 
     testOptions {
@@ -70,6 +71,9 @@ dependencies {
 
     implementation("com.google.android.gms:play-services-maps:19.2.0")
     implementation("com.google.android.gms:play-services-location:21.4.0")
+    implementation("androidx.credentials:credentials:1.5.0")
+    implementation("androidx.credentials:credentials-play-services-auth:1.5.0")
+    implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
     implementation("androidx.car.app:app:1.7.0")
     implementation("androidx.car.app:app-projected:1.7.0")
 

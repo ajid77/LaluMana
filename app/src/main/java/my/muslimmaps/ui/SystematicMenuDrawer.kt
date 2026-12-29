@@ -33,7 +33,12 @@ import android.location.Location
 import kotlinx.coroutines.launch
 import my.muslimmaps.analytics.TripAnalyticsJournal
 import my.muslimmaps.backup.SettingsBackupManager
+import my.muslimmaps.backup.SupabaseCloudBackupRepository
 import my.muslimmaps.car.CarAutoReadiness
+import my.muslimmaps.report.SupabaseCommunityReportRepository
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import my.muslimmaps.offline.DownloadedOfflinePackInfo
 import my.muslimmaps.offline.MalaysiaOfflineMapManager
 import my.muslimmaps.navigation.HabitualRouteManager
@@ -994,14 +999,200 @@ fun SystematicMiniMenuDrawer(
                             }
                         }
 
+                        var accountInfo by remember { mutableStateOf(SupabaseCommunityReportRepository.currentAccountInfo(context)) }
+                        var autoCloudBackup by remember { mutableStateOf(SupabaseCloudBackupRepository.isAutoBackupEnabled(context)) }
+                        var lastCloudBackupMs by remember { mutableStateOf(SupabaseCloudBackupRepository.lastBackupEpochMs(context)) }
+                        var cloudBusy by remember { mutableStateOf(false) }
+                        val cloudScope = rememberCoroutineScope()
+
                         SubMenuAccordionItem(
-                            title = "Simpan, Backup & Restore Tetapan",
-                            valueSummary = "Eksport / Pulihkan semua setting, lokasi & sejarah (.json)",
+                            title = "Akaun Google & Backup Awan",
+                            valueSummary = if (accountInfo.isGoogleSignedIn) {
+                                "Google: ${accountInfo.email ?: "Aktif"} · Auto-Sync ${if (autoCloudBackup) "ON" else "OFF"}"
+                            } else {
+                                "Mod Anonymous (Lalai) · Log masuk Google untuk auto-backup"
+                            },
                             expanded = openBackupSub,
                             onToggle = { openBackupSub = !openBackupSub },
                         ) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (accountInfo.isGoogleSignedIn) Color(0xFFECFDF5) else Color(0xFFF3F4F6),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (accountInfo.isGoogleSignedIn) Color(0xFF10B981) else Color(0xFFD1D5DB),
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    if (accountInfo.isGoogleSignedIn) {
+                                        Text(
+                                            text = "Akaun Google: ${accountInfo.displayName ?: accountInfo.email ?: "Aktif"}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(0xFF065F46),
+                                        )
+                                        accountInfo.email?.let { mail ->
+                                            Text(
+                                                text = mail,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color(0xFF047857),
+                                            )
+                                        }
+                                        val lastLabel = if (lastCloudBackupMs > 0L) {
+                                            val fmt = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm")
+                                                .withZone(ZoneId.systemDefault())
+                                            "Backup awan terakhir: ${fmt.format(Instant.ofEpochMilli(lastCloudBackupMs))}"
+                                        } else {
+                                            "Belum ada backup awan direkodkan."
+                                        }
+                                        Text(
+                                            text = lastLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color(0xFF374151),
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = "Auto-Backup ke Supabase",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = Color(0xFF111827),
+                                            )
+                                            Switch(
+                                                checked = autoCloudBackup,
+                                                onCheckedChange = { enabled ->
+                                                    autoCloudBackup = enabled
+                                                    SupabaseCloudBackupRepository.setAutoBackupEnabled(context, enabled)
+                                                    if (enabled) {
+                                                        SupabaseCloudBackupRepository.scheduleAutoBackup(context, delayMs = 500L)
+                                                    }
+                                                },
+                                            )
+                                        }
+                                        Button(
+                                            enabled = !cloudBusy,
+                                            onClick = {
+                                                cloudScope.launch {
+                                                    cloudBusy = true
+                                                    SupabaseCloudBackupRepository.uploadBackup(context)
+                                                        .onSuccess {
+                                                            lastCloudBackupMs = SupabaseCloudBackupRepository.lastBackupEpochMs(context)
+                                                            onStatusBannerMessage(it)
+                                                        }
+                                                        .onFailure {
+                                                            onStatusBannerMessage(it.localizedMessage ?: "Gagal muat naik backup awan.")
+                                                        }
+                                                    cloudBusy = false
+                                                }
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF047857)),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Text(
+                                                if (cloudBusy) "Menyimpan..." else "Backup ke Awan Sekarang",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                        }
+                                        OutlinedButton(
+                                            enabled = !cloudBusy,
+                                            onClick = {
+                                                cloudScope.launch {
+                                                    cloudBusy = true
+                                                    SupabaseCloudBackupRepository.restoreLatestBackup(context)
+                                                        .onSuccess { msg ->
+                                                            lastCloudBackupMs = SupabaseCloudBackupRepository.lastBackupEpochMs(context)
+                                                            onStatusBannerMessage(msg ?: "Backup awan dipulihkan.")
+                                                        }
+                                                        .onFailure {
+                                                            onStatusBannerMessage(it.localizedMessage ?: "Gagal pulih backup awan.")
+                                                        }
+                                                    cloudBusy = false
+                                                }
+                                            },
+                                            border = BorderStroke(1.2.dp, Color(0xFF1D4ED8)),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Text(
+                                                "Pulihkan Dari Awan",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color(0xFF1D4ED8),
+                                            )
+                                        }
+                                        TextButton(
+                                            enabled = !cloudBusy,
+                                            onClick = {
+                                                cloudScope.launch {
+                                                    cloudBusy = true
+                                                    SupabaseCloudBackupRepository.signOutToAnonymous(context)
+                                                        .onSuccess {
+                                                            accountInfo = SupabaseCommunityReportRepository.currentAccountInfo(context)
+                                                            onStatusBannerMessage(it)
+                                                        }
+                                                    cloudBusy = false
+                                                }
+                                            },
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Text(
+                                                "Log Keluar (Kembali ke Mod Anonymous)",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color(0xFFB91C1C),
+                                            )
+                                        }
+                                    } else {
+                                        Text(
+                                            text = "Mod Semasa: Anonymous (Laporan kekal tanpa nama)",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(0xFF111827),
+                                        )
+                                        Text(
+                                            text = "Log masuk Google secara pilihan untuk auto-save & restore tetapan, Rumah/Pejabat, tempat kegemaran, serta jurnal perjalanan bila tukar telefon.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color(0xFF4B5563),
+                                            softWrap = true,
+                                        )
+                                        Button(
+                                            enabled = !cloudBusy,
+                                            onClick = {
+                                                cloudScope.launch {
+                                                    cloudBusy = true
+                                                    SupabaseCloudBackupRepository.signInWithGoogleAndSync(context)
+                                                        .onSuccess {
+                                                            accountInfo = SupabaseCommunityReportRepository.currentAccountInfo(context)
+                                                            lastCloudBackupMs = SupabaseCloudBackupRepository.lastBackupEpochMs(context)
+                                                            onStatusBannerMessage(it)
+                                                        }
+                                                        .onFailure {
+                                                            onStatusBannerMessage(it.localizedMessage ?: "Log masuk Google dibatalkan atau gagal.")
+                                                        }
+                                                    cloudBusy = false
+                                                }
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1D4ED8)),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Text(
+                                                if (cloudBusy) "Menghubungkan Google..." else "Log Masuk Google (Auto-Backup)",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = Color(0xFFE5E7EB))
                             Text(
-                                text = "Simpan semua tetapan LaluMana? (Mod Musafir, Qari Doa, Rumah/Pejabat, Sejarah Carian & Jurnal Perjalanan) supaya mudah dipulihkan bila-bila masa.",
+                                text = "Simpan semua tetapan LaluMana? secara manual (Mod Musafir, Qari Doa, Rumah/Pejabat, Sejarah Carian & Jurnal Perjalanan):",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color(0xFF374151),
                                 softWrap = true,
