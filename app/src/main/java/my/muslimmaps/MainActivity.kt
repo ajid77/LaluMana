@@ -1011,6 +1011,7 @@ private fun LaluManaHome(
 
     LaunchedEffect(reports) { CommunityHazardRepository.saveReports(context, reports) }
     LaunchedEffect(Unit) {
+        MalaysiaOfflineMapManager.ensureAllMalaysiaMosquesSyncedInBackground(context)
         while (true) {
             SupabaseCommunityReportRepository.sync(context).onSuccess {
                 reports = CommunityHazardRepository.readActiveReports(context)

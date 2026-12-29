@@ -190,7 +190,6 @@ fun SystematicMiniMenuDrawer(
     var expandPerihal by remember { mutableStateOf(false) }
 
     val drawerScope = rememberCoroutineScope()
-    var openOfflineMapSub by remember { mutableStateOf(false) }
     var openGoogleSearchSub by remember { mutableStateOf(false) }
     var openRouteProfileSub by remember { mutableStateOf(false) }
     var openSafetyRepoSub by remember { mutableStateOf(false) }
@@ -219,12 +218,6 @@ fun SystematicMiniMenuDrawer(
     var openAudioSub by remember { mutableStateOf(false) }
     var openTripStudySub by remember { mutableStateOf(false) }
 
-    var offlineMosqueCount by remember { mutableIntStateOf(MalaysiaOfflineMapManager.readOfflineMosqueCount(context)) }
-    var offlinePacks by remember { mutableStateOf<List<DownloadedOfflinePackInfo>>(emptyList()) }
-    var offlineDownloading by remember { mutableStateOf(false) }
-    var offlineProgressPct by remember { mutableIntStateOf(0) }
-    var offlineProgressNote by remember { mutableStateOf("") }
-
     var historyCount by remember { mutableIntStateOf(SearchHistoryRepository.readAll(context).size) }
     var studyEmailDraft by remember { mutableStateOf(TripAnalyticsJournal.readRecipientEmail(context)) }
     var todayStudySummary by remember { mutableStateOf(TripAnalyticsJournal.summarizeToday(context)) }
@@ -233,13 +226,6 @@ fun SystematicMiniMenuDrawer(
     var autoCheckRelease by remember { mutableStateOf(GitHubReleaseUpdater.isAutoCheckEnabled(context)) }
     var checkingReleaseNow by remember { mutableStateOf(false) }
     var releaseCheckStatus by remember { mutableStateOf("") }
-
-    LaunchedEffect(openOfflineMapSub) {
-        if (openOfflineMapSub) {
-            offlineMosqueCount = MalaysiaOfflineMapManager.readOfflineMosqueCount(context)
-            MalaysiaOfflineMapManager.listDownloadedMapPacks(context) { packs -> offlinePacks = packs }
-        }
-    }
 
     var distanceDraft by remember(musafirDistanceKm) { mutableStateOf(musafirDistanceKm.toString()) }
     var doaKmDraft by remember(doaSettings.minDistanceKm) { mutableStateOf(doaSettings.minDistanceKm.toString()) }
@@ -565,134 +551,6 @@ fun SystematicMiniMenuDrawer(
                                     checked = liveTrafficOn,
                                     onCheckedChange = onToggleLiveTraffic,
                                 )
-                            }
-                        }
-
-                        SubMenuAccordionItem(
-                            title = "Data Masjid & Surau Luar Talian",
-                            valueSummary = "$offlineMosqueCount Masjid/Surau offline",
-                            expanded = openOfflineMapSub,
-                            onToggle = { openOfflineMapSub = !openOfflineMapSub },
-                        ) {
-                            Text(
-                                text = "Segerakkan pangkalan data lengkap Masjid, Surau & Musolla (termasuk surau taman & R&R) untuk carian tanpa internet.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFF065F46),
-                                softWrap = true,
-                            )
-                            if (offlineDownloading) {
-                                LinearProgressIndicator(
-                                    progress = { (offlineProgressPct / 100f).coerceIn(0.02f, 1f) },
-                                    color = Color(0xFF059669),
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                                Text(offlineProgressNote, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = Color(0xFF065F46), softWrap = true)
-                            } else if (offlineProgressNote.isNotBlank()) {
-                                Text(offlineProgressNote, style = MaterialTheme.typography.labelSmall, color = Color(0xFF047857), softWrap = true)
-                            }
-                            if (currentGpsLocation != null) {
-                                Button(
-                                    enabled = !offlineDownloading,
-                                    onClick = {
-                                        val gpsPreset = MalaysiaOfflineMapManager.buildCurrentGpsRadiusPreset(currentGpsLocation.latitude, currentGpsLocation.longitude, 35.0)
-                                        offlineDownloading = true
-                                        offlineProgressPct = 5
-                                        offlineProgressNote = "Menyegerak Masjid/Surau & Peta 35 km sekitar GPS..."
-                                        MalaysiaOfflineMapManager.downloadOfflineRegionAndMosques(
-                                            context = context,
-                                            preset = gpsPreset,
-                                            theme = mapTheme,
-                                            onProgress = { pct, txt -> offlineProgressPct = pct; offlineProgressNote = txt },
-                                            onFinished = { _, msg ->
-                                                offlineDownloading = false
-                                                offlineProgressNote = msg
-                                                offlineMosqueCount = MalaysiaOfflineMapManager.readOfflineMosqueCount(context)
-                                                onStatusBannerMessage(msg)
-                                                MalaysiaOfflineMapManager.listDownloadedMapPacks(context) { offlinePacks = it }
-                                            },
-                                        )
-                                    },
-                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF059669)),
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Text("Muat Turun Sekitar GPS Semasa (35 km + Semua Surau)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, softWrap = true)
-                                }
-                            }
-                            MalaysiaOfflineMapManager.presets.forEach { preset ->
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = Color.White,
-                                    border = BorderStroke(1.dp, Color(0xFFA7F3D0)),
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Column(modifier = Modifier.padding(9.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        Text(preset.titleMs, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, color = Color(0xFF064E3B), softWrap = true)
-                                        Text(preset.subtitleMs, style = MaterialTheme.typography.labelSmall, color = Color(0xFF4B5563), softWrap = true)
-                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            FilledTonalButton(
-                                                enabled = !offlineDownloading,
-                                                onClick = {
-                                                    offlineDownloading = true
-                                                    offlineProgressPct = 3
-                                                    offlineProgressNote = "Memulakan muat turun ${preset.titleMs}..."
-                                                    MalaysiaOfflineMapManager.downloadOfflineRegionAndMosques(
-                                                        context = context,
-                                                        preset = preset,
-                                                        theme = mapTheme,
-                                                        onProgress = { pct, txt -> offlineProgressPct = pct; offlineProgressNote = txt },
-                                                        onFinished = { _, msg ->
-                                                            offlineDownloading = false
-                                                            offlineProgressNote = msg
-                                                            offlineMosqueCount = MalaysiaOfflineMapManager.readOfflineMosqueCount(context)
-                                                            onStatusBannerMessage(msg)
-                                                            MalaysiaOfflineMapManager.listDownloadedMapPacks(context) { offlinePacks = it }
-                                                        },
-                                                    )
-                                                },
-                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp),
-                                                modifier = Modifier.weight(1f),
-                                            ) {
-                                                Text("Peta + Masjid", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                                            }
-                                            OutlinedButton(
-                                                enabled = !offlineDownloading,
-                                                onClick = {
-                                                    offlineDownloading = true
-                                                    offlineProgressPct = 40
-                                                    offlineProgressNote = "Menyegerak semua Masjid & Surau OSM (${preset.titleMs})..."
-                                                    drawerScope.launch {
-                                                        val total = MalaysiaOfflineMapManager.syncOfflineMuslimPlacesForArea(
-                                                            context, preset.minLat, preset.minLon, preset.maxLat, preset.maxLon
-                                                        )
-                                                        offlineDownloading = false
-                                                        offlineMosqueCount = total
-                                                        offlineProgressNote = "Selesai! $total Masjid, Surau & Musolla tersimpan secara offline."
-                                                        onStatusBannerMessage(offlineProgressNote)
-                                                    }
-                                                },
-                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp),
-                                                modifier = Modifier.weight(1f),
-                                            ) {
-                                                Text("Segerak Masjid Sahaja", style = MaterialTheme.typography.labelSmall)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            if (offlinePacks.isNotEmpty()) {
-                                offlinePacks.forEach { pack ->
-                                    val mb = String.format(Locale.US, "%.1f MB", pack.completedBytes / (1024.0 * 1024.0))
-                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                        Text("${pack.title} ($mb)", style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f), softWrap = true)
-                                        TextButton(onClick = {
-                                            MalaysiaOfflineMapManager.deleteOfflinePack(context, pack.regionId) {
-                                                MalaysiaOfflineMapManager.listDownloadedMapPacks(context) { offlinePacks = it }
-                                            }
-                                        }) {
-                                            Text("Padam", style = MaterialTheme.typography.labelSmall, color = Color(0xFFB91C1C))
-                                        }
-                                    }
-                                }
                             }
                         }
 

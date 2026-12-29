@@ -170,6 +170,47 @@ object MalaysiaOfflineMapManager {
         Handler(Looper.getMainLooper()).post { onComplete() }
     }
 
+    private const val META_PREFS = "lalumana_offline_mosques_meta"
+    private const val KEY_LAST_FULL_SYNC_MS = "last_full_my_mosque_sync_ms"
+    private const val FULL_SYNC_INTERVAL_MS = 14L * 24L * 60L * 60L * 1000L
+    private val backgroundSyncRunning = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /**
+     * Memastikan data Masjid & Surau di seluruh Malaysia dimuat turun secara automatik
+     * di latar belakang selepas pemasangan baharu atau naik taraf tanpa perlu muat turun manual.
+     */
+    fun ensureAllMalaysiaMosquesSyncedInBackground(context: Context) {
+        val appCtx = context.applicationContext
+        val meta = appCtx.getSharedPreferences(META_PREFS, Context.MODE_PRIVATE)
+        val lastSyncMs = meta.getLong(KEY_LAST_FULL_SYNC_MS, 0L)
+        val nowMs = System.currentTimeMillis()
+        val existingCount = loadOfflineMosques(appCtx).size
+        if (existingCount >= 300 && (nowMs - lastSyncMs) < FULL_SYNC_INTERVAL_MS) {
+            return
+        }
+        if (!backgroundSyncRunning.compareAndSet(false, true)) return
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO).launch {
+            try {
+                var latestCount = existingCount
+                for (preset in presets) {
+                    val count = syncMuslimPlacesInBoundingBoxBlocking(
+                        appCtx,
+                        preset.minLat,
+                        preset.minLon,
+                        preset.maxLat,
+                        preset.maxLon,
+                    )
+                    if (count > latestCount) latestCount = count
+                }
+                if (latestCount > 0) {
+                    meta.edit().putLong(KEY_LAST_FULL_SYNC_MS, System.currentTimeMillis()).apply()
+                }
+            } finally {
+                backgroundSyncRunning.set(false)
+            }
+        }
+    }
+
     suspend fun syncOfflineMuslimPlacesForArea(
         context: Context,
         minLat: Double,
