@@ -479,6 +479,30 @@ internal class CarHudOverlayView(
                 )
                 statusBannerText.visibility = VISIBLE
             }
+            snapshot.active && snapshot.route != null && snapshot.distanceToNextMeters in 1f..650f -> {
+                val curStep = snapshot.route.steps.getOrNull(snapshot.stepIndex)
+                val m = curStep?.maneuver?.lowercase(Locale.US).orEmpty()
+                val inst = curStep?.instruction?.lowercase(Locale.US).orEmpty()
+                val laneText = when {
+                    "uturn" in m || "u-turn" in inst -> "[ ·  ·  ↺ ] Lorong Paling Kanan (${snapshot.distanceToNextMeters.toInt()} m)"
+                    "roundabout" in m || "roundabout" in inst -> "[ ↰  ⬆  · ] Masuk Bulatan (${snapshot.distanceToNextMeters.toInt()} m)"
+                    "right" in m || "turn right" in inst -> "[ ·  ·  ↱ ] Lorong Kanan (${snapshot.distanceToNextMeters.toInt()} m)"
+                    "left" in m || "turn left" in inst -> "[ ↰  ·  · ] Lorong Kiri (${snapshot.distanceToNextMeters.toInt()} m)"
+                    else -> null
+                }
+                if (laneText != null) {
+                    statusBannerText.text = laneText
+                    statusBannerText.background = pillBg(
+                        fillColor = Color.argb(235, 21, 128, 61),
+                        strokeColor = Color.rgb(134, 239, 172),
+                        radiusPx = dpF(12f),
+                        strokePx = dp(1),
+                    )
+                    statusBannerText.visibility = VISIBLE
+                } else {
+                    statusBannerText.visibility = GONE
+                }
+            }
             else -> statusBannerText.visibility = GONE
         }
 

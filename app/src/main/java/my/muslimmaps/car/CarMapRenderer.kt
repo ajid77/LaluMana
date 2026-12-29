@@ -574,14 +574,53 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
         }
     }
 
+    private val carMotionTicker = object : Runnable {
+        override fun run() {
+            val map = carMap
+            val snap = GuidanceState.snapshot
+            if (map != null && snap.active) {
+                if (motionEngine.step(System.nanoTime(), allowDeadReckoning = !snap.gpsSignalLost)) {
+                    val lat = motionEngine.displayLat
+                    val lon = motionEngine.displayLon
+                    val brg = motionEngine.displayBearing
+                    carMarker?.position = LatLng(lat, lon)
+                    carMarker?.rotation = brg.toFloat()
+
+                    if (!isPanMode && !isCameraDetachedByGesture) {
+                        val rad = Math.toRadians(brg)
+                        val cosLat = kotlin.math.cos(Math.toRadians(lat)).coerceAtLeast(0.2)
+                        val aheadLat = lat + (50.0 * kotlin.math.cos(rad)) / 111_320.0
+                        val aheadLon = lon + (50.0 * kotlin.math.sin(rad)) / (111_320.0 * cosLat)
+                        runCatching {
+                            val cam = CameraPosition.Builder()
+                                .target(LatLng(aheadLat, aheadLon))
+                                .zoom(motionEngine.displayZoom.toFloat().coerceIn(15.0f, 18.8f))
+                                .tilt(motionEngine.displayTilt.toFloat().coerceIn(45f, 65f))
+                                .bearing(brg.toFloat())
+                                .build()
+                            map.moveCamera(CameraUpdateFactory.newCameraPosition(cam))
+                        }
+                    }
+                }
+                mainHandler.postDelayed(this, 33L)
+            }
+        }
+    }
+
     private fun updateCarMarkerAndCamera(snapshot: GuidanceSnapshot) {
         val map = carMap ?: return
         val pos = snapshot.currentLocation
         if (snapshot.active && pos != null) {
-            val meshKey = (snapshot.bearingDegrees.toInt() / 10)
+            val meshKey = ((snapshot.carRollDegrees * 2f).toInt() * 31) + (if (snapshot.isBraking) 1 else 0)
             if (carMarker == null || lastCarBitmapKey != meshKey) {
                 lastCarBitmapKey = meshKey
-                val bmp = YellowCar3DPuck.renderBitmap(sizePx = 148, relativeHeadingDeg = 0f, tiltDeg = 54f)
+                val bmp = YellowCar3DPuck.renderBitmap(
+                    sizePx = 148,
+                    relativeHeadingDeg = 0f,
+                    tiltDeg = 60f,
+                    rollDeg = snapshot.carRollDegrees,
+                    braking = snapshot.isBraking,
+                )
                 val desc = BitmapDescriptorFactory.fromBitmap(bmp)
                 if (carMarker == null) {
                     carMarker = map.addMarker(
@@ -597,13 +636,20 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
                     carMarker?.setIcon(desc)
                 }
             }
-            carMarker?.position = LatLng(pos.latitude, pos.longitude)
-            carMarker?.rotation = snapshot.bearingDegrees
-
-            if (!isPanMode && !isCameraDetachedByGesture) {
-                moveCameraTo(pos, zoom = 16.8f, tilt = 48f, bearing = snapshot.bearingDegrees)
-            }
+            motionEngine.updateTarget(
+                lat = pos.latitude,
+                lon = pos.longitude,
+                bearingDeg = snapshot.bearingDegrees.toDouble(),
+                tiltDeg = 62.0,
+                zoom = 17.0,
+                rollDeg = snapshot.carRollDegrees,
+                speedMps = snapshot.currentSpeedKmh / 3.6f,
+            )
+            mainHandler.removeCallbacks(carMotionTicker)
+            mainHandler.post(carMotionTicker)
         } else {
+            mainHandler.removeCallbacks(carMotionTicker)
+            motionEngine.reset()
             carMarker?.remove()
             carMarker = null
         }
@@ -623,6 +669,8 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
     }
 
     private fun destroyMapSurface() {
+        mainHandler.removeCallbacks(carMotionTicker)
+        motionEngine.reset()
         GuidanceState.setCarProjectionSurfaceActive(false)
         lastOverlayKey = ""
         carMap = null

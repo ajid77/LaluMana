@@ -358,47 +358,15 @@ class NavigationTrackingService : Service() {
     }
 
     private fun speakGpsLostAlert() {
-        if (!ttsReady) return
-        val shouldSpeak = when (GuidanceState.snapshot.audioMode) {
-            NavAudioMode.FULL, NavAudioMode.ALERTS_ONLY -> true
-            NavAudioMode.SILENT -> false
-        }
-        if (!shouldSpeak) return
-        val engine = tts ?: return
-        val malay = listOf(Locale("ms", "MY"), Locale("ms"), Locale("id", "ID"))
-            .firstOrNull { engine.isLanguageAvailable(it) >= TextToSpeech.LANG_AVAILABLE }
-        if (malay != null) {
-            engine.language = malay
-            engine.setPitch(1.0f)
-            engine.setSpeechRate(1.0f)
-            requestNavAudioFocus()
-            val mode = if (doaInProgress) TextToSpeech.QUEUE_ADD else TextToSpeech.QUEUE_FLUSH
-            engine.speak("Signal GPS tidak dapat dikesan", mode, null, "nav-gps-lost")
-        } else {
-            speakInstruction("GPS signal cannot be detected", "nav-gps-lost", isAlert = true)
-        }
+        speakInstruction("Isyarat GPS tidak dapat dikesan.", "nav-gps-lost", isAlert = true)
     }
 
     private fun speakOverspeedAlert(limitKmh: Int) {
-        if (!ttsReady) return
-        val shouldSpeak = when (GuidanceState.snapshot.audioMode) {
-            NavAudioMode.FULL, NavAudioMode.ALERTS_ONLY -> true
-            NavAudioMode.SILENT -> false
-        }
-        if (!shouldSpeak) return
-        val engine = tts ?: return
-        val malay = listOf(Locale("ms", "MY"), Locale("ms"), Locale("id", "ID"))
-            .firstOrNull { engine.isLanguageAvailable(it) >= TextToSpeech.LANG_AVAILABLE }
-        if (malay != null) {
-            engine.language = malay
-            engine.setPitch(1.0f)
-            engine.setSpeechRate(1.0f)
-            requestNavAudioFocus()
-            val mode = if (doaInProgress) TextToSpeech.QUEUE_ADD else TextToSpeech.QUEUE_FLUSH
-            engine.speak("Perlahankan kenderaan. Had laju kawasan $limitKmh kilometer sejam.", mode, null, "nav-overspeed")
-        } else {
-            speakInstruction("Speed limit $limitKmh kilometres per hour. Please slow down.", "nav-overspeed", isAlert = true)
-        }
+        speakInstruction(
+            "Perlahankan kenderaan. Had laju kawasan $limitKmh kilometer sejam.",
+            "nav-overspeed",
+            isAlert = true,
+        )
     }
 
     private val callback = object : LocationCallback() {
@@ -552,7 +520,7 @@ class NavigationTrackingService : Service() {
                 spokenApproachingHazardIds += rep.id
                 if (!doaInProgress && !pendingDoaRecitation) {
                     speakInstruction(
-                        text = "Caution. ${rep.displayTitleMs} reported ahead.",
+                        text = "Perhatian! Laporan ${rep.displayTitleMs} di hadapan.",
                         utteranceId = "nav-hazard-${rep.id}",
                         isAlert = true,
                     )
@@ -783,7 +751,11 @@ class NavigationTrackingService : Service() {
                 )
                 updatedJamAlert = alertObj
                 if (!doaInProgress) {
-                    speakInstruction("Caution! Heavy traffic jam ahead. Slow down.", "nav-jam-warning", isAlert = true)
+                    speakInstruction(
+                        "Awas! Kesesakan lalu lintas teruk di hadapan. Sila perlahankan kenderaan.",
+                        "nav-jam-warning",
+                        isAlert = true,
+                    )
                 }
                 serviceScope.launch {
                     delay(3_050L)
@@ -812,7 +784,7 @@ class NavigationTrackingService : Service() {
         if (decelWarning != null && !doaInProgress && nowElapsed - lastDecelAlertSpokenElapsedMs >= 55_000L) {
             lastDecelAlertSpokenElapsedMs = nowElapsed
             speakInstruction(
-                "Caution. ${decelWarning.zoneTitle} ${decelWarning.distanceAheadMeters} metres ahead. Reduce speed to ${decelWarning.targetSpeedKmh} kilometres per hour.",
+                "Perhatian! ${decelWarning.zoneTitle} ${decelWarning.distanceAheadMeters} meter di hadapan. Kurangkan kelajuan kepada ${decelWarning.targetSpeedKmh} kilometer sejam.",
                 "nav-decel-500m",
                 isAlert = true,
             )
@@ -820,7 +792,11 @@ class NavigationTrackingService : Service() {
         val activeSlowLabel = speedInfo.slowZoneBadge
         if (activeSlowLabel != null && activeSlowLabel != lastSlowZoneVoiceLabel && speedKmh > (speedInfo.limitKmh + 5).coerceAtLeast(25) && !doaInProgress) {
             lastSlowZoneVoiceLabel = activeSlowLabel
-            speakInstruction("Entering slow zone. Speed limit ${speedInfo.limitKmh} kilometres per hour.", "nav-slow-zone", isAlert = true)
+            speakInstruction(
+                "Memasuki zon perlahan. Had laju ${speedInfo.limitKmh} kilometer sejam.",
+                "nav-slow-zone",
+                isAlert = true,
+            )
         }
         val (aheadSafetyBanner, verifyCandidate) = MalaysiaSafetyAlertRepository.scanRouteAhead(
             context = applicationContext,
@@ -993,7 +969,13 @@ class NavigationTrackingService : Service() {
 
         if (!doaInProgress && !pendingDoaRecitation && lastSpokenStep != step && leftMeters < 750f) {
             val roundedDist = ((leftMeters.toInt() / 10) * 10).coerceAtLeast(10)
-            speakInstruction("In $roundedDist metres, ${route.steps[step].instruction}", "nav-step-$step")
+            val laneHint = buildEarlyMalayLaneHint(route.steps[step].maneuver, route.steps[step].instruction)
+            val spoken = if (laneHint != null) {
+                "$roundedDist meter lagi, $laneHint"
+            } else {
+                "In $roundedDist metres, ${route.steps[step].instruction}"
+            }
+            speakInstruction(spoken, "nav-step-$step")
             lastSpokenStep = step
         }
 
@@ -1003,7 +985,11 @@ class NavigationTrackingService : Service() {
             GuidanceState.snapshot.arrivalConfirmationPrompt == null &&
             nowElapsed >= effectiveSnoozeUntil
         ) {
-            speakInstruction("You have reached ${route.destinationName}. Please confirm arrival.", "nav-arrived-prompt")
+            speakInstruction(
+                "Anda telah tiba di ${route.destinationName}. Sila sahkan ketibaan.",
+                "nav-arrived-prompt",
+                isAlert = true,
+            )
             val synopsis = buildCurrentTripSynopsis(route)
             GuidanceState.promptArrivalConfirmation(
                 ArrivalConfirmationPrompt(
@@ -1206,6 +1192,38 @@ class NavigationTrackingService : Service() {
         }
     }
 
+    private fun selectFemaleMalayVoice(engine: TextToSpeech) {
+        val msLocales = listOf(Locale.forLanguageTag("ms-MY"), Locale.forLanguageTag("ms"), Locale.forLanguageTag("id-ID"))
+        val bestLocale = msLocales.firstOrNull { engine.isLanguageAvailable(it) >= TextToSpeech.LANG_AVAILABLE }
+        if (bestLocale != null) {
+            engine.language = bestLocale
+        }
+        val voices = runCatching { engine.voices }.getOrNull().orEmpty()
+        val malayVoices = voices.filter { v ->
+            val lang = v.locale?.language?.lowercase(Locale.US).orEmpty()
+            lang == "ms" || lang == "zsm" || lang == "id"
+        }
+        val femaleVoice = malayVoices.firstOrNull { v ->
+            val n = v.name.lowercase(Locale.US)
+            "female" in n || "woman" in n || "mse" in n || "f00" in n || "msd" in n
+        } ?: malayVoices.firstOrNull { !it.isNetworkConnectionRequired } ?: malayVoices.firstOrNull()
+        if (femaleVoice != null) {
+            runCatching { engine.voice = femaleVoice }
+        }
+    }
+
+    private fun buildEarlyMalayLaneHint(maneuver: String, instruction: String): String? {
+        val m = maneuver.lowercase(Locale.US)
+        val inst = instruction.lowercase(Locale.US)
+        return when {
+            "uturn" in m || "u-turn" in inst -> "berada di lorong paling kanan untuk membuat pusingan U."
+            "roundabout" in m || "roundabout" in inst -> "bersedia masuk ke bulatan dan ikut lorong yang betul."
+            "right" in m || "turn right" in inst -> "berada di lorong kanan untuk membelok ke kanan."
+            "left" in m || "turn left" in inst -> "berada di lorong kiri untuk membelok ke kiri."
+            else -> null
+        }
+    }
+
     private fun speakInstruction(text: String, utteranceId: String, isAlert: Boolean = false) {
         if (!ttsReady) return
         val shouldSpeak = when (GuidanceState.snapshot.audioMode) {
@@ -1217,17 +1235,24 @@ class NavigationTrackingService : Service() {
         serviceScope.launch(Dispatchers.Main) {
             val engine = tts ?: return@launch
             runCatching {
-                val isMalay = utteranceId.startsWith("nav-safety-") ||
+                val isMalay = isAlert ||
+                    utteranceId.startsWith("nav-safety-") ||
+                    utteranceId == "nav-arrived-prompt" ||
                     text.startsWith("Perhatian!") ||
-                    text.startsWith("Amaran!")
+                    text.startsWith("Amaran!") ||
+                    text.startsWith("Awas!") ||
+                    text.startsWith("Isyarat") ||
+                    text.startsWith("Perlahankan") ||
+                    text.startsWith("Memasuki") ||
+                    text.startsWith("Anda telah") ||
+                    "meter lagi" in text
                 if (isMalay) {
-                    val ms = Locale.forLanguageTag("ms-MY")
-                    val avail = engine.isLanguageAvailable(ms)
-                    engine.language = if (avail >= TextToSpeech.LANG_AVAILABLE) ms else Locale.UK
+                    selectFemaleMalayVoice(engine)
+                    engine.setPitch(1.05f)
                 } else {
                     engine.language = Locale.UK
+                    engine.setPitch(1.0f)
                 }
-                engine.setPitch(1.0f)
                 engine.setSpeechRate(1.0f)
                 requestNavAudioFocus()
                 val mode = if (doaInProgress) TextToSpeech.QUEUE_ADD else TextToSpeech.QUEUE_FLUSH

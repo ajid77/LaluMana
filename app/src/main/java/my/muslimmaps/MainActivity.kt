@@ -1527,7 +1527,7 @@ private fun LaluManaHome(
             title = item.title,
             lat = item.latitude,
             lon = item.longitude,
-            initialCategory = item.categoryLabel ?: if (item.isMosque) "Masjid / Tempat Ibadat" else "Lokasi OpenStreetMap",
+            initialCategory = item.categoryLabel ?: if (item.isMosque) "Masjid / Tempat Ibadat" else "Lokasi Peta",
             initialAddress = item.fullAddress ?: item.subtitle,
             osmType = item.osmType,
             osmId = item.osmId,
@@ -2529,6 +2529,49 @@ private fun LaluManaHome(
                                 color = navEtaColor,
                                 softWrap = true,
                             )
+                            val turnManeuverLow = turn?.maneuver?.lowercase(Locale.US).orEmpty()
+                            val turnInstLow = turn?.instruction?.lowercase(Locale.US).orEmpty()
+                            val laneSlots: Pair<List<Pair<String, Boolean>>, String>? = if (guidanceSnapshot.distanceToNextMeters in 1f..650f) {
+                                when {
+                                    "uturn" in turnManeuverLow || "u-turn" in turnInstLow ->
+                                        listOf("⬆" to false, "⬆" to false, "↺" to true) to "Lorong Paling Kanan (Pusingan-U)"
+                                    "roundabout" in turnManeuverLow || "roundabout" in turnInstLow ->
+                                        listOf("↰" to true, "⬆" to true, "↱" to false) to "Masuk Bulatan • Ikut Lorong"
+                                    "right" in turnManeuverLow || "turn right" in turnInstLow ->
+                                        listOf("⬆" to false, "⬆" to false, "↱" to true) to "Berada di Lorong Kanan"
+                                    "left" in turnManeuverLow || "turn left" in turnInstLow ->
+                                        listOf("↰" to true, "⬆" to false, "⬆" to false) to "Berada di Lorong Kiri"
+                                    else -> null
+                                }
+                            } else null
+                            if (laneSlots != null) {
+                                Spacer(Modifier.height(3.dp))
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    laneSlots.first.forEach { (sym, active) ->
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = if (active) arrowGreen else darkInk.copy(alpha = 0.14f),
+                                        ) {
+                                            Text(
+                                                text = sym,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = if (active) Color.White else darkInk.copy(alpha = 0.48f),
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = laneSlots.second,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = arrowGreen,
+                                    )
+                                }
+                            }
                         }
 
                         Box {
@@ -3116,25 +3159,6 @@ private fun LaluManaHome(
                                 ) {
                                     Text("Direction To", fontWeight = FontWeight.Bold)
                                 }
-                            }
-                            OutlinedButton(
-                                onClick = {
-                                    contributePoiTarget = Triple(
-                                        activeTarget.latitude,
-                                        activeTarget.longitude,
-                                        (info?.title ?: activeTarget.name) to info?.fullAddress.orEmpty(),
-                                    )
-                                },
-                                border = BorderStroke(1.2.dp, Color(0xFF059669)),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text(
-                                    text = "Sumbang Surau / Masjid di Titik Ini ke OpenStreetMap (Percuma)",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (isDarkUiActive) Color(0xFF6EE7B7) else Color(0xFF065F46),
-                                    softWrap = true,
-                                )
                             }
                         }
 
@@ -5378,7 +5402,7 @@ private fun fetchOpenMapPlaceDetails(
         mergeWithOverpassTags(
             base = baseInfo ?: SelectedPlaceInfo(
                 title = fallbackTitle,
-                categoryLabel = "Lokasi OpenStreetMap",
+                categoryLabel = "Lokasi Peta",
                 fullAddress = "",
                 latitude = lat,
                 longitude = lon,
@@ -5587,7 +5611,7 @@ private fun formatOsmCategory(osmClass: String, osmValue: String, title: String)
         c == "highway" -> "Jalan Raya"
         v in listOf("suburb", "neighbourhood", "residential", "city", "town", "village") -> "Kawasan / Petempatan"
         v.isNotBlank() -> v.replace('_', ' ').replaceFirstChar { it.titlecase(Locale.getDefault()) }
-        else -> "Lokasi OpenStreetMap"
+        else -> "Lokasi Peta"
     }
 }
 

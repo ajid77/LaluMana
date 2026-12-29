@@ -496,7 +496,7 @@ fun SystematicMiniMenuDrawer(
                                 verticalArrangement = Arrangement.spacedBy(7.dp),
                             ) {
                                 Text(
-                                    text = "Gaya Peta OpenStreetMap",
+                                    text = "Tema Peta Navigasi",
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.Bold,
                                     softWrap = true,
@@ -564,13 +564,13 @@ fun SystematicMiniMenuDrawer(
                         }
 
                         SubMenuAccordionItem(
-                            title = "Peta Offline Malaysia (OSM) & Masjid",
-                            valueSummary = "${offlinePacks.size} pek peta | $offlineMosqueCount Masjid/Surau offline",
+                            title = "Data Masjid & Surau Luar Talian",
+                            valueSummary = "$offlineMosqueCount Masjid/Surau offline",
                             expanded = openOfflineMapSub,
                             onToggle = { openOfflineMapSub = !openOfflineMapSub },
                         ) {
                             Text(
-                                text = "Muat turun jubin peta vektor OpenStreetMap Malaysia serta pangkalan data lengkap Masjid, Surau & Musolla (termasuk surau taman & R&R) untuk kegunaan tanpa internet.",
+                                text = "Segerakkan pangkalan data lengkap Masjid, Surau & Musolla (termasuk surau taman & R&R) untuk carian tanpa internet.",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color(0xFF065F46),
                                 softWrap = true,
@@ -696,7 +696,7 @@ fun SystematicMiniMenuDrawer(
                             valueSummary = when {
                                 googleApiKeyDraft.trim().length >= 20 -> "Routes API v2 (Elak Jem) + Places Aktif"
                                 nativeGoogleOn -> "Google Geocoder Aktif (Tanpa API Key)"
-                                else -> "OSM + OSRM Sahaja"
+                                else -> "OSRM Sahaja (Percuma)"
                             },
                             expanded = openGoogleSearchSub,
                             onToggle = { openGoogleSearchSub = !openGoogleSearchSub },
@@ -829,61 +829,6 @@ fun SystematicMiniMenuDrawer(
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text("Lokasi Peribadi Saya ($privateCount persendirian)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = Color(0xFF5B21B6))
-                            }
-                        }
-
-                        SubMenuAccordionItem(
-                            title = "Sumbang Surau / Masjid ke OpenStreetMap",
-                            valueSummary = "$osmPoiCount disumbang | $osmPoiPending tertunda",
-                            expanded = openOsmPoiContribSub,
-                            onToggle = {
-                                openOsmPoiContribSub = !openOsmPoiContribSub
-                                osmPoiCount = OsmPrayerPoiContributor.readAll(context).size
-                                osmPoiPending = OsmPrayerPoiContributor.pendingCount(context)
-                            },
-                        ) {
-                            Text(
-                                text = "Bantu komuniti Muslim Malaysia memetakan Surau R&R, Surau Pejabat Kerajaan, Musolla Mall & Masjid secara percuma terus ke OpenStreetMap (OSM Notes) tanpa kunci API.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFF065F46),
-                                softWrap = true,
-                            )
-                            Button(
-                                onClick = {
-                                    onDismiss()
-                                    onEnableSatellitePinDrop()
-                                },
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF065F46)),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text("Buka Peta Satelit + Pin Manual untuk Lokasi POI", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                            }
-                            FilledTonalButton(
-                                onClick = {
-                                    onDismiss()
-                                    onOpenContributeOsmPoi()
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text("Sumbang Surau / Masjid pada GPS/Pin Semasa", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                            }
-                            if (osmPoiPending > 0) {
-                                OutlinedButton(
-                                    enabled = !syncingOsmPoiNotes,
-                                    onClick = {
-                                        syncingOsmPoiNotes = true
-                                        drawerScope.launch {
-                                            val (sent, failed) = OsmPrayerPoiContributor.syncPendingNotes(context)
-                                            syncingOsmPoiNotes = false
-                                            osmPoiCount = OsmPrayerPoiContributor.readAll(context).size
-                                            osmPoiPending = OsmPrayerPoiContributor.pendingCount(context)
-                                            onStatusBannerMessage("Nota POI OSM dihantar: $sent berjaya, $failed tertunda.")
-                                        }
-                                    },
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Text(if (syncingOsmPoiNotes) "Menghantar..." else "Hantar Semula $osmPoiPending Nota POI Tertunda", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                                }
                             }
                         }
 

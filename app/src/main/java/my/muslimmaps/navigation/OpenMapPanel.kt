@@ -99,6 +99,7 @@ fun OpenMapPanel(
     val latestTapPinCb by rememberUpdatedState(onMapTapForPin)
     val latestTrafficPinClick by rememberUpdatedState(onTrafficPinClick)
     val latestDetachedCb by rememberUpdatedState(onCameraDetachedChange)
+    val latestGpsLost by rememberUpdatedState(gpsSignalLost)
 
     var map by remember { mutableStateOf<GoogleMap?>(null) }
     var userCameraDetached by remember { mutableStateOf(false) }
@@ -145,8 +146,8 @@ fun OpenMapPanel(
                 ?: return@LaunchedEffect
             val cam = CameraPosition.Builder()
                 .target(LatLng(targetPt.latitude, targetPt.longitude))
-                .zoom(if (navigationActive) userCustomZoom.coerceIn(14.5f, 19.5f) else 15.6f)
-                .tilt(if (navigationActive) 50f else 0f)
+                .zoom(if (navigationActive) userCustomZoom.coerceIn(14.8f, 19.2f) else 15.6f)
+                .tilt(if (navigationActive) 64f else 0f)
                 .bearing(if (navigationActive) navigationBearing else 0f)
                 .build()
             ready.animateCamera(CameraUpdateFactory.newCameraPosition(cam), 500, null)
@@ -383,13 +384,14 @@ fun OpenMapPanel(
         }
     }
 
-    // Smooth Yellow 3D Car Marker + Camera Follow
+    // Feed GPS target into SmoothCarMotionEngine
     LaunchedEffect(
         map,
         navigationActive,
         navigationLocation,
         currentLocation,
         navigationBearing,
+        navigationSpeedKmh,
         carRollDegrees,
         carBraking,
         gpsSignalLost,
@@ -410,17 +412,20 @@ fun OpenMapPanel(
             if (navigationActive) {
                 userCameraDetached = false
                 latestDetachedCb?.invoke(false)
+                motionEngine.reset()
+            } else {
+                motionEngine.reset()
             }
         }
 
         if (navigationActive && targetPt != null && !carProjectionActive) {
-            val meshKey = ((carRollDegrees * 2f).toInt() * 31) + (if (carBraking) 1 else 0) + (if (gpsSignalLost) 2 else 0)
+            val meshKey = ((carRollDegrees * 2f).toInt() * 31) + (if (carBraking) 1 else 0)
             if (carMarker == null || lastCarBitmapKey != meshKey) {
                 lastCarBitmapKey = meshKey
                 val bmp = YellowCar3DPuck.renderBitmap(
                     sizePx = 148,
                     relativeHeadingDeg = 0f,
-                    tiltDeg = 54f,
+                    tiltDeg = 60f,
                     rollDeg = carRollDegrees,
                     braking = carBraking,
                 )
@@ -439,25 +444,49 @@ fun OpenMapPanel(
                     carMarker?.setIcon(desc)
                 }
             }
-            carMarker?.position = LatLng(targetPt.latitude, targetPt.longitude)
-            carMarker?.rotation = navigationBearing
 
-            if (!userCameraDetached) {
-                val cam = CameraPosition.Builder()
-                    .target(LatLng(targetPt.latitude, targetPt.longitude))
-                    .zoom(userCustomZoom.coerceIn(14.5f, 19.5f))
-                    .tilt(52f)
-                    .bearing(navigationBearing)
-                    .build()
-                ready.animateCamera(CameraUpdateFactory.newCameraPosition(cam), 450, null)
-            }
+            motionEngine.updateTarget(
+                lat = targetPt.latitude,
+                lon = targetPt.longitude,
+                bearingDeg = navigationBearing.toDouble(),
+                tiltDeg = 64.0,
+                zoom = userCustomZoom.coerceIn(14.8f, 19.2f).toDouble(),
+                rollDeg = carRollDegrees,
+                speedMps = navigationSpeedKmh / 3.6f,
+            )
         } else {
             carMarker?.remove()
             carMarker = null
         }
+    }
 
-        if (navigationActive && !userCameraDetached) {
-            delay(50)
+    // Smooth 30fps interpolation + 3D horizontal look-ahead camera
+    LaunchedEffect(map, navigationActive, carProjectionActive) {
+        val ready = map ?: return@LaunchedEffect
+        if (!navigationActive || carProjectionActive) return@LaunchedEffect
+        while (navigationActive && !carProjectionActive) {
+            if (motionEngine.step(System.nanoTime(), allowDeadReckoning = !latestGpsLost)) {
+                val lat = motionEngine.displayLat
+                val lon = motionEngine.displayLon
+                val brg = motionEngine.displayBearing
+                carMarker?.position = LatLng(lat, lon)
+                carMarker?.rotation = brg.toFloat()
+
+                if (!userCameraDetached) {
+                    val rad = Math.toRadians(brg)
+                    val cosLat = kotlin.math.cos(Math.toRadians(lat)).coerceAtLeast(0.2)
+                    val aheadLat = lat + (55.0 * kotlin.math.cos(rad)) / 111_320.0
+                    val aheadLon = lon + (55.0 * kotlin.math.sin(rad)) / (111_320.0 * cosLat)
+                    val cam = CameraPosition.Builder()
+                        .target(LatLng(aheadLat, aheadLon))
+                        .zoom(motionEngine.displayZoom.toFloat().coerceIn(14.8f, 19.2f))
+                        .tilt(motionEngine.displayTilt.toFloat().coerceIn(45f, 67f))
+                        .bearing(brg.toFloat())
+                        .build()
+                    ready.moveCamera(CameraUpdateFactory.newCameraPosition(cam))
+                }
+            }
+            delay(33L)
         }
     }
 
