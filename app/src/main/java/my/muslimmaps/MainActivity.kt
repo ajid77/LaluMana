@@ -2722,10 +2722,11 @@ private fun LaluManaHome(
                     )
                 }
 
-                LaunchedEffect(currentGpsLocation?.latitude, currentGpsLocation?.longitude, guidanceSnapshot.active, guidanceSnapshot.route?.destination) {
-                    currentGpsLocation?.let { loc ->
+                val weatherOrigin = guidanceSnapshot.currentLocation ?: location?.let { RoutePoint(it.latitude, it.longitude) }
+                LaunchedEffect(weatherOrigin?.latitude, weatherOrigin?.longitude, guidanceSnapshot.active, guidanceSnapshot.route?.destination) {
+                    weatherOrigin?.let { pt ->
                         my.muslimmaps.safety.CorridorWeatherChecker.refreshNonBlockingIfNeeded(
-                            here = RoutePoint(loc.latitude, loc.longitude),
+                            here = pt,
                             routeGeometry = guidanceSnapshot.route?.geometry.orEmpty(),
                             destinationPoint = if (guidanceSnapshot.active) guidanceSnapshot.route?.destination else null,
                         )
