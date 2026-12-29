@@ -159,6 +159,7 @@ internal class MuslimMapsCarScreen(carContext: CarContext) : Screen(carContext) 
         lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onCreate(owner: LifecycleOwner) {
                 mapRenderer.attach()
+                GuidanceState.observe(observer)
             }
 
             override fun onStart(owner: LifecycleOwner) {
@@ -179,11 +180,9 @@ internal class MuslimMapsCarScreen(carContext: CarContext) : Screen(carContext) 
                         }
                     })
                 }
-                GuidanceState.observe(observer)
             }
 
             override fun onStop(owner: LifecycleOwner) {
-                GuidanceState.remove(observer)
                 if (navReported && !GuidanceState.snapshot.active) {
                     runCatching { navManager.navigationEnded() }
                     navReported = false
@@ -192,6 +191,7 @@ internal class MuslimMapsCarScreen(carContext: CarContext) : Screen(carContext) 
             }
 
             override fun onDestroy(owner: LifecycleOwner) {
+                GuidanceState.remove(observer)
                 if (navReported) {
                     runCatching { navManager.navigationEnded() }
                     navReported = false

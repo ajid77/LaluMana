@@ -243,6 +243,27 @@ internal class SafetyVerifyCarScreen(
     private val onDone: () -> Unit,
 ) : Screen(carContext) {
 
+    private var dismissed = false
+    private val verifyObserver: (my.muslimmaps.navigation.GuidanceSnapshot) -> Unit = { snap ->
+        if (!dismissed && snap.safetyVerificationPrompt == null && screenManager.top === this) {
+            dismissed = true
+            onDone()
+            runCatching { screenManager.pop() }
+        }
+    }
+
+    init {
+        lifecycle.addObserver(object : androidx.lifecycle.DefaultLifecycleObserver {
+            override fun onStart(owner: androidx.lifecycle.LifecycleOwner) {
+                GuidanceState.observe(verifyObserver)
+            }
+
+            override fun onStop(owner: androidx.lifecycle.LifecycleOwner) {
+                GuidanceState.remove(verifyObserver)
+            }
+        })
+    }
+
     override fun onGetTemplate(): Template = SafeCarTemplates.safeScreenTemplate(
         screen = this,
         fallbackTitle = "Sahkan Data Alert",
@@ -250,6 +271,7 @@ internal class SafetyVerifyCarScreen(
         val yesAction = Action.Builder()
             .setTitle("Ya, Masih Ada")
             .setOnClickListener {
+                dismissed = true
                 MalaysiaSafetyAlertRepository.recordVerificationVote(carContext, alert.id, stillActive = true)
                 GuidanceState.dismissSafetyVerification()
                 runCatching { CarToast.makeText(carContext, "Terima kasih! Disahkan aktif.", CarToast.LENGTH_SHORT).show() }
@@ -261,6 +283,7 @@ internal class SafetyVerifyCarScreen(
         val noAction = Action.Builder()
             .setTitle("Sudah Dibaiki / Tiada")
             .setOnClickListener {
+                dismissed = true
                 MalaysiaSafetyAlertRepository.recordVerificationVote(carContext, alert.id, stillActive = false)
                 GuidanceState.dismissSafetyVerification()
                 runCatching { CarToast.makeText(carContext, "Rekod dikemas kini.", CarToast.LENGTH_SHORT).show() }

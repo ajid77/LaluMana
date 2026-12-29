@@ -627,15 +627,15 @@ class NavigationTrackingService : Service() {
         val accuracyMeters = if (fix.hasAccuracy()) fix.accuracy else 15f
         val isReliableGpsFix = accuracyMeters <= 65f
 
-        // Jika isyarat GPS lemah/hilang (mis. sel/Wi-Fi fallback > 75m), jangan kira sebagai tersasar (off-route)
-        if (isReliableGpsFix) {
+        // Benarkan pemulihan walaupun bacaan masih sederhana (<= 120m) selepas keluar dari bawah flyover
+        if (accuracyMeters <= 120f) {
             lastValidGpsElapsedMs = nowElapsed
             if (gpsSignalLostNotified) {
                 gpsSignalLostNotified = false
                 GuidanceState.setGpsSignalLost(false)
             }
-        } else if (accuracyMeters > 120f || gpsSignalLostNotified) {
-            // Elak kereta kuning melompat jauh ke tepi jalan semasa isyarat GPS terputus
+        } else {
+            // Elak kereta kuning melompat jauh ke tepi jalan semasa isyarat GPS sangat lemah (>120m)
             return
         }
 
@@ -839,6 +839,10 @@ class NavigationTrackingService : Service() {
                 runCatching {
                     val tg = android.media.ToneGenerator(android.media.AudioManager.STREAM_NOTIFICATION, 75)
                     tg.startTone(android.media.ToneGenerator.TONE_PROP_BEEP2, 220)
+                    serviceScope.launch {
+                        delay(350L)
+                        runCatching { tg.release() }
+                    }
                 }
                 speakInstruction(
                     "Amaran! Kurangkan kelajuan, ${alert.category.titleMs} di hadapan, had laju $limit kilometer sejam.",
@@ -1210,13 +1214,26 @@ class NavigationTrackingService : Service() {
             NavAudioMode.SILENT -> false
         }
         if (!shouldSpeak) return
-        val engine = tts ?: return
-        engine.language = Locale.UK
-        engine.setPitch(1.0f)
-        engine.setSpeechRate(1.0f)
-        requestNavAudioFocus()
-        val mode = if (doaInProgress) TextToSpeech.QUEUE_ADD else TextToSpeech.QUEUE_FLUSH
-        engine.speak(text, mode, null, utteranceId)
+        serviceScope.launch(Dispatchers.Main) {
+            val engine = tts ?: return@launch
+            runCatching {
+                val isMalay = utteranceId.startsWith("nav-safety-") ||
+                    text.startsWith("Perhatian!") ||
+                    text.startsWith("Amaran!")
+                if (isMalay) {
+                    val ms = Locale.forLanguageTag("ms-MY")
+                    val avail = engine.isLanguageAvailable(ms)
+                    engine.language = if (avail >= TextToSpeech.LANG_AVAILABLE) ms else Locale.UK
+                } else {
+                    engine.language = Locale.UK
+                }
+                engine.setPitch(1.0f)
+                engine.setSpeechRate(1.0f)
+                requestNavAudioFocus()
+                val mode = if (doaInProgress) TextToSpeech.QUEUE_ADD else TextToSpeech.QUEUE_FLUSH
+                engine.speak(text, mode, null, utteranceId)
+            }
+        }
     }
 
     private fun requestNavAudioFocus() {
