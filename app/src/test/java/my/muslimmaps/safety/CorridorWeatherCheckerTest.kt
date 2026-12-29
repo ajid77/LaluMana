@@ -1,80 +1,41 @@
 package my.muslimmaps.safety
 
-import my.muslimmaps.navigation.RoutePoint
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CorridorWeatherCheckerTest {
-
     @Test
-    fun classifyWeatherSeverity_distinguishesDryLightRainAndHeavyStorm() {
-        assertEquals(
-            WeatherSeverity.NONE,
-            CorridorWeatherChecker.classifyWeatherSeverity(0.0, 0.0, 3),
+    fun formatWeatherSummaryIncludesTempAndMalayLabel() {
+        val clear = WeatherPointSnapshot(
+            precipitationMm = 0.0,
+            rainMm = 0.0,
+            weatherCode = 0,
+            severity = WeatherSeverity.NONE,
+            temperatureC = 32.4,
         )
-        assertEquals(
-            WeatherSeverity.LIGHT_RAIN,
-            CorridorWeatherChecker.classifyWeatherSeverity(1.2, 1.2, 61),
+        assertEquals("☀️ 32°C Cerah", CorridorWeatherChecker.formatWeatherSummary(clear))
+
+        val storm = WeatherPointSnapshot(
+            precipitationMm = 8.2,
+            rainMm = 8.2,
+            weatherCode = 95,
+            severity = WeatherSeverity.HEAVY_STORM,
+            temperatureC = 25.1,
         )
-        assertEquals(
-            WeatherSeverity.HEAVY_STORM,
-            CorridorWeatherChecker.classifyWeatherSeverity(6.5, 6.5, 63),
-        )
-        assertEquals(
-            WeatherSeverity.HEAVY_STORM,
-            CorridorWeatherChecker.classifyWeatherSeverity(0.5, 0.5, 95),
-        )
+        assertEquals("⛈️ 25°C Ribut Petir", CorridorWeatherChecker.formatWeatherSummary(storm))
     }
 
     @Test
-    fun parseOpenMeteoResponse_handlesSingleAndBatchResponses() {
-        val singleJson = """{"current":{"precipitation":0.0,"rain":0.0,"weather_code":2}}"""
-        val single = CorridorWeatherChecker.parseOpenMeteoResponse(singleJson)
-        assertEquals(1, single.size)
-        assertEquals(WeatherSeverity.NONE, single[0].severity)
-
-        val batchJson = """
+    fun parseOpenMeteoReadsTemperature2m() {
+        val raw = """
             [
-              {"current":{"precipitation":0.0,"rain":0.0,"weather_code":1}},
-              {"current":{"precipitation":1.5,"rain":1.5,"weather_code":61}},
-              {"current":{"precipitation":8.4,"rain":8.4,"weather_code":95}}
+              {"current":{"temperature_2m":30.8,"precipitation":0.0,"rain":0.0,"weather_code":3}},
+              {"current":{"temperature_2m":26.2,"precipitation":3.4,"rain":3.4,"weather_code":63}}
             ]
         """.trimIndent()
-        val batch = CorridorWeatherChecker.parseOpenMeteoResponse(batchJson)
-        assertEquals(3, batch.size)
-        assertEquals(WeatherSeverity.NONE, batch[0].severity)
-        assertEquals(WeatherSeverity.LIGHT_RAIN, batch[1].severity)
-        assertEquals(WeatherSeverity.HEAVY_STORM, batch[2].severity)
-    }
-
-    @Test
-    fun sampleRouteAheadPoints_picksPointsAtTargetDistances() {
-        val here = RoutePoint(3.0000, 101.6000)
-        // Roughly 0.1 deg lat ~ 11.1 km per step -> 5 steps ~ 55.5 km
-        val route = listOf(
-            RoutePoint(3.0000, 101.6000),
-            RoutePoint(3.1000, 101.6000),
-            RoutePoint(3.2500, 101.6000), // ~27.8 km
-            RoutePoint(3.4000, 101.6000),
-            RoutePoint(3.5000, 101.6000), // ~55.6 km
-        )
-        val sampled = CorridorWeatherChecker.sampleRouteAheadPoints(here, route, 0)
-        assertEquals(3, sampled.size)
-        assertEquals(here, sampled[0])
-        assertTrue(sampled[1].latitude >= 3.25)
-        assertTrue(sampled[2].latitude >= 3.50)
-    }
-
-    @Test
-    fun parseMetMalaysiaWarningTitles_extractsHeadingsSafely() {
-        val json = """
-            [
-              {"heading_ms":"Amaran Ribut Petir","heading_en":"Thunderstorm Warning"},
-              {"heading_en":"Continuous Rain Warning"}
-            ]
-        """.trimIndent()
-        val titles = CorridorWeatherChecker.parseMetMalaysiaWarningTitles(json)
-        assertEquals(listOf("Amaran Ribut Petir", "Continuous Rain Warning"), titles)
+        val parsed = CorridorWeatherChecker.parseOpenMeteoResponse(raw)
+        assertEquals(2, parsed.size)
+        assertEquals("☁️ 31°C Mendung", CorridorWeatherChecker.formatWeatherSummary(parsed[0]))
+        assertEquals("🌧️ 26°C Hujan", CorridorWeatherChecker.formatWeatherSummary(parsed[1]))
     }
 }

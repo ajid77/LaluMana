@@ -423,7 +423,10 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
             appliedNightMode = nightNow
             runCatching {
                 map.setMapStyle(
-                    if (nightNow) MapStyleOptions.loadRawResourceStyle(carContext, R.raw.map_style_night) else null,
+                    MapStyleOptions.loadRawResourceStyle(
+                        carContext,
+                        if (nightNow) R.raw.map_style_night else R.raw.map_style_day,
+                    ),
                 )
             }
         }

@@ -385,7 +385,12 @@ object MalaysiaSafetyAlertRepository {
         nearestGeomIdx: Int,
         alreadyPromptedIds: Set<String>,
     ): Pair<ApproachingSafetyAlertBanner?, MalaysiaSafetyAlertPoint?> {
-        CorridorWeatherChecker.refreshNonBlockingIfNeeded(here, routeGeometry, nearestGeomIdx)
+        CorridorWeatherChecker.refreshNonBlockingIfNeeded(
+            here = here,
+            routeGeometry = routeGeometry,
+            startIndex = nearestGeomIdx,
+            destinationPoint = routeGeometry.lastOrNull(),
+        )
         val isRaining = CorridorWeatherChecker.isRainingInCorridor
         val alerts = loadAllActiveAlerts(context)
         if (alerts.isEmpty()) return null to null

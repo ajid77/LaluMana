@@ -172,7 +172,10 @@ fun OpenMapPanel(
         }
         if (lastAppliedNight != isNight) {
             ready.setMapStyle(
-                if (isNight) MapStyleOptions.loadRawResourceStyle(context, R.raw.map_style_night) else null,
+                MapStyleOptions.loadRawResourceStyle(
+                    context,
+                    if (isNight) R.raw.map_style_night else R.raw.map_style_day,
+                ),
             )
             lastAppliedNight = isNight
         }

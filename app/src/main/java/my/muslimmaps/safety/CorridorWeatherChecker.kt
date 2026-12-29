@@ -21,13 +21,13 @@ data class WeatherPointSnapshot(
     val rainMm: Double,
     val weatherCode: Int,
     val severity: WeatherSeverity,
+    val temperatureC: Double? = null,
 )
 
 /**
  * Pemeriksa Cuaca Hujan Koridor Masa Nyata Tanpa Kunci API:
- * 1. Open-Meteo (`api.open-meteo.com`): menyemak koordinat semasa pemandu dan titik +25 km / +50 km
- *    di hadapan laluan aktif dalam satu panggilan batch supaya amaran `WHEN_RAINING` (`FLOOD_PRONE_RAIN`)
- *    diaktifkan lebih awal sebelum pemandu memasuki zon ribut.
+ * 1. Open-Meteo (`api.open-meteo.com`): menyemak koordinat semasa pemandu, titik +25 km / +50 km
+ *    di hadapan laluan aktif, serta koordinat destinasi dalam satu panggilan batch.
  * 2. MET Malaysia (`api.data.gov.my/weather/warning`): menyemak buletin amaran cuaca rasmi terkini
  *    secara tidak menyekat dan selamat-gagal (*fail-safe*).
  */
@@ -36,7 +36,7 @@ object CorridorWeatherChecker {
     private const val IDLE_REFRESH_MS = 25 * 60_000L
     private const val FAILURE_RETRY_MS = 2 * 60_000L
     private const val MET_WARNING_REFRESH_MS = 20 * 60_000L
-    private const val USER_AGENT = "LaluMana/4.4.5 Android WeatherCheck"
+    private const val USER_AGENT = "LaluMana/5.8.0 Android WeatherCheck"
 
     @Volatile
     var isCurrentlyRainingNearDriver: Boolean = false
@@ -55,6 +55,14 @@ object CorridorWeatherChecker {
         private set
 
     @Volatile
+    var driverWeatherSummary: String? = null
+        private set
+
+    @Volatile
+    var destinationWeatherSummary: String? = null
+        private set
+
+    @Volatile
     var activeMetWarningCount: Int = 0
         private set
 
@@ -69,11 +77,28 @@ object CorridorWeatherChecker {
         get() = driverWeatherSeverity == WeatherSeverity.HEAVY_STORM ||
             routeAheadWeatherSeverity == WeatherSeverity.HEAVY_STORM
 
+    fun weatherBannerText(isNavigating: Boolean): String? {
+        val local = driverWeatherSummary
+        val dest = destinationWeatherSummary
+        return when {
+            isNavigating && !local.isNullOrBlank() && !dest.isNullOrBlank() ->
+                "📍 $local  →  🏁 $dest"
+            isNavigating && !dest.isNullOrBlank() ->
+                "🏁 Destinasi: $dest"
+            !local.isNullOrBlank() ->
+                "📍 $local"
+            else -> null
+        }
+    }
+
     @Volatile
     private var lastSuccessMs: Long = 0L
 
     @Volatile
     private var lastAttemptMs: Long = 0L
+
+    @Volatile
+    private var lastDestinationKey: String? = null
 
     @Volatile
     private var lastMetSuccessMs: Long = 0L
@@ -89,32 +114,52 @@ object CorridorWeatherChecker {
         here: RoutePoint?,
         routeGeometry: List<RoutePoint> = emptyList(),
         startIndex: Int = 0,
+        destinationPoint: RoutePoint? = null,
     ) {
         if (here == null) return
         val now = System.currentTimeMillis()
-        val hasActiveRoute = routeGeometry.size >= 2
+        val hasActiveRoute = routeGeometry.size >= 2 || destinationPoint != null
+        val destKey = destinationPoint?.let {
+            String.format(Locale.US, "%.3f,%.3f", it.latitude, it.longitude)
+        }
+        val destinationChanged = destKey != null && destKey != lastDestinationKey
         val minInterval = if (hasActiveRoute) ACTIVE_ROUTE_REFRESH_MS else IDLE_REFRESH_MS
-        val dueBySuccess = lastSuccessMs == 0L || (now - lastSuccessMs >= minInterval)
+        val dueBySuccess = lastSuccessMs == 0L || (now - lastSuccessMs >= minInterval) || destinationChanged
         val dueAfterFailure = now - lastAttemptMs >= FAILURE_RETRY_MS
         if (dueBySuccess && dueAfterFailure && busy.compareAndSet(false, true)) {
             lastAttemptMs = now
-            val samplePoints = sampleRouteAheadPoints(here, routeGeometry, startIndex)
+            val aheadPoints = sampleRouteAheadPoints(here, routeGeometry, startIndex)
+            val samplePoints = if (destinationPoint != null) {
+                aheadPoints + destinationPoint
+            } else {
+                aheadPoints
+            }
+            val hasDestSample = destinationPoint != null
             executor.execute {
                 try {
                     val latParam = samplePoints.joinToString(",") { String.format(Locale.US, "%.4f", it.latitude) }
                     val lonParam = samplePoints.joinToString(",") { String.format(Locale.US, "%.4f", it.longitude) }
                     val url = "https://api.open-meteo.com/v1/forecast?latitude=$latParam&longitude=$lonParam" +
-                        "&current=precipitation,rain,weather_code&timezone=Asia%2FKuala_Lumpur"
+                        "&current=temperature_2m,precipitation,rain,weather_code&timezone=Asia%2FKuala_Lumpur"
                     val body = fetchJson(url)
                     if (body != null) {
                         val snapshots = parseOpenMeteoResponse(body)
                         if (snapshots.isNotEmpty()) {
                             val driver = snapshots.first()
-                            val aheadMax = snapshots.drop(1).maxByOrNull { it.severity.ordinal }
+                            val destSnap = if (hasDestSample && snapshots.size >= 2) snapshots.last() else null
+                            val aheadList = if (hasDestSample && snapshots.size >= 2) {
+                                snapshots.drop(1).dropLast(1)
+                            } else {
+                                snapshots.drop(1)
+                            }
+                            val aheadMax = aheadList.maxByOrNull { it.severity.ordinal }
                             driverWeatherSeverity = driver.severity
                             isCurrentlyRainingNearDriver = driver.severity != WeatherSeverity.NONE
-                            routeAheadWeatherSeverity = aheadMax?.severity ?: WeatherSeverity.NONE
+                            routeAheadWeatherSeverity = aheadMax?.severity ?: destSnap?.severity ?: WeatherSeverity.NONE
                             isRainAheadOnRoute = routeAheadWeatherSeverity != WeatherSeverity.NONE
+                            driverWeatherSummary = formatWeatherSummary(driver)
+                            destinationWeatherSummary = destSnap?.let { formatWeatherSummary(it) }
+                            lastDestinationKey = destKey
                             lastSuccessMs = System.currentTimeMillis()
                         }
                     }
@@ -206,13 +251,40 @@ object CorridorWeatherChecker {
             val precip = cur.optDouble("precipitation", 0.0)
             val rain = cur.optDouble("rain", 0.0)
             val wCode = cur.optInt("weather_code", 0)
+            val tempC = if (cur.has("temperature_2m") && !cur.isNull("temperature_2m")) {
+                cur.optDouble("temperature_2m")
+            } else null
             WeatherPointSnapshot(
                 precipitationMm = precip,
                 rainMm = rain,
                 weatherCode = wCode,
                 severity = classifyWeatherSeverity(precip, rain, wCode),
+                temperatureC = tempC,
             )
         }
+    }
+
+    internal fun formatWeatherSummary(snapshot: WeatherPointSnapshot): String {
+        val (icon, label) = when {
+            snapshot.severity == WeatherSeverity.HEAVY_STORM || snapshot.weatherCode in 95..99 ->
+                "⛈️" to "Ribut Petir"
+            snapshot.weatherCode == 65 || snapshot.weatherCode == 82 ->
+                "🌧️" to "Hujan Lebat"
+            snapshot.severity == WeatherSeverity.LIGHT_RAIN || snapshot.weatherCode in 61..67 || snapshot.weatherCode in 80..81 ->
+                "🌧️" to "Hujan"
+            snapshot.weatherCode in 51..57 ->
+                "🌦️" to "Gerimis"
+            snapshot.weatherCode == 45 || snapshot.weatherCode == 48 ->
+                "🌫️" to "Berkabut"
+            snapshot.weatherCode == 3 ->
+                "☁️" to "Mendung"
+            snapshot.weatherCode in 1..2 ->
+                "🌤️" to "Berawan"
+            else ->
+                "☀️" to "Cerah"
+        }
+        val tempStr = snapshot.temperatureC?.let { "${Math.round(it)}°C " }.orEmpty()
+        return "$icon $tempStr$label".trim()
     }
 
     internal fun parseMetMalaysiaWarningTitles(jsonText: String): List<String> {

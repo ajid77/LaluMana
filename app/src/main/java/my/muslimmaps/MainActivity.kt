@@ -2722,6 +2722,33 @@ private fun LaluManaHome(
                     )
                 }
 
+                LaunchedEffect(currentGpsLocation?.latitude, currentGpsLocation?.longitude, guidanceSnapshot.active, guidanceSnapshot.route?.destination) {
+                    currentGpsLocation?.let { loc ->
+                        my.muslimmaps.safety.CorridorWeatherChecker.refreshNonBlockingIfNeeded(
+                            here = RoutePoint(loc.latitude, loc.longitude),
+                            routeGeometry = guidanceSnapshot.route?.geometry.orEmpty(),
+                            destinationPoint = if (guidanceSnapshot.active) guidanceSnapshot.route?.destination else null,
+                        )
+                    }
+                }
+                my.muslimmaps.safety.CorridorWeatherChecker.weatherBannerText(guidanceSnapshot.active)?.let { weatherText ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color(0xFF0F172A).copy(alpha = 0.78f),
+                        border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.22f)),
+                        shadowElevation = 2.dp,
+                    ) {
+                        Text(
+                            text = weatherText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+
                 guidanceSnapshot.suddenDecelerationAlert?.let { decelAlert ->
                     SuddenDeceleration500mOverlayBanner(alert = decelAlert)
                 }

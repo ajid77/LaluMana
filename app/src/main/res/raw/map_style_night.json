@@ -19,7 +19,17 @@
   {
     "featureType": "poi",
     "elementType": "labels.text.fill",
-    "stylers": [{ "color": "#d59563" }]
+    "stylers": [{ "color": "#64748B" }]
+  },
+  {
+    "featureType": "poi",
+    "elementType": "labels.icon",
+    "stylers": [{ "saturation": -70 }, { "lightness": -25 }]
+  },
+  {
+    "featureType": "administrative.neighborhood",
+    "elementType": "labels.text.fill",
+    "stylers": [{ "color": "#64748B" }]
   },
   {
     "featureType": "poi.park",
@@ -29,7 +39,7 @@
   {
     "featureType": "poi.park",
     "elementType": "labels.text.fill",
-    "stylers": [{ "color": "#6b9a76" }]
+    "stylers": [{ "color": "#557A60" }]
   },
   {
     "featureType": "road",

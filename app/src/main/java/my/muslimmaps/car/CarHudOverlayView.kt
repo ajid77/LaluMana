@@ -58,6 +58,7 @@ internal class CarHudOverlayView(
     private val doaMeaningText = TextView(context)
 
     private val statusBannerText = TextView(context)
+    private val weatherPillText = TextView(context)
     private val speedCard = LinearLayout(context)
     private val speedLimitSignBox = LinearLayout(context)
     private val speedValueText = TextView(context)
@@ -150,6 +151,28 @@ internal class CarHudOverlayView(
             LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT),
         )
         topLeftColumn.addView(qiblaPrayerRow)
+
+        weatherPillText.apply {
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, dpF(10f))
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            background = pillBg(
+                fillColor = Color.argb(198, 15, 23, 42),
+                strokeColor = Color.argb(70, 255, 255, 255),
+                radiusPx = dpF(10f),
+                strokePx = dp(1),
+            )
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            visibility = GONE
+        }
+        topLeftColumn.addView(
+            weatherPillText,
+            LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(4)
+            },
+        )
 
         doaCard.apply {
             orientation = LinearLayout.VERTICAL
@@ -437,6 +460,19 @@ internal class CarHudOverlayView(
 
         qiblaView.setLocation(locationPoint)
         refreshPrayerCountdown()
+
+        my.muslimmaps.safety.CorridorWeatherChecker.refreshNonBlockingIfNeeded(
+            here = locationPoint,
+            routeGeometry = snapshot.route?.geometry.orEmpty(),
+            destinationPoint = if (snapshot.active) snapshot.route?.destination else null,
+        )
+        val weatherLabel = my.muslimmaps.safety.CorridorWeatherChecker.weatherBannerText(snapshot.active)
+        if (!weatherLabel.isNullOrBlank()) {
+            weatherPillText.text = weatherLabel
+            weatherPillText.visibility = VISIBLE
+        } else {
+            weatherPillText.visibility = GONE
+        }
 
         doaCard.visibility = if (snapshot.active && snapshot.doaBannerActive) VISIBLE else GONE
 
