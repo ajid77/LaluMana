@@ -466,9 +466,22 @@ fun OpenMapPanel(
         if (!navigationActive || carProjectionActive) return@LaunchedEffect
         while (navigationActive && !carProjectionActive) {
             if (motionEngine.step(System.nanoTime(), allowDeadReckoning = !latestGpsLost)) {
-                val lat = motionEngine.displayLat
-                val lon = motionEngine.displayLon
-                val brg = motionEngine.displayBearing
+                var lat = motionEngine.displayLat
+                var lon = motionEngine.displayLon
+                var brg = motionEngine.displayBearing
+                val routeGeo = GuidanceState.snapshot.route?.geometry
+                if (!routeGeo.isNullOrEmpty()) {
+                    val polySnap = GeoMath.snapToPolyline(RoutePoint(lat, lon), routeGeo)
+                    if (polySnap != null && polySnap.crossTrackMeters <= 40.0) {
+                        lat = polySnap.snappedPoint.latitude
+                        lon = polySnap.snappedPoint.longitude
+                        brg = GeoMath.lerpAngleDegrees(
+                            brg,
+                            polySnap.segmentBearingDegrees.toDouble(),
+                            0.45,
+                        )
+                    }
+                }
                 carMarker?.position = LatLng(lat, lon)
                 carMarker?.rotation = brg.toFloat()
 

@@ -580,9 +580,22 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
             val snap = GuidanceState.snapshot
             if (map != null && snap.active) {
                 if (motionEngine.step(System.nanoTime(), allowDeadReckoning = !snap.gpsSignalLost)) {
-                    val lat = motionEngine.displayLat
-                    val lon = motionEngine.displayLon
-                    val brg = motionEngine.displayBearing
+                    var lat = motionEngine.displayLat
+                    var lon = motionEngine.displayLon
+                    var brg = motionEngine.displayBearing
+                    val routeGeo = snap.route?.geometry
+                    if (!routeGeo.isNullOrEmpty()) {
+                        val polySnap = my.muslimmaps.navigation.GeoMath.snapToPolyline(RoutePoint(lat, lon), routeGeo)
+                        if (polySnap != null && polySnap.crossTrackMeters <= 40.0) {
+                            lat = polySnap.snappedPoint.latitude
+                            lon = polySnap.snappedPoint.longitude
+                            brg = my.muslimmaps.navigation.GeoMath.lerpAngleDegrees(
+                                brg,
+                                polySnap.segmentBearingDegrees.toDouble(),
+                                0.45,
+                            )
+                        }
+                    }
                     carMarker?.position = LatLng(lat, lon)
                     carMarker?.rotation = brg.toFloat()
 

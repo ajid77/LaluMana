@@ -661,7 +661,7 @@ class NavigationTrackingService : Service() {
             offRouteFirstElapsedMs = 0L
         }
 
-        val displayPoint = if (snap != null && crossTrackDist <= 30.0 && accuracyMeters <= 45f) {
+        val displayPoint = if (snap != null && crossTrackDist <= 45.0 && accuracyMeters <= 80f) {
             snap.snappedPoint
         } else {
             rawHere
