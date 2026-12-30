@@ -2,6 +2,7 @@ package my.muslimmaps.navigation
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 import kotlin.math.asin
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -242,6 +243,137 @@ internal object GeoMath {
             crossTrackMeters = crossTrack,
             segmentIndex = segIdx,
             segmentBearingDegrees = segBearing,
+            remainingMeters = remMeters,
+        )
+    }
+
+    /**
+     * Mengunci koordinat kereta tepat di atas garisan jalan laluan aktif dengan mengambil kira
+     * arah pemanduan (heading) dan kesinambungan segmen (hintIndex), supaya kenderaan tidak
+     * tergelincir ke tepi jalan atau melompat melintang ke jejambat / bulatan / lorong bertentangan.
+     */
+    fun lockToRoutePolyline(
+        here: RoutePoint,
+        headingDeg: Double?,
+        geometry: List<RoutePoint>,
+        hintIndex: Int = 0,
+        maxLockMeters: Double = 95.0,
+    ): PolylineSnapResult? {
+        if (geometry.isEmpty()) return null
+        if (geometry.size == 1) {
+            val pt = geometry.first()
+            val dist = distanceMeters(here, pt)
+            return if (dist <= maxLockMeters) {
+                PolylineSnapResult(
+                    snappedPoint = pt,
+                    crossTrackMeters = dist,
+                    segmentIndex = 0,
+                    segmentBearingDegrees = (headingDeg ?: 0.0).toFloat(),
+                    remainingMeters = dist,
+                )
+            } else null
+        }
+
+        val cosLat = cos(Math.toRadians(here.latitude)).coerceAtLeast(0.2)
+        val metersPerLat = 111_320.0
+        val metersPerLon = 111_320.0 * cosLat
+        val lastSeg = geometry.lastIndex - 1
+        val validHeading = headingDeg?.takeIf { it.isFinite() }
+
+        fun resolveNonZeroBearing(segIdx: Int, dx: Double, dy: Double): Double {
+            if (dx * dx + dy * dy > 1e-4) {
+                return (Math.toDegrees(atan2(dx, dy)) + 360.0) % 360.0
+            }
+            for (step in 1..4) {
+                val fwd = segIdx + step
+                if (fwd <= lastSeg && distanceMeters(geometry[fwd], geometry[fwd + 1]) > 0.05) {
+                    return bearingDegrees(geometry[fwd], geometry[fwd + 1])
+                }
+                val back = segIdx - step
+                if (back >= 0 && distanceMeters(geometry[back], geometry[back + 1]) > 0.05) {
+                    return bearingDegrees(geometry[back], geometry[back + 1])
+                }
+            }
+            return validHeading ?: 0.0
+        }
+
+        class Candidate(
+            val segIdx: Int,
+            val point: RoutePoint,
+            val crossTrackMeters: Double,
+            val segBearingDeg: Double,
+            val angleDiffDeg: Double,
+            val effectiveCost: Double,
+        )
+
+        fun scanHeadingAware(startSeg: Int, endSegInclusive: Int): Candidate? {
+            var best: Candidate? = null
+            for (i in startSeg..endSegInclusive) {
+                val a = geometry[i]
+                val b = geometry[i + 1]
+                val ax = (a.longitude - here.longitude) * metersPerLon
+                val ay = (a.latitude - here.latitude) * metersPerLat
+                val bx = (b.longitude - here.longitude) * metersPerLon
+                val by = (b.latitude - here.latitude) * metersPerLat
+                val dx = bx - ax
+                val dy = by - ay
+                val lenSq = dx * dx + dy * dy
+                val t = if (lenSq > 1e-4) (-(ax * dx + ay * dy) / lenSq).coerceIn(0.0, 1.0) else 0.0
+                val px = ax + dx * t
+                val py = ay + dy * t
+                val dist = hypot(px, py)
+                val segBrg = resolveNonZeroBearing(i, dx, dy)
+                val angleDiff = if (validHeading != null) {
+                    abs(shortestSignedAngleDelta(segBrg, validHeading))
+                } else {
+                    0.0
+                }
+                val anglePenalty = (angleDiff / 180.0) * 48.0
+                val backtrackPenalty = if (hintIndex in 0..lastSeg && i < hintIndex - 2) 6.0 else 0.0
+                val cost = dist + anglePenalty + backtrackPenalty
+                if (best == null || cost < best.effectiveCost) {
+                    best = Candidate(
+                        segIdx = i,
+                        point = RoutePoint(
+                            latitude = a.latitude + (b.latitude - a.latitude) * t,
+                            longitude = a.longitude + (b.longitude - a.longitude) * t,
+                        ),
+                        crossTrackMeters = dist,
+                        segBearingDeg = segBrg,
+                        angleDiffDeg = angleDiff,
+                        effectiveCost = cost,
+                    )
+                }
+            }
+            return best
+        }
+
+        val localBest = if (hintIndex in 0..lastSeg) {
+            val lo = (hintIndex - 4).coerceAtLeast(0)
+            val hi = (hintIndex + 36).coerceAtMost(lastSeg)
+            scanHeadingAware(lo, hi)
+        } else null
+
+        val chosen = if (localBest != null && localBest.crossTrackMeters <= 55.0 && localBest.angleDiffDeg <= 115.0) {
+            localBest
+        } else {
+            scanHeadingAware(0, lastSeg) ?: return null
+        }
+
+        if (chosen.crossTrackMeters > maxLockMeters) return null
+
+        val segIdx = chosen.segIdx
+        val snapped = chosen.point
+        var remMeters = distanceMeters(snapped, geometry[segIdx + 1])
+        for (i in (segIdx + 1) until geometry.lastIndex) {
+            remMeters += distanceMeters(geometry[i], geometry[i + 1])
+        }
+
+        return PolylineSnapResult(
+            snappedPoint = snapped,
+            crossTrackMeters = chosen.crossTrackMeters,
+            segmentIndex = segIdx,
+            segmentBearingDegrees = chosen.segBearingDeg.toFloat(),
             remainingMeters = remMeters,
         )
     }

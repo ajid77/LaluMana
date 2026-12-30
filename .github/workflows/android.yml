@@ -92,6 +92,6 @@ jobs:
           gh release create "$TAG_NAME" \
             "LaluMana-${TAG_NAME}-release.apk" \
             "LaluMana-${TAG_NAME}-debug.apk" \
-            --title "LaluMana? ${TAG_NAME} — Google Maps SDK (Telefon & Android Auto)" \
-            --notes "Peralihan base map penuh kepada Google Maps SDK (3D Buildings, Indoor, Live Traffic, Mod Malam Maghrib/Syuruk, Satelit Hibrid), Ikon Kereta Kuning 3D, Amaran AWAS/AES 500m, dan kestabilan Android Auto / HeadUnit Reloaded." \
+            --title "LaluMana? ${TAG_NAME} — 100% Bebas Caj API & Kereta 3D Terkunci Atas Jalan (Telefon & Android Auto)" \
+            --notes "Keluaran ${TAG_NAME}: (1) Membuang sepenuhnya semua panggilan API berbayar Google Routes API v2 & Google Places API supaya 100% bebas caj Google Cloud (hanya menggunakan Maps SDK Android \$0.00 + penghalaan percuma OSRM & Valhalla + Android Geocoder). (2) Memperbetul unjuran skrin 3D YellowCar3DPuck (.flat(false), .anchor(0.5, 0.56)) serta menambah algoritma penguncian jalan berpandukan arah GeoMath.lockToRoutePolyline supaya kereta kuning 3D sentiasa melekat tepat di atas jalan raya pada Android Phone dan Android Auto / HeadUnit Reloaded." \
             || gh release upload "$TAG_NAME" "LaluMana-${TAG_NAME}-release.apk" "LaluMana-${TAG_NAME}-debug.apk" --clobber

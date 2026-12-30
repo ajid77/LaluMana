@@ -49,6 +49,7 @@ import kotlinx.coroutines.launch
 import my.muslimmaps.R
 import my.muslimmaps.mosque.NearbyPrayerPlace
 import my.muslimmaps.mosque.NearbyPrayerPlacesRepository
+import my.muslimmaps.navigation.GeoMath
 import my.muslimmaps.navigation.GuidanceSnapshot
 import my.muslimmaps.navigation.GuidanceState
 import my.muslimmaps.navigation.RoutePlan
@@ -95,6 +96,8 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
     private var appliedSatellite: Boolean? = null
     private var lastCarBitmapKey: Int = Int.MIN_VALUE
     private var carMarker: Marker? = null
+    private var lastVisualRouteRef: RoutePlan? = null
+    private var lastVisualRouteSegIdx: Int = 0
 
     private val overlayPolylines = mutableListOf<Polyline>()
     private val overlayMarkers = mutableListOf<Marker>()
@@ -694,23 +697,61 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
                     var lat = motionEngine.displayLat
                     var lon = motionEngine.displayLon
                     var brg = motionEngine.displayBearing
-                    val routeGeo = snap.route?.geometry
+                    val activeRoute = snap.route
+                    if (activeRoute !== lastVisualRouteRef) {
+                        lastVisualRouteRef = activeRoute
+                        lastVisualRouteSegIdx = 0
+                    }
+                    val routeGeo = activeRoute?.geometry
                     if (!routeGeo.isNullOrEmpty()) {
-                        val polySnap = my.muslimmaps.navigation.GeoMath.snapToPolyline(RoutePoint(lat, lon), routeGeo)
-                        if (polySnap != null && polySnap.crossTrackMeters <= 40.0) {
+                        val polySnap = GeoMath.lockToRoutePolyline(
+                            here = RoutePoint(lat, lon),
+                            headingDeg = brg,
+                            geometry = routeGeo,
+                            hintIndex = lastVisualRouteSegIdx,
+                            maxLockMeters = 100.0,
+                        )
+                        if (polySnap != null) {
                             lat = polySnap.snappedPoint.latitude
                             lon = polySnap.snappedPoint.longitude
-                            brg = my.muslimmaps.navigation.GeoMath.lerpAngleDegrees(
+                            lastVisualRouteSegIdx = polySnap.segmentIndex
+                            brg = GeoMath.lerpAngleDegrees(
                                 brg,
                                 polySnap.segmentBearingDegrees.toDouble(),
-                                0.45,
+                                0.72,
                             )
                         }
                     }
-                    carMarker?.position = LatLng(lat, lon)
-                    carMarker?.rotation = brg.toFloat()
 
-                    if (!isPanMode && !isCameraDetachedByGesture) {
+                    val followCam = !isPanMode && !isCameraDetachedByGesture
+                    val camBearing = if (followCam) brg.toFloat() else map.cameraPosition.bearing
+                    val camTilt = if (followCam) {
+                        motionEngine.displayTilt.toFloat().coerceIn(45f, 67f)
+                    } else {
+                        map.cameraPosition.tilt.coerceIn(0f, 67f)
+                    }
+                    val relHeading = GeoMath.shortestSignedAngleDelta(camBearing.toDouble(), brg).toFloat()
+                    val desiredKey = YellowCar3DPuck.quantizeAngleKey(
+                        sizePx = 148,
+                        relativeHeadingDeg = relHeading,
+                        tiltDeg = camTilt,
+                        rollDeg = snap.carRollDegrees,
+                        braking = snap.isBraking,
+                    )
+                    if (carMarker != null && lastCarBitmapKey != desiredKey) {
+                        val (renderedKey, bmp) = YellowCar3DPuck.getOrRenderCachedBitmap(
+                            sizePx = 148,
+                            relativeHeadingDeg = relHeading,
+                            tiltDeg = camTilt,
+                            rollDeg = snap.carRollDegrees,
+                            braking = snap.isBraking,
+                        )
+                        lastCarBitmapKey = renderedKey
+                        carMarker?.setIcon(BitmapDescriptorFactory.fromBitmap(bmp))
+                    }
+                    carMarker?.position = LatLng(lat, lon)
+
+                    if (followCam) {
                         val rad = Math.toRadians(brg)
                         val cosLat = kotlin.math.cos(Math.toRadians(lat)).coerceAtLeast(0.2)
                         val aheadLat = lat + (55.0 * kotlin.math.cos(rad)) / 111_320.0
@@ -719,7 +760,7 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
                             val cam = CameraPosition.Builder()
                                 .target(LatLng(aheadLat, aheadLon))
                                 .zoom(motionEngine.displayZoom.toFloat().coerceIn(15.0f, 19.0f))
-                                .tilt(motionEngine.displayTilt.toFloat().coerceIn(45f, 67f))
+                                .tilt(camTilt)
                                 .bearing(brg.toFloat())
                                 .build()
                             map.moveCamera(CameraUpdateFactory.newCameraPosition(cam))
@@ -735,25 +776,64 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
         val map = carMap ?: return
         val pos = snapshot.currentLocation
         if (snapshot.active && pos != null) {
-            val meshKey = ((snapshot.carRollDegrees * 2f).toInt() * 31) + (if (snapshot.isBraking) 1 else 0)
-            if (carMarker == null || lastCarBitmapKey != meshKey) {
-                lastCarBitmapKey = meshKey
-                val bmp = YellowCar3DPuck.renderBitmap(
+            val activeRoute = snapshot.route
+            if (activeRoute !== lastVisualRouteRef) {
+                lastVisualRouteRef = activeRoute
+                lastVisualRouteSegIdx = 0
+            }
+            var snappedLat = pos.latitude
+            var snappedLon = pos.longitude
+            var snappedBrg = snapshot.bearingDegrees.toDouble()
+            val routeGeo = activeRoute?.geometry
+            if (!routeGeo.isNullOrEmpty()) {
+                val polySnap = GeoMath.lockToRoutePolyline(
+                    here = pos,
+                    headingDeg = snappedBrg,
+                    geometry = routeGeo,
+                    hintIndex = lastVisualRouteSegIdx,
+                    maxLockMeters = 100.0,
+                )
+                if (polySnap != null) {
+                    snappedLat = polySnap.snappedPoint.latitude
+                    snappedLon = polySnap.snappedPoint.longitude
+                    lastVisualRouteSegIdx = polySnap.segmentIndex
+                    snappedBrg = GeoMath.lerpAngleDegrees(
+                        snappedBrg,
+                        polySnap.segmentBearingDegrees.toDouble(),
+                        0.72,
+                    )
+                }
+            }
+
+            val followCam = !isPanMode && !isCameraDetachedByGesture
+            val camBearing = if (followCam) snappedBrg.toFloat() else map.cameraPosition.bearing
+            val camTilt = if (followCam) 64f else map.cameraPosition.tilt.coerceIn(0f, 67f)
+            val relHeading = GeoMath.shortestSignedAngleDelta(camBearing.toDouble(), snappedBrg).toFloat()
+            val desiredKey = YellowCar3DPuck.quantizeAngleKey(
+                sizePx = 148,
+                relativeHeadingDeg = relHeading,
+                tiltDeg = camTilt,
+                rollDeg = snapshot.carRollDegrees,
+                braking = snapshot.isBraking,
+            )
+            if (carMarker == null || lastCarBitmapKey != desiredKey) {
+                val (renderedKey, bmp) = YellowCar3DPuck.getOrRenderCachedBitmap(
                     sizePx = 148,
-                    relativeHeadingDeg = 0f,
-                    tiltDeg = 60f,
+                    relativeHeadingDeg = relHeading,
+                    tiltDeg = camTilt,
                     rollDeg = snapshot.carRollDegrees,
                     braking = snapshot.isBraking,
                 )
+                lastCarBitmapKey = renderedKey
                 val desc = BitmapDescriptorFactory.fromBitmap(bmp)
                 if (carMarker == null) {
                     carMarker = map.addMarker(
                         MarkerOptions()
-                            .position(LatLng(pos.latitude, pos.longitude))
+                            .position(LatLng(snappedLat, snappedLon))
                             .icon(desc)
-                            .anchor(0.5f, 0.5f)
-                            .flat(true)
-                            .rotation(snapshot.bearingDegrees)
+                            .anchor(0.5f, 0.56f)
+                            .flat(false)
+                            .rotation(0f)
                             .zIndex(12f),
                     )
                 } else {
@@ -761,9 +841,9 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
                 }
             }
             motionEngine.updateTarget(
-                lat = pos.latitude,
-                lon = pos.longitude,
-                bearingDeg = snapshot.bearingDegrees.toDouble(),
+                lat = snappedLat,
+                lon = snappedLon,
+                bearingDeg = snappedBrg,
                 tiltDeg = 64.0,
                 zoom = 17.2,
                 rollDeg = snapshot.carRollDegrees,
@@ -774,6 +854,8 @@ internal class CarMapRenderer(private val carContext: CarContext) : SurfaceCallb
         } else {
             mainHandler.removeCallbacks(carMotionTicker)
             motionEngine.reset()
+            lastVisualRouteRef = null
+            lastVisualRouteSegIdx = 0
             carMarker?.remove()
             carMarker = null
         }

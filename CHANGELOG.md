@@ -1,8 +1,18 @@
 # Nota Keluaran LaluMana?
 
-## 6.0.0 (Keluaran Semasa — `versionCode 600`)
+## 6.1.0 (Keluaran Semasa — `versionCode 610`)
 
-Keluaran asas baharu (**v6.0.0**) berasaskan **Google Maps SDK** sepenuhnya untuk **Android Phone** dan **Android Auto / HeadUnit Reloaded (HUR)**; semua sejarah keluaran pra-`v6.0.0` telah diarkibkan/dipadam.
+- **100% Bebas Caj API Berbayar Google Cloud (`$0.00`):** Membuang sepenuhnya modul berbayar `GoogleRoutesV2Client` (Google Routes API v2 `TRAFFIC_AWARE_OPTIMAL`) dan panggilan `queryGooglePlacesApi` (Google Places Text Search) berserta kotak input BYOK API key di dalam menu, serta membersihkan baki kunci lama daripada `SharedPreferences` peranti secara automatik. Aplikasi kini bergantung sepenuhnya pada **Maps SDK for Android** (`$0.00` peta asas) + penghalaan percuma **OSRM & Valhalla** + lapisan trafik laluan aktif & **Android Geocoder** percuma.
+- **Unjuran 3D Sebenar & Kunci Tayar Di Atas Jalan Raya (Telefon & Android Auto / HUR):**
+  - Menukar marker [`YellowCar3DPuck`](app/src/main/java/my/muslimmaps/navigation/YellowCar3DPuck.kt) kepada mod unjuran skrin 3D sebenar (`.flat(false)`, `.rotation(0f)`, `.anchor(0.5f, 0.56f)` tepat pada pusat sentuhan 4 tayar) menggunakan sudut kamera relatif (`relativeHeadingDeg`) dan kecondongan `tiltDeg` supaya kereta tidak dipenyek dua kali atau terpusing melintang di atas jalan.
+  - Menambah algoritma [`GeoMath.lockToRoutePolyline`](app/src/main/java/my/muslimmaps/navigation/NavigationRuntime.kt) berpandukan arah pemanduan (*heading-aware*) dan kesinambungan segmen bagi mengelakkan kereta melompat ke jejambat melintang (*flyover*), bulatan, atau lorong bertentangan.
+  - Meluaskan toleransi penguncian jalan sehingga `95 m – 100 m` dalam `NavigationTrackingService`, `CarInProcessNavigator`, `OpenMapPanel`, dan `CarMapRenderer` supaya kereta kekal stabil di atas jalan walaupun berlaku herotan isyarat GPS bandar, sambil mengekalkan pengesanan *off-route reroute* pantas pada koordinat GPS asal.
+
+---
+
+## 6.0.0 (`versionCode 600`)
+
+Keluaran asas (**v6.0.0**) berasaskan **Google Maps SDK** sepenuhnya untuk **Android Phone** dan **Android Auto / HeadUnit Reloaded (HUR)**; semua sejarah keluaran pra-`v6.0.0` telah diarkibkan/dipadam.
 
 ### Peta 3D, Navigasi & Panduan Lorong
 - **Google Maps SDK Penuh (Telefon & Android Auto):** Menyokong bangunan 3D (`isBuildingsEnabled`), pelan dalaman (`isIndoorEnabled`), mod Satelit Hibrid, serta peralihan mod malam automatik mengikut waktu **Maghrib–Syuruk** tempatan Malaysia.

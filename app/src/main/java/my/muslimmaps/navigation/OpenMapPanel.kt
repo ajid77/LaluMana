@@ -100,6 +100,8 @@ fun OpenMapPanel(
     val latestTrafficPinClick by rememberUpdatedState(onTrafficPinClick)
     val latestDetachedCb by rememberUpdatedState(onCameraDetachedChange)
     val latestGpsLost by rememberUpdatedState(gpsSignalLost)
+    val latestCarRoll by rememberUpdatedState(carRollDegrees)
+    val latestCarBraking by rememberUpdatedState(carBraking)
 
     var map by remember { mutableStateOf<GoogleMap?>(null) }
     var userCameraDetached by remember { mutableStateOf(false) }
@@ -116,6 +118,8 @@ fun OpenMapPanel(
     val overlayCircles = remember { mutableListOf<Circle>() }
     var carMarker by remember { mutableStateOf<Marker?>(null) }
     var lastCarBitmapKey by remember { mutableIntStateOf(Int.MIN_VALUE) }
+    var lastVisualRouteRef by remember { mutableStateOf<RoutePlan?>(null) }
+    var lastVisualRouteSegIdx by remember { mutableIntStateOf(0) }
     val badgeCache = remember { HashMap<String, BitmapDescriptor>() }
 
     DisposableEffect(lifecycleOwner, mapView) {
@@ -422,25 +426,63 @@ fun OpenMapPanel(
         }
 
         if (navigationActive && targetPt != null && !carProjectionActive) {
-            val meshKey = ((carRollDegrees * 2f).toInt() * 31) + (if (carBraking) 1 else 0)
-            if (carMarker == null || lastCarBitmapKey != meshKey) {
-                lastCarBitmapKey = meshKey
-                val bmp = YellowCar3DPuck.renderBitmap(
+            val activeRoute = GuidanceState.snapshot.route
+            if (activeRoute !== lastVisualRouteRef) {
+                lastVisualRouteRef = activeRoute
+                lastVisualRouteSegIdx = 0
+            }
+            var snappedLat = targetPt.latitude
+            var snappedLon = targetPt.longitude
+            var snappedBrg = navigationBearing.toDouble()
+            val routeGeo = activeRoute?.geometry
+            if (!routeGeo.isNullOrEmpty()) {
+                val polySnap = GeoMath.lockToRoutePolyline(
+                    here = targetPt,
+                    headingDeg = snappedBrg,
+                    geometry = routeGeo,
+                    hintIndex = lastVisualRouteSegIdx,
+                    maxLockMeters = 100.0,
+                )
+                if (polySnap != null) {
+                    snappedLat = polySnap.snappedPoint.latitude
+                    snappedLon = polySnap.snappedPoint.longitude
+                    lastVisualRouteSegIdx = polySnap.segmentIndex
+                    snappedBrg = GeoMath.lerpAngleDegrees(
+                        snappedBrg,
+                        polySnap.segmentBearingDegrees.toDouble(),
+                        0.72,
+                    )
+                }
+            }
+
+            val camBearing = if (!userCameraDetached) snappedBrg.toFloat() else ready.cameraPosition.bearing
+            val camTilt = if (!userCameraDetached) 64f else ready.cameraPosition.tilt.coerceIn(0f, 67f)
+            val relHeading = GeoMath.shortestSignedAngleDelta(camBearing.toDouble(), snappedBrg).toFloat()
+            val desiredKey = YellowCar3DPuck.quantizeAngleKey(
+                sizePx = 148,
+                relativeHeadingDeg = relHeading,
+                tiltDeg = camTilt,
+                rollDeg = carRollDegrees,
+                braking = carBraking,
+            )
+            if (carMarker == null || lastCarBitmapKey != desiredKey) {
+                val (renderedKey, bmp) = YellowCar3DPuck.getOrRenderCachedBitmap(
                     sizePx = 148,
-                    relativeHeadingDeg = 0f,
-                    tiltDeg = 60f,
+                    relativeHeadingDeg = relHeading,
+                    tiltDeg = camTilt,
                     rollDeg = carRollDegrees,
                     braking = carBraking,
                 )
+                lastCarBitmapKey = renderedKey
                 val desc = BitmapDescriptorFactory.fromBitmap(bmp)
                 if (carMarker == null) {
                     carMarker = ready.addMarker(
                         MarkerOptions()
-                            .position(LatLng(targetPt.latitude, targetPt.longitude))
+                            .position(LatLng(snappedLat, snappedLon))
                             .icon(desc)
-                            .anchor(0.5f, 0.5f)
-                            .flat(true)
-                            .rotation(navigationBearing)
+                            .anchor(0.5f, 0.56f)
+                            .flat(false)
+                            .rotation(0f)
                             .zIndex(12f),
                     )
                 } else {
@@ -449,9 +491,9 @@ fun OpenMapPanel(
             }
 
             motionEngine.updateTarget(
-                lat = targetPt.latitude,
-                lon = targetPt.longitude,
-                bearingDeg = navigationBearing.toDouble(),
+                lat = snappedLat,
+                lon = snappedLon,
+                bearingDeg = snappedBrg,
                 tiltDeg = 64.0,
                 zoom = userCustomZoom.coerceIn(14.8f, 19.2f).toDouble(),
                 rollDeg = carRollDegrees,
@@ -463,7 +505,7 @@ fun OpenMapPanel(
         }
     }
 
-    // Smooth 30fps interpolation + 3D horizontal look-ahead camera
+    // Smooth 30fps interpolation + 3D horizontal look-ahead camera + strict road-centerline lock
     LaunchedEffect(map, navigationActive, carProjectionActive) {
         val ready = map ?: return@LaunchedEffect
         if (!navigationActive || carProjectionActive) return@LaunchedEffect
@@ -472,23 +514,61 @@ fun OpenMapPanel(
                 var lat = motionEngine.displayLat
                 var lon = motionEngine.displayLon
                 var brg = motionEngine.displayBearing
-                val routeGeo = GuidanceState.snapshot.route?.geometry
+                val activeRoute = GuidanceState.snapshot.route
+                if (activeRoute !== lastVisualRouteRef) {
+                    lastVisualRouteRef = activeRoute
+                    lastVisualRouteSegIdx = 0
+                }
+                val routeGeo = activeRoute?.geometry
                 if (!routeGeo.isNullOrEmpty()) {
-                    val polySnap = GeoMath.snapToPolyline(RoutePoint(lat, lon), routeGeo)
-                    if (polySnap != null && polySnap.crossTrackMeters <= 40.0) {
+                    val polySnap = GeoMath.lockToRoutePolyline(
+                        here = RoutePoint(lat, lon),
+                        headingDeg = brg,
+                        geometry = routeGeo,
+                        hintIndex = lastVisualRouteSegIdx,
+                        maxLockMeters = 100.0,
+                    )
+                    if (polySnap != null) {
                         lat = polySnap.snappedPoint.latitude
                         lon = polySnap.snappedPoint.longitude
+                        lastVisualRouteSegIdx = polySnap.segmentIndex
                         brg = GeoMath.lerpAngleDegrees(
                             brg,
                             polySnap.segmentBearingDegrees.toDouble(),
-                            0.45,
+                            0.72,
                         )
                     }
                 }
-                carMarker?.position = LatLng(lat, lon)
-                carMarker?.rotation = brg.toFloat()
 
-                if (!userCameraDetached) {
+                val followCam = !userCameraDetached
+                val camBearing = if (followCam) brg.toFloat() else ready.cameraPosition.bearing
+                val camTilt = if (followCam) {
+                    motionEngine.displayTilt.toFloat().coerceIn(45f, 67f)
+                } else {
+                    ready.cameraPosition.tilt.coerceIn(0f, 67f)
+                }
+                val relHeading = GeoMath.shortestSignedAngleDelta(camBearing.toDouble(), brg).toFloat()
+                val desiredKey = YellowCar3DPuck.quantizeAngleKey(
+                    sizePx = 148,
+                    relativeHeadingDeg = relHeading,
+                    tiltDeg = camTilt,
+                    rollDeg = latestCarRoll,
+                    braking = latestCarBraking,
+                )
+                if (carMarker != null && lastCarBitmapKey != desiredKey) {
+                    val (renderedKey, bmp) = YellowCar3DPuck.getOrRenderCachedBitmap(
+                        sizePx = 148,
+                        relativeHeadingDeg = relHeading,
+                        tiltDeg = camTilt,
+                        rollDeg = latestCarRoll,
+                        braking = latestCarBraking,
+                    )
+                    lastCarBitmapKey = renderedKey
+                    carMarker?.setIcon(BitmapDescriptorFactory.fromBitmap(bmp))
+                }
+                carMarker?.position = LatLng(lat, lon)
+
+                if (followCam) {
                     val rad = Math.toRadians(brg)
                     val cosLat = kotlin.math.cos(Math.toRadians(lat)).coerceAtLeast(0.2)
                     val aheadLat = lat + (55.0 * kotlin.math.cos(rad)) / 111_320.0
@@ -496,7 +576,7 @@ fun OpenMapPanel(
                     val cam = CameraPosition.Builder()
                         .target(LatLng(aheadLat, aheadLon))
                         .zoom(motionEngine.displayZoom.toFloat().coerceIn(14.8f, 19.2f))
-                        .tilt(motionEngine.displayTilt.toFloat().coerceIn(45f, 67f))
+                        .tilt(camTilt)
                         .bearing(brg.toFloat())
                         .build()
                     ready.moveCamera(CameraUpdateFactory.newCameraPosition(cam))

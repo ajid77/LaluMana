@@ -47,7 +47,6 @@ import my.muslimmaps.safety.MalaysiaSafetyAlertRepository
 import my.muslimmaps.safety.SafetyVerificationPrompt
 import my.muslimmaps.safety.WeatherSeverity
 import my.muslimmaps.traffic.GoogleLiveTrafficRepository
-import my.muslimmaps.traffic.GoogleRoutesV2Client
 import java.util.Locale
 
 class NavigationTrackingService : Service() {
@@ -661,7 +660,21 @@ class NavigationTrackingService : Service() {
             }
         }
 
-        val snap = GeoMath.snapToPolyline(rawHere, route.geometry, lastMatchedSegmentIndex)
+        val speedMps = if (fix.hasSpeed()) fix.speed.coerceAtLeast(0f) else 0f
+        val speedKmh = speedMps * 3.6f
+        val headingHint = when {
+            fix.hasBearing() && speedKmh >= 6.0f -> fix.bearing.toDouble()
+            lastBearingDeg != null -> lastBearingDeg!!.toDouble()
+            else -> null
+        }
+
+        val snap = GeoMath.lockToRoutePolyline(
+            here = rawHere,
+            headingDeg = headingHint,
+            geometry = route.geometry,
+            hintIndex = lastMatchedSegmentIndex,
+            maxLockMeters = 95.0,
+        ) ?: GeoMath.snapToPolyline(rawHere, route.geometry, lastMatchedSegmentIndex)
         val nearestGeometry = snap?.segmentIndex ?: if (route.geometry.isNotEmpty()) {
             route.geometry.indices.minByOrNull { GeoMath.distanceMeters(rawHere, route.geometry[it]) } ?: 0
         } else 0
@@ -671,9 +684,6 @@ class NavigationTrackingService : Service() {
         if (!isRerouting && nowWallMs - lastRerouteMillis > 12_000L) {
             checkMandatoryHazardAheadAndReroute(rawHere, route, nearestGeometry)
         }
-
-        val speedMps = if (fix.hasSpeed()) fix.speed.coerceAtLeast(0f) else 0f
-        val speedKmh = speedMps * 3.6f
 
         // Re-route Segera v1.4.0 sejurus kenderaan menukar arah (> 50 darjah menyimpang) atau keluar jalan (> 26m/36m)
         val crossTrackDist = snap?.crossTrackMeters ?: 0.0
@@ -703,7 +713,7 @@ class NavigationTrackingService : Service() {
             offRouteFirstElapsedMs = 0L
         }
 
-        val displayPoint = if (snap != null && crossTrackDist <= 45.0 && accuracyMeters <= 80f) {
+        val displayPoint = if (snap != null && crossTrackDist <= 95.0 && accuracyMeters <= 120f) {
             snap.snappedPoint
         } else {
             rawHere
@@ -734,16 +744,17 @@ class NavigationTrackingService : Service() {
             ratioDuration.coerceAtLeast((remainingMeters / 11.5).toLong())
         }
 
-        // Haluskan arah (bearing) ala Waze: lekat ke arah jalan apabila berada atas laluan dan pegun apabila berhenti
+        // Kunci arah (bearing) selari dengan lorong jalan apabila berada di atas laluan aktif
         val rawBearing = when {
-            snap != null && crossTrackDist <= 22.0 -> {
+            turnedAwayFromRoute && fix.hasBearing() -> fix.bearing
+            snap != null && crossTrackDist <= 65.0 -> {
                 val segDeg = snap.segmentBearingDegrees
-                if (fix.hasBearing() && speedMps > 3.0f) {
+                if (fix.hasBearing() && speedMps > 3.5f) {
                     val diff = kotlin.math.abs(GeoMath.shortestSignedAngleDelta(segDeg.toDouble(), fix.bearing.toDouble()))
-                    if (diff < 38.0) {
-                        GeoMath.lerpAngleDegrees(segDeg.toDouble(), fix.bearing.toDouble(), 0.35).toFloat()
+                    if (diff < 28.0) {
+                        GeoMath.lerpAngleDegrees(segDeg.toDouble(), fix.bearing.toDouble(), 0.20).toFloat()
                     } else {
-                        fix.bearing
+                        segDeg
                     }
                 } else {
                     segDeg
@@ -755,7 +766,7 @@ class NavigationTrackingService : Service() {
         }
 
         val prevBearing = lastBearingDeg ?: rawBearing
-        val bearing = if (speedMps in 0.01f..1.8f && lastBearingDeg != null && crossTrackDist <= 28.0) {
+        val bearing = if (speedMps in 0.01f..1.8f && lastBearingDeg != null && crossTrackDist <= 65.0) {
             prevBearing
         } else {
             GeoMath.lerpAngleDegrees(prevBearing.toDouble(), rawBearing.toDouble(), 0.55).toFloat()
@@ -983,7 +994,7 @@ class NavigationTrackingService : Service() {
             )
         )
 
-        val trafficRecheckIntervalMs = if (GoogleRoutesV2Client.isConfigured()) 90_000L else 120_000L
+        val trafficRecheckIntervalMs = 120_000L
         if (old.liveTrafficOverlayOn && !isRerouting && !isRecheckingTraffic &&
             remainingMeters > 1_500.0 && nowWallMs - lastTrafficRecheckMillis > trafficRecheckIntervalMs
         ) {
@@ -997,7 +1008,6 @@ class NavigationTrackingService : Service() {
                     val upgraded = recheck?.upgradedPlan
                     val fasterDetours = if (
                         recheck != null &&
-                        GoogleRoutesV2Client.isConfigured() &&
                         !route.isPrayerStopRoute &&
                         (upgraded?.trafficGrade == LiveTrafficGrade.HEAVY || (upgraded?.trafficDelaySeconds ?: 0.0) >= 360.0) &&
                         nowWallMs - lastJamDetourSuggestedMillis > 300_000L
@@ -1022,7 +1032,7 @@ class NavigationTrackingService : Service() {
                                 MandatoryRerouteNotice(
                                     id = nowWallMs,
                                     reasonTitle = "Kesesakan Teruk Di Hadapan (Jimat ~$saveMins min)",
-                                    reasonDetail = "Google Routes mengesan jalan alternatif lebih lancar yang menjimatkan kira-kira $saveMins minit:",
+                                    reasonDetail = "Enjin trafik mengesan jalan alternatif lebih lancar yang menjimatkan kira-kira $saveMins minit:",
                                     alternativeRoutes = fasterDetours.take(3),
                                     appliedRouteIndex = -1,
                                     isAdvisoryOnlyForHabitual = true,
@@ -1030,7 +1040,7 @@ class NavigationTrackingService : Service() {
                             )
                             if (!doaInProgress) {
                                 speakInstruction(
-                                    "Heavy traffic ahead. A faster route saving $saveMins minutes is available.",
+                                    "Kesesakan teruk di hadapan. Terdapat laluan alternatif yang menjimatkan $saveMins minit.",
                                     "nav-jam-detour",
                                     isAlert = true,
                                 )

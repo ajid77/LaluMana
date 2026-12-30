@@ -1,7 +1,6 @@
 package my.muslimmaps.navigation
 
 import my.muslimmaps.traffic.GoogleLiveTrafficRepository
-import my.muslimmaps.traffic.GoogleRoutesV2Client
 
 import org.json.JSONArray
 import org.json.JSONObject
@@ -11,14 +10,13 @@ import java.net.URLEncoder
 import java.util.Locale
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
-import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 import kotlin.math.cos
 
 /**
- * Multi-route engine for LaluMana?:
+ * Multi-route engine for LaluMana? (100% Percuma Tanpa API Berbayar):
  * Combines OSRM alternatives, Valhalla OpenStreetMap (alternates + Elak Tol),
- * geometric fallback, and Kaedah C multi-waypoint Mosque Pitstop routing ("Laluan Singgah Solat").
+ * geometric fallback, and Kaedah C multi-waypoint Mosque/R&R Pitstop routing.
  */
 class OsrmRoutingRepository(
     private val baseUrls: List<String> = DEFAULT_ENDPOINTS,
@@ -26,20 +24,6 @@ class OsrmRoutingRepository(
     constructor(baseUrl: String) : this(listOf(baseUrl))
 
     fun route(start: RoutePoint, end: RoutePoint, destinationName: String): RoutePlan {
-        if (GoogleRoutesV2Client.isConfigured()) {
-            val v2 = runCatching {
-                GoogleRoutesV2Client.computeTrafficAwareRoutes(
-                    origin = start,
-                    destination = end,
-                    destinationName = destinationName,
-                    computeAlternatives = false,
-                ).firstOrNull()
-            }.getOrNull()
-            if (v2 != null) {
-                val analyzed = analyzeMalaysiaPracticality(v2)
-                return RouteTrafficSignalRepository.enrichRoutes(listOf(analyzed)).firstOrNull() ?: analyzed
-            }
-        }
         return requestOsrmRoutes(listOf(start, end), destinationName, alternativesCount = 0).first()
     }
 
@@ -48,22 +32,6 @@ class OsrmRoutingRepository(
         destinationName: String,
     ): RoutePlan? {
         if (waypoints.size < 2) return null
-        if (GoogleRoutesV2Client.isConfigured()) {
-            val intermediates = if (waypoints.size > 2) waypoints.subList(1, waypoints.lastIndex) else emptyList()
-            val v2 = runCatching {
-                GoogleRoutesV2Client.computeTrafficAwareRoutes(
-                    origin = waypoints.first(),
-                    destination = waypoints.last(),
-                    destinationName = destinationName,
-                    intermediates = intermediates,
-                    computeAlternatives = false,
-                ).firstOrNull()
-            }.getOrNull()
-            if (v2 != null) {
-                val analyzed = analyzeMalaysiaPracticality(v2)
-                return RouteTrafficSignalRepository.enrichRoutes(listOf(analyzed)).firstOrNull() ?: analyzed
-            }
-        }
         val raw = runCatching {
             requestOsrmRoutes(waypoints, destinationName, alternativesCount = 0).firstOrNull()
         }.getOrNull() ?: runCatching {
@@ -82,37 +50,7 @@ class OsrmRoutingRepository(
         destinationName: String,
         profile: MalaysiaRouteProfile = GuidanceState.snapshot.routeProfile,
     ): List<RoutePlan> {
-        val useGoogleV2 = GoogleRoutesV2Client.isConfigured()
-        val executor = Executors.newFixedThreadPool(if (useGoogleV2) 6 else 4)
-        val googleStdFuture: Future<List<RoutePlan>>? = if (useGoogleV2) {
-            executor.submit(Callable {
-                runCatching {
-                    GoogleRoutesV2Client.computeTrafficAwareRoutes(
-                        origin = start,
-                        destination = end,
-                        destinationName = destinationName,
-                        computeAlternatives = true,
-                        avoidTolls = false,
-                    )
-                }.getOrDefault(emptyList())
-            })
-        } else null
-        val googleNoTollFuture: Future<List<RoutePlan>>? = if (useGoogleV2) {
-            executor.submit(Callable {
-                val straightKm = GeoMath.distanceMeters(start, end) / 1000.0
-                if (straightKm >= 4.0 || profile == MalaysiaRouteProfile.SHORTEST_NO_TOLL) {
-                    runCatching {
-                        GoogleRoutesV2Client.computeTrafficAwareRoutes(
-                            origin = start,
-                            destination = end,
-                            destinationName = destinationName,
-                            computeAlternatives = false,
-                            avoidTolls = true,
-                        )
-                    }.getOrDefault(emptyList())
-                } else emptyList()
-            })
-        } else null
+        val executor = Executors.newFixedThreadPool(4)
         val osrmFuture = executor.submit(Callable {
             runCatching { requestOsrmRoutes(listOf(start, end), destinationName, alternativesCount = 3) }
                 .getOrDefault(emptyList())
@@ -133,8 +71,6 @@ class OsrmRoutingRepository(
             } else emptyList()
         })
 
-        val googleStd = googleStdFuture?.let { runCatching { it.get(10, TimeUnit.SECONDS) }.getOrDefault(emptyList()) }.orEmpty()
-        val googleNoToll = googleNoTollFuture?.let { runCatching { it.get(10, TimeUnit.SECONDS) }.getOrDefault(emptyList()) }.orEmpty()
         val osrmList = runCatching { osrmFuture.get(14, TimeUnit.SECONDS) }.getOrDefault(emptyList())
         val valhallaStd = runCatching { valhallaStdFuture.get(12, TimeUnit.SECONDS) }.getOrDefault(emptyList())
         val valhallaShort = runCatching { valhallaShortestFuture.get(10, TimeUnit.SECONDS) }.getOrDefault(emptyList())
@@ -142,8 +78,7 @@ class OsrmRoutingRepository(
         executor.shutdownNow()
 
         val merged = mutableListOf<RoutePlan>()
-        // Utamakan laluan peka-trafik Google Routes v2 (sudah lengkap dengan trafficSpans & durationInTrafficSeconds!)
-        val allCandidates = (googleStd + osrmList + valhallaStd + valhallaShort).map { analyzeMalaysiaPracticality(it) }
+        val allCandidates = (osrmList + valhallaStd + valhallaShort).map { analyzeMalaysiaPracticality(it) }
 
         for (candidate in allCandidates) {
             if (merged.none { isSimilarRoute(it, candidate) }) {
@@ -152,7 +87,7 @@ class OsrmRoutingRepository(
             if (merged.size >= 5) break
         }
 
-        for (noTollRaw in (googleNoToll + valhallaNoToll)) {
+        for (noTollRaw in valhallaNoToll) {
             val taggedNoToll = analyzeMalaysiaPracticality(noTollRaw).copy(routeBadge = "Elak Tol", hasToll = false)
             val dupIdx = merged.indexOfFirst { isSimilarRoute(it, taggedNoToll) }
             if (dupIdx == -1) {
@@ -281,20 +216,7 @@ class OsrmRoutingRepository(
         prayerDetailNote: String,
     ): RoutePlan? {
         val waypoints = listOf(start, mosquePoint, end)
-        val v2StopPlan = if (GoogleRoutesV2Client.isConfigured()) {
-            runCatching {
-                GoogleRoutesV2Client.computeTrafficAwareRoutes(
-                    origin = start,
-                    destination = end,
-                    destinationName = destinationName,
-                    intermediates = listOf(mosquePoint),
-                    computeAlternatives = false,
-                    pitstopMosqueName = mosqueName,
-                ).firstOrNull()
-            }.getOrNull()
-        } else null
-
-        val rawPlan = v2StopPlan ?: runCatching {
+        val rawPlan = runCatching {
             requestOsrmRoutes(waypoints, destinationName, alternativesCount = 0, pitstopName = mosqueName).firstOrNull()
         }.getOrNull() ?: runCatching {
             requestValhallaRoutes(waypoints, destinationName, avoidTolls = false, alternates = 0, pitstopName = mosqueName).firstOrNull()

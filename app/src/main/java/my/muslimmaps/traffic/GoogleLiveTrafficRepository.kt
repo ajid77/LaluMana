@@ -149,52 +149,7 @@ object GoogleLiveTrafficRepository {
         val traveledFrac = computeMeterBasedProgressFraction(activePlan.geometry, nearestIdx)
         val remFrac = (1f - traveledFrac).coerceAtLeast(0.02f)
 
-        // 1. Jika Google Routes API v2 (BYOK) dikonfigurasi: satu panggilan sahaja untuk trafik aktif + calon lencongan!
-        if (GoogleRoutesV2Client.isConfigured()) {
-            val v2Plans = runCatching {
-                GoogleRoutesV2Client.computeTrafficAwareRoutes(
-                    origin = here,
-                    destination = activePlan.destination,
-                    destinationName = activePlan.destinationName,
-                    intermediates = waypoints,
-                    computeAlternatives = waypoints.isEmpty(),
-                    avoidTolls = !activePlan.hasToll && activePlan.routeBadge.contains("Elak Tol", ignoreCase = true),
-                    pitstopMosqueName = activePlan.prayerStopMosqueName,
-                )
-            }.getOrDefault(emptyList())
-
-            if (v2Plans.isNotEmpty()) {
-                val bestV2 = v2Plans.minByOrNull { cand ->
-                    averageSampleDistanceMeters(aheadSlice, cand.geometry)
-                }
-                if (bestV2 != null) {
-                    val liveAheadSec = bestV2.effectiveDurationSeconds
-                    val scaledFullTrafficSec =
-                        if (remFrac > 0.05f) liveAheadSec / remFrac.toDouble() else activePlan.effectiveDurationSeconds
-                    val mappedSpans = bestV2.trafficSpans.mapNotNull { sp ->
-                        if (sp.level < 2) return@mapNotNull null
-                        val globalS = (traveledFrac + sp.startFraction * remFrac).coerceIn(0f, 1f)
-                        val globalE = (traveledFrac + sp.endFraction * remFrac).coerceIn(0f, 1f)
-                        if (globalE - globalS < 0.002f) null else TrafficCongestionSpan(globalS, globalE, sp.level)
-                    }
-                    val upgraded = activePlan.copy(
-                        durationInTrafficSeconds = scaledFullTrafficSec,
-                        trafficDelaySeconds = bestV2.trafficDelaySeconds,
-                        trafficGrade = bestV2.trafficGrade,
-                        trafficSpans = mappedSpans,
-                    )
-                    val otherDetours = v2Plans
-                        .filter { it !== bestV2 }
-                        .sortedBy { it.effectiveDurationSeconds }
-                    return TrafficRecheckResult(
-                        upgradedPlan = upgraded,
-                        candidateDetours = otherDetours,
-                    )
-                }
-            }
-        }
-
-        // 2. Fallback tanpa API Key
+        // Semakan trafik masa nyata percuma (tanpa sebarang API Key berbayar)
         val candidates = runCatching {
             fetchGoogleTrafficCandidates(here, activePlan.destination, waypoints)
         }.getOrDefault(emptyList())

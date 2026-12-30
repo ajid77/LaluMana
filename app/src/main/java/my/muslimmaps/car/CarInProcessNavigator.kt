@@ -155,7 +155,18 @@ internal object CarInProcessNavigator {
             stopQualified = false
         }
 
-        val snap = GeoMath.snapToPolyline(rawHere, route.geometry, lastSegIdx)
+        val headingHint = when {
+            fix.hasBearing() && speedKmh >= 6.0f -> fix.bearing.toDouble()
+            lastBearing != null -> lastBearing!!.toDouble()
+            else -> null
+        }
+        val snap = GeoMath.lockToRoutePolyline(
+            here = rawHere,
+            headingDeg = headingHint,
+            geometry = route.geometry,
+            hintIndex = lastSegIdx,
+            maxLockMeters = 95.0,
+        ) ?: GeoMath.snapToPolyline(rawHere, route.geometry, lastSegIdx)
         val nearestGeom = snap?.segmentIndex ?: 0
         lastSegIdx = nearestGeom
         val crossTrack = snap?.crossTrackMeters ?: 0.0
@@ -189,7 +200,7 @@ internal object CarInProcessNavigator {
             offRouteFirstMs = 0L
         }
 
-        val displayPt = if (snap != null && crossTrack <= 26.0 && !turnedAway) snap.snappedPoint else rawHere
+        val displayPt = if (snap != null && crossTrack <= 95.0) snap.snappedPoint else rawHere
 
         var step = cur.stepIndex.coerceIn(0, route.steps.lastIndex)
         if (step == 0 && route.steps.size > 1 && route.steps[0].maneuver.equals("depart", ignoreCase = true)) step = 1
@@ -205,7 +216,7 @@ internal object CarInProcessNavigator {
 
         val rawBrg = when {
             turnedAway && fix.hasBearing() -> fix.bearing
-            snap != null && crossTrack <= 24.0 -> snap.segmentBearingDegrees
+            snap != null && crossTrack <= 65.0 -> snap.segmentBearingDegrees
             fix.hasBearing() && speedMps > 2.0f -> fix.bearing
             snap != null -> snap.segmentBearingDegrees
             else -> cur.bearingDegrees

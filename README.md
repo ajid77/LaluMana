@@ -1,12 +1,12 @@
 # LaluMana?
 
 [![Build](https://github.com/ajid77/LaluMana/actions/workflows/android.yml/badge.svg)](https://github.com/ajid77/LaluMana/actions/workflows/android.yml)
-[![Latest Release](https://img.shields.io/github/v/release/ajid77/LaluMana?color=16a34a)](https://github.com/ajid77/LaluMana/releases/tag/v6.0.0)
+[![Latest Release](https://img.shields.io/github/v/release/ajid77/LaluMana?color=16a34a)](https://github.com/ajid77/LaluMana/releases/tag/v6.1.0)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-green.svg)](LICENSE)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-ajid1977v-FFDD00?logo=buy-me-a-coffee&logoColor=000000)](https://buymeacoffee.com/ajid1977v)
 
 **Aplikasi navigasi Android & Android Auto khas untuk pemandu dan musafir Muslim di Malaysia.**  
-Dibina berasaskan **Google Maps SDK** dengan penghalaan pintar **OSRM / Valhalla / Google Routes v2**, **LaluMana? v6.0.0** menggabungkan navigasi 3D moden `64°` *look-ahead* bersama amaran keselamatan jalan raya Malaysia (kamera **AWAS/AES** berikon kamera ikonik di atas laluan sebenar, kamera lampu merah, titik kemalangan, cuaca destinasi masa nyata) dan keperluan ibadah perjalanan harian — daripada waktu solat **JAKIM**, kompas **Kiblat**, doa kenderaan, sehinggalah kad **R&R Lebuhraya 1-ketik `Singgah`** serta pangkalan data **Masjid & Surau seluruh Malaysia**.
+Dibina berasaskan **Google Maps SDK** (`$0.00` peta asas) dengan penghalaan pintar bebas kos **OSRM & Valhalla**, **LaluMana? v6.1.0** menggabungkan navigasi 3D moden `64°` *look-ahead* bersama amaran keselamatan jalan raya Malaysia (kamera **AWAS/AES** berikon kamera ikonik di atas laluan sebenar, kamera lampu merah, titik kemalangan, cuaca destinasi masa nyata) dan keperluan ibadah perjalanan harian — daripada waktu solat **JAKIM**, kompas **Kiblat**, doa kenderaan, sehinggalah kad **R&R Lebuhraya 1-ketik `Singgah`** serta pangkalan data **Masjid & Surau seluruh Malaysia**.
 
 ---
 
@@ -16,11 +16,11 @@ Dibina berasaskan **Google Maps SDK** dengan penghalaan pintar **OSRM / Valhalla
   <tr>
     <td align="center" width="50%">
       <img src="docs/images/lalumana-phone-layout.png" alt="Paparan LaluMana? pada Android Phone" /><br />
-      <sub><b>Android Phone (v6.0.0)</b> — Peta 3D Google Maps 64°, Panduan 3-Lorong, Cuaca Destinasi, Kad R&R 1-Ketik Singgah, Amaran AWAS & Waktu Solat</sub>
+      <sub><b>Android Phone (v6.1.0)</b> — Peta 3D Google Maps 64°, Panduan 3-Lorong, Cuaca Destinasi, Kad R&R 1-Ketik Singgah, Amaran AWAS & Waktu Solat</sub>
     </td>
     <td align="center" width="50%">
       <img src="docs/images/lalumana-android-auto-layout.png" alt="Paparan LaluMana? pada Android Auto" /><br />
-      <sub><b>Android Auto & HeadUnit Reloaded (v6.0.0)</b> — Pariti Penuh Telefon ↔ Kereta, Kereta Kuning 3D 30fps, HUD Solat/Cuaca/R&R & Margin Selamat HUR</sub>
+      <sub><b>Android Auto & HeadUnit Reloaded (v6.1.0)</b> — Pariti Penuh Telefon ↔ Kereta, Kereta Kuning 3D Terkunci Atas Jalan, HUD Solat/Cuaca/R&R & Margin Selamat HUR</sub>
     </td>
   </tr>
 </table>
@@ -40,13 +40,13 @@ Kebanyakan aplikasi navigasi sedia ada dibina untuk pasaran global — ia sering
 
 ---
 
-## Kekuatan Utama LaluMana? (`v6.0.0`)
+## Kekuatan Utama LaluMana? (`v6.1.0`)
 
 ### 1. Enjin Peta Google Maps SDK, Kamera 3D `64°` & Aliran Trafik Bersih
-- **Perspektif 3D Mendatar & Animasi 30fps Lancar:** Enjin `SmoothCarMotionEngine` menggerakkan **Kereta Kuning 3D** pada `30fps` yang di-*snap* tepat di atas garisan jalan bersama sudut kecondongan **`64°`** dan sasaran pandangan **55 m ke hadapan** supaya selekoh seterusnya jelas kelihatan.
+- **Perspektif 3D Mendatar & Penguncian Jalan Pintar (`lockToRoutePolyline`):** Enjin `SmoothCarMotionEngine` + `GeoMath.lockToRoutePolyline` menggerakkan **Kereta Kuning 3D** pada `30fps` dengan unjuran tayar tepat di atas garisan jalan berpandukan arah pemanduan (*heading-aware*), sudut kecondongan **`64°`**, dan sasaran pandangan **55 m ke hadapan** supaya kenderaan tidak terbabas ke jejambat/lorong sebelah dan selekoh seterusnya jelas kelihatan.
 - **Panduan Lorong Visual (*3-Lane Guidance*) & Suara Awal:** Memaparkan bar lorong visual (`<= 650 m` sebelum simpang, bulatan, atau pusingan-U) berserta panduan suara awal supaya pemandu berada di petak lorong yang betul.
 - **Gaya Peta Fokus Pemanduan & Trafik Laluan Aktif:** Gaya peta siang (`map_style_day.json`) dan malam (`map_style_night.json`) melembutkan teks bangunan/kawasan kediaman serta mematikan garisan trafik jalan sekeliling semasa memandu — hanya segmen perlahan (`#F59E0B`) dan sesak (`#EF4444`) di atas laluan anda ditonjolkan.
-- **Penghalaan Pintar Pelbagai Enjin:** Menyokong OSRM dan Valhalla secara percuma serta **Google Routes API v2** (`TRAFFIC_AWARE_OPTIMAL`) untuk anggaran ETA tepat dan semakan lencongan trafik masa nyata.
+- **Penghalaan Pintar Pelbagai Enjin (100% Bebas Caj API):** Menggunakan enjin penghalaan **OSRM** dan **Valhalla** secara percuma bersama lapisan trafik laluan aktif masa nyata tanpa sebarang caj tersembunyi Google Cloud Routes/Places.
 
 ### 2. Sistem Kamera AWAS/AES Ikonik, Cuaca Destinasi & Suara Wanita Bahasa Malaysia
 - **55+ Lokasi Kamera & Zon Berisiko Malaysia:** Merangkumi kamera **AWAS / AES JPJ** (dijajarkan tepat di atas lebuh raya PLUS, ELITE, Guthrie, LPT, dll.), **Kamera Lampu Isyarat Merah (`RLC`)**, **Kamera Trafik (`CAM`)**, **Zon Mudah Banjir (`BJR`)**, dan **Kawasan Kerap Kemalangan (`!`)**.
@@ -75,7 +75,7 @@ Kebanyakan aplikasi navigasi sedia ada dibina untuk pasaran global — ia sering
 
 ## Kelebihan LaluMana? Berbanding Aplikasi Navigasi Lain
 
-| Ciri / Keperluan | LaluMana? (`v6.0.0`) | Google Maps | Waze |
+| Ciri / Keperluan | LaluMana? (`v6.1.0`) | Google Maps | Waze |
 | :--- | :--- | :--- | :--- |
 | **Peta Terperinci, Bangunan 3D & Perspektif 64°** | ✅ Google Maps SDK + Label Dilembutkan | ✅ Google Maps | ⚠️ Asas |
 | **Kamera AWAS/AES Ikonik & Had Laju Malaysia** | ✅ 55+ lokasi di atas jalan + had laju | ⚠️ Terhad | ✅ Ada |
@@ -97,7 +97,7 @@ Kebanyakan aplikasi navigasi sedia ada dibina untuk pasaran global — ia sering
 
 ---
 
-## Perancangan Masa Hadapan (*Roadmap* Selepas `v6.0.0`)
+## Perancangan Masa Hadapan (*Roadmap* Selepas `v6.1.0`)
 
 1. **Perluasan Pangkalan Data Kamera Lampu Merah (`RLC`) & Had Laju Bandar:** Menambah liputan kamera persimpangan pihak berkuasa tempatan di seluruh bandar utama Malaysia.
 2. **Anggaran Kadar Tol Lebuhraya Malaysia:** Memaparkan anggaran kos tol (Touch 'n Go / RFID) bagi perbandingan laluan bertol lawan laluan bebas tol.
@@ -109,7 +109,7 @@ Kebanyakan aplikasi navigasi sedia ada dibina untuk pasaran global — ia sering
 
 ## Bermula & Bina Dari Kod Sumber
 
-1. Muat turun fail APK terkini (`LaluMana-v6.0.0-release.apk` atau `LaluMana-v6.0.0-debug.apk`) daripada halaman [GitHub Releases v6.0.0](https://github.com/ajid77/LaluMana/releases/tag/v6.0.0).
+1. Muat turun fail APK terkini (`LaluMana-v6.1.0-release.apk` atau `LaluMana-v6.1.0-debug.apk`) daripada halaman [GitHub Releases v6.1.0](https://github.com/ajid77/LaluMana/releases/tag/v6.1.0).
 2. Berikan kebenaran lokasi untuk navigasi 3D, amaran kamera AWAS, cuaca koridor, dan waktu solat setempat (pangkalan data Masjid & Surau seluruh Malaysia akan disegerakkan secara automatik di latar belakang).
 3. *(Untuk pembangun)* Salin `maps.properties.example` kepada `secrets.properties`, masukkan `MAPS_API_KEY` (serta opsyenal `GOOGLE_WEB_CLIENT_ID` untuk Cloud Auto-Backup dan `RELEASE_STORE_FILE` untuk tandatangan produksi), kemudian bina menggunakan JDK 17/21:
 
@@ -124,7 +124,7 @@ cd LaluMana
 ## Sumbangan, Seni Bina & Nota Penting
 
 - Baca [Panduan Menyumbang](CONTRIBUTING.md), [Gambaran Seni Bina](docs/ARCHITECTURE.md), dan [Dasar Privasi](PRIVACY.md).
-- Lihat [CHANGELOG.md](CHANGELOG.md) untuk nota keluaran rasmi. Versi mutakhir: **6.0.0** (`versionCode 600`, ditetapkan dalam [app/build.gradle.kts](app/build.gradle.kts)).
+- Lihat [CHANGELOG.md](CHANGELOG.md) untuk nota keluaran rasmi. Versi mutakhir: **6.1.0** (`versionCode 610`, ditetapkan dalam [app/build.gradle.kts](app/build.gradle.kts)).
 - **Penafian Keselamatan:** Data peta, trafik, cuaca, had laju, dan waktu solat mungkin berubah. Sentiasa patuhi papan tanda dan keadaan jalan sebenar; LaluMana? bukan pengganti pertimbangan pemandu.
 
 ---

@@ -50,10 +50,8 @@ import my.muslimmaps.navigation.HabitualRouteManager
 import my.muslimmaps.navigation.MalaysiaRouteProfile
 import my.muslimmaps.navigation.RoutePoint
 import my.muslimmaps.places.FavouritePlacesRepository
-import my.muslimmaps.places.GoogleHybridSearchEngine
 import my.muslimmaps.places.OsmPrayerPoiContributor
 import my.muslimmaps.places.PrivatePlacesRepository
-import my.muslimmaps.traffic.GoogleRoutesV2Client
 import my.muslimmaps.places.SearchHistoryRepository
 import my.muslimmaps.safety.MalaysiaSafetyAlertRepository
 import my.muslimmaps.safety.SafetyAlertCategory
@@ -195,7 +193,6 @@ fun SystematicMiniMenuDrawer(
     var expandPerihal by remember { mutableStateOf(false) }
 
     val drawerScope = rememberCoroutineScope()
-    var openGoogleSearchSub by remember { mutableStateOf(false) }
     var openRouteProfileSub by remember { mutableStateOf(false) }
     var openSafetyRepoSub by remember { mutableStateOf(false) }
     var openUnplottedRoadsSub by remember { mutableStateOf(false) }
@@ -204,8 +201,6 @@ fun SystematicMiniMenuDrawer(
     var verifiedRoadsTotal by remember { mutableIntStateOf(UnplottedRoadLearner.loadAllVerifiedCommunityRoads(context).size) }
     var openBackupSub by remember { mutableStateOf(false) }
 
-    var nativeGoogleOn by remember { mutableStateOf(GoogleHybridSearchEngine.isNativeGoogleGeocoderEnabled(context)) }
-    var googleApiKeyDraft by remember { mutableStateOf(GoogleHybridSearchEngine.readGoogleApiKey(context)) }
     var totalSafetyAlerts by remember { mutableIntStateOf(MalaysiaSafetyAlertRepository.loadAllActiveAlerts(context).size) }
     var pendingAlertContrib by remember { mutableIntStateOf(MalaysiaSafetyAlertRepository.pendingContributionCount(context)) }
     var syncingGitHubAlerts by remember { mutableStateOf(false) }
@@ -555,99 +550,6 @@ fun SystematicMiniMenuDrawer(
                                 Switch(
                                     checked = liveTrafficOn,
                                     onCheckedChange = onToggleLiveTraffic,
-                                )
-                            }
-                        }
-
-                        SubMenuAccordionItem(
-                            title = "Google Routes API v2 (Trafik Live) & Places",
-                            valueSummary = when {
-                                googleApiKeyDraft.trim().length >= 20 -> "Routes API v2 (Elak Jem) + Places Aktif"
-                                nativeGoogleOn -> "Google Geocoder Aktif (Tanpa API Key)"
-                                else -> "OSRM Sahaja (Percuma)"
-                            },
-                            expanded = openGoogleSearchSub,
-                            onToggle = { openGoogleSearchSub = !openGoogleSearchSub },
-                        ) {
-                            var testingRoutesKey by remember { mutableStateOf(false) }
-                            var routesTestResult by remember { mutableStateOf<String?>(null) }
-
-                            Text(
-                                text = "Masukkan kunci Google Cloud (Routes API + Places API) untuk mengaktifkan penghalaan elak jem masa nyata (TRAFFIC_AWARE_OPTIMAL), warna trafik Oren/Merah tepat di atas peta & carian lokasi hibrid.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFF065F46),
-                                softWrap = true,
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    text = "Aktifkan Enjin Google Geocoder Peranti (Percuma)",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Switch(
-                                    checked = nativeGoogleOn,
-                                    onCheckedChange = { enabled ->
-                                        nativeGoogleOn = enabled
-                                        GoogleHybridSearchEngine.setNativeGoogleGeocoderEnabled(context, enabled)
-                                    },
-                                )
-                            }
-                            OutlinedTextField(
-                                value = googleApiKeyDraft,
-                                onValueChange = { nextKey ->
-                                    googleApiKeyDraft = nextKey
-                                    routesTestResult = null
-                                    GoogleHybridSearchEngine.saveGoogleApiKey(context, nextKey)
-                                },
-                                singleLine = true,
-                                label = { Text("Google Routes v2 & Places API Key (BYOK)", style = MaterialTheme.typography.labelSmall) },
-                                placeholder = { Text("AIzaSy... (Kosongkan jika guna OSRM percuma)", style = MaterialTheme.typography.labelSmall) },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            if (googleApiKeyDraft.trim().length >= 20) {
-                                FilledTonalButton(
-                                    enabled = !testingRoutesKey,
-                                    onClick = {
-                                        testingRoutesKey = true
-                                        routesTestResult = "Menguji sambungan ke Google Routes API v2..."
-                                        val samplePt = currentGpsLocation?.let { RoutePoint(it.latitude, it.longitude) }
-                                        drawerScope.launch {
-                                            val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                                GoogleRoutesV2Client.testApiKeyConnection(googleApiKeyDraft, samplePt)
-                                            }
-                                            routesTestResult = res.fold(
-                                                onSuccess = { msg ->
-                                                    onStatusBannerMessage(msg)
-                                                    msg
-                                                },
-                                                onFailure = { err ->
-                                                    "Ralat API: ${err.localizedMessage ?: "Sila semak tetapan Routes API di Google Cloud"}"
-                                                },
-                                            )
-                                            testingRoutesKey = false
-                                        }
-                                    },
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Text(
-                                        text = if (testingRoutesKey) "Menguji Routes API v2..." else "Uji Sambungan Google Routes API v2",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                }
-                            }
-                            routesTestResult?.let { msg ->
-                                Text(
-                                    text = msg,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (msg.startsWith("Berjaya")) Color(0xFF065F46) else Color(0xFFB91C1C),
-                                    softWrap = true,
                                 )
                             }
                         }

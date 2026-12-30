@@ -8,11 +8,9 @@ import kotlinx.coroutines.withContext
 import my.muslimmaps.navigation.GeoMath
 import my.muslimmaps.navigation.NavigationDestination
 import my.muslimmaps.navigation.RoutePoint
-import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLDecoder
-import java.net.URLEncoder
 import java.util.Locale
 
 data class HybridPlaceCandidate(
@@ -34,28 +32,13 @@ data class ResolvedSharedMapLink(
 
 object GoogleHybridSearchEngine {
     private const val PREFS_NAME = "user_settings"
-    private const val KEY_GOOGLE_API = "byok_google_places_api_key"
+    private const val KEY_LEGACY_GOOGLE_API = "byok_google_places_api_key"
     private const val KEY_USE_NATIVE_GEOCODER = "enable_google_native_geocoder"
 
     private const val MY_MIN_LAT = 0.80
     private const val MY_MAX_LAT = 7.50
     private const val MY_MIN_LON = 99.50
     private const val MY_MAX_LON = 119.50
-
-    fun readGoogleApiKey(context: Context): String =
-        context.applicationContext
-            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_GOOGLE_API, "")
-            .orEmpty()
-            .trim()
-
-    fun saveGoogleApiKey(context: Context, apiKey: String) {
-        context.applicationContext
-            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putString(KEY_GOOGLE_API, apiKey.trim())
-            .apply()
-    }
 
     fun isNativeGoogleGeocoderEnabled(context: Context): Boolean =
         context.applicationContext
@@ -77,15 +60,17 @@ object GoogleHybridSearchEngine {
         limit: Int = 10,
         maxRadiusMeters: Double? = null,
     ): List<HybridPlaceCandidate> = withContext(Dispatchers.IO) {
+        // Bersihkan sebarang baki kunci API berbayar lama daripada storan peranti
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (prefs.contains(KEY_LEGACY_GOOGLE_API)) {
+            prefs.edit().remove(KEY_LEGACY_GOOGLE_API).apply()
+        }
+
         val trimmed = query.trim()
         if (trimmed.length < 2) return@withContext emptyList()
         val collected = ArrayList<HybridPlaceCandidate>()
         val tokens = SearchPrecisionRanker.tokenizeQuery(trimmed)
 
-        val apiKey = readGoogleApiKey(context)
-        if (apiKey.length >= 20) {
-            collected.addAll(runCatching { queryGooglePlacesApi(trimmed, origin, apiKey, limit) }.getOrDefault(emptyList()))
-        }
         if (isNativeGoogleGeocoderEnabled(context) && Geocoder.isPresent()) {
             val primaryNative = runCatching { queryNativeAndroidGeocoder(context, trimmed, origin, limit) }.getOrDefault(emptyList())
             collected.addAll(primaryNative)
@@ -191,56 +176,6 @@ object GoogleHybridSearchEngine {
                 isMosque = isMosque,
                 sourceBadge = "Google",
             )
-        }
-    }
-
-    private fun queryGooglePlacesApi(
-        query: String,
-        origin: RoutePoint?,
-        apiKey: String,
-        limit: Int,
-    ): List<HybridPlaceCandidate> {
-        val encodedQ = URLEncoder.encode(query, "UTF-8")
-        val locParam = if (origin != null) String.format(Locale.US, "&location=%.5f,%.5f&radius=35000", origin.latitude, origin.longitude) else ""
-        val url = "https://maps.googleapis.com/maps/api/place/textsearch/json?query=$encodedQ&region=my&language=ms$locParam&key=${URLEncoder.encode(apiKey, "UTF-8")}"
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = 6_500
-            readTimeout = 7_500
-            setRequestProperty("Accept", "application/json")
-            setRequestProperty("User-Agent", "LaluMana/4.0.0 Android")
-        }
-        return try {
-            if (conn.responseCode !in 200..299) return emptyList()
-            val root = JSONObject(conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })
-            val arr = root.optJSONArray("results") ?: return emptyList()
-            buildList {
-                for (i in 0 until minOf(arr.length(), limit)) {
-                    val item = arr.optJSONObject(i) ?: continue
-                    val loc = item.optJSONObject("geometry")?.optJSONObject("location") ?: continue
-                    val lat = loc.optDouble("lat", Double.NaN)
-                    val lon = loc.optDouble("lng", Double.NaN)
-                    val name = item.optString("name").trim()
-                    if (name.isEmpty() || !lat.isFinite() || !lon.isFinite()) continue
-                    val addr = item.optString("formatted_address").trim()
-                    val types = item.optJSONArray("types")?.toString().orEmpty()
-                    add(
-                        HybridPlaceCandidate(
-                            id = "gp_${item.optString("place_id", i.toString())}",
-                            title = name,
-                            subtitle = "${addr.take(65)} | Google Places",
-                            fullAddress = addr.ifBlank { name },
-                            latitude = lat,
-                            longitude = lon,
-                            distanceMeters = origin?.let { GeoMath.distanceMeters(it, RoutePoint(lat, lon)) },
-                            isMosque = types.contains("mosque", true) || isMuslimWorshipName(name),
-                            sourceBadge = "Google Places",
-                        )
-                    )
-                }
-            }
-        } finally {
-            conn.disconnect()
         }
     }
 
