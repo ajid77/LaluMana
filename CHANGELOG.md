@@ -1,6 +1,13 @@
 # Nota Keluaran LaluMana?
 
-## 6.1.0 (Keluaran Semasa — `versionCode 610`)
+## 6.1.1 (Keluaran Semasa — `versionCode 611`)
+
+- **Kemas Kini Kunci `MAPS_API_KEY` Projek Google Cloud Baharu (`$0.00` Maps SDK for Android):** Menyuntik kunci `MAPS_API_KEY` aktif baharu ke dalam `AndroidManifest.xml` bagi memulihkan paparan jubin peta 3D Google Maps sepenuhnya tanpa sebarang API berbayar.
+- **Tandatangan Sijil Produksi Tetap (*Persistent Release Keystore*):** Mengkonfigurasi sijil tandatangan tetap (`SHA-1: A2:92:DB:E5:BD:D5:67:5A:AB:03:E6:E1:72:95:20:2B:A4:92:9D:D2`) untuk `LaluMana-release.apk` supaya semua kemas kini versi akan datang boleh dipasang terus (*in-place upgrade*) tanpa perlu *uninstall* aplikasi terdahulu serta membolehkan kunci API dihadkan terus kepada pakej `my.muslimmaps`.
+
+---
+
+## 6.1.0 (`versionCode 610`)
 
 - **100% Bebas Caj API Berbayar Google Cloud (`$0.00`):** Membuang sepenuhnya modul berbayar `GoogleRoutesV2Client` (Google Routes API v2 `TRAFFIC_AWARE_OPTIMAL`) dan panggilan `queryGooglePlacesApi` (Google Places Text Search) berserta kotak input BYOK API key di dalam menu, serta membersihkan baki kunci lama daripada `SharedPreferences` peranti secara automatik. Aplikasi kini bergantung sepenuhnya pada **Maps SDK for Android** (`$0.00` peta asas) + penghalaan percuma **OSRM & Valhalla** + lapisan trafik laluan aktif & **Android Geocoder** percuma.
 - **Unjuran 3D Sebenar & Kunci Tayar Di Atas Jalan Raya (Telefon & Android Auto / HUR):**

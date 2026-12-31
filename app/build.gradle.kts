@@ -23,8 +23,8 @@ android {
         applicationId = "my.muslimmaps"
         minSdk = 24
         targetSdk = 35
-        versionCode = 610
-        versionName = "6.1.0"
+        versionCode = 611
+        versionName = "6.1.1"
         buildConfigField("String", "SUPABASE_URL", "\"${setting("SUPABASE_URL", "https://tgynlojavslepppbobfs.supabase.co")}\"")
         buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", "\"${setting("SUPABASE_PUBLISHABLE_KEY", "sb_publishable_DSxGwX_-hqqejvnctw2GNg_bx4cJcv1")}\"")
         val mapsKey = setting("MAPS_API_KEY", "YOUR_GOOGLE_MAPS_API_KEY")
